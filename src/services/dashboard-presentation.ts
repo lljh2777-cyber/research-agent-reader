@@ -14,9 +14,9 @@ export function dashboardRunPriority(status: string): number {
 	return ["running", "queued", "pending"].includes(status) ? 0 : ["failed", "interrupted"].includes(status) ? 1 : 2;
 }
 
-export function dashboardTaskTitle(run: TaskRun, records: Map<string, VaultRecord>): string {
+export function dashboardTaskTitle(run: TaskRun, records?: Map<string, VaultRecord>): string {
 	const wiki = run.artifacts?.wikiPath;
-	const note = wiki ? records.get(wiki.replace(/\\/g, "/")) : undefined;
+	const note = wiki ? records?.get(wiki.replace(/\\/g, "/")) : undefined;
 	if (note) return String(note.frontmatter.title || note.name);
 	const summary = (run.summary || run.label).trim().split(/\r?\n/)[0].replace(/^["']|["']$/g, "");
 	if (/^(?:[A-Za-z]:[\\/]|\\\\|\/|(?:wiki|papers)\/)/.test(summary)) {

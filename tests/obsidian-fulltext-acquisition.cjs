@@ -18,11 +18,9 @@ module.exports = async function(app) {
 	const phase = value => waitFor(() => element().querySelector(`[data-phase="${value}"]`));
 	try {
 		plugin.acquisitionServices.set("demo", service);
-		await plugin.activateDashboardView();
-		const dashboard = app.workspace.getLeavesOfType("agent-dashboard-research-vault")[0].view;
-		await waitFor(() => dashboard.contentEl.querySelector('[data-action-id="fulltext-acquisition"]'));
-		dashboard.contentEl.querySelector('[data-action-id="fulltext-acquisition"]').click(); await production.ready();
-		check(Boolean(modal()), "dashboard opens the acquisition panel");
+		app.commands.executeCommandById("research-agent-reader:open-fulltext-acquisition");
+		await waitFor(() => modal()); await production.ready();
+		check(Boolean(modal()), "fulltext command opens the acquisition panel");
 		check(element().querySelector('[data-fulltext-action="start"]').disabled, "formal query requires a valid identifier");
 		const input = element().querySelector("input"); input.value = "https://pubmed.ncbi.nlm.nih.gov/123/"; input.dispatchEvent(new Event("input", { bubbles: true }));
 		check(element().querySelector(".rar-fulltext-parsed").textContent.includes("PMID · 123") && !element().querySelector('[data-fulltext-action="start"]').disabled, "formal query available after normalization without model configuration");

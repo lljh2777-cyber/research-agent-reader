@@ -30,7 +30,7 @@ export async function openIngestContinuation(plugin: AgentDashboardPlugin, previ
 			const profile = plugin.getProviderProfile(select.value)!; const action = ACTION_BY_ID.get("paper-ingest")!;
 			run = await plugin.startTaskRun(action, "续办：" + request.options.sourcePdfPath, { backend: "direct-api", providerId: profile.id, providerName: profile.name, model: profile.model, reasoningEffort: null, serviceTier: null });
 			modal.close();
-			new Notice("已开始续办入库，可在控制台查看新任务或点击文献入库停止");
+			new Notice("已开始续办入库，可在研究工作台查看进度或停止任务");
 			const outcome = await plugin.runLightPaperIngest(run.id, { ...request.options, remoteUploadConfirmed: remote.checked }, profile.id);
 			const result = await plugin.finishTaskRun(run.id, ingestTaskResult(outcome));
 			if (result) new TaskResultModal(plugin.app, plugin, result).open();

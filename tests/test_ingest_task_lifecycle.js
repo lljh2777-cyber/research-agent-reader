@@ -63,16 +63,26 @@ const makePlugin = () => {
 	assert.equal(warnings.length, 2); assert.equal(failing.isActionRunning(action.id), false); assert.equal(called, 2);
 	assert.equal(failing.getTaskRun(finishing.id).error, "identity receipt conflict");
 
-	// The real view subscribes before initial load and unsubscribes on close.
-	const view = new DashboardView({}, plugin); let renders = 0;
-	view.renderLoading = () => {}; view.registerVaultRefreshEvents = () => {}; view.loadAndRender = async () => { renders++; };
-	view.contentEl = { empty() {} }; plugin.getReadingWorkspace = undefined;
+	// Finishing an intake refreshes task controls without rebuilding the home or scanning the vault.
+	const view = new DashboardView({}, plugin);
+	let renders = 0, taskRefreshes = 0;
+	view.renderDashboard = () => { renders++; };
+	view.refreshTasks = () => { taskRefreshes++; };
+	view.contentEl = { empty() {} };
+	view.app = { workspace: { on: () => ({}) } };
+	view.registerEvent = () => {};
+	plugin.getReadingWorkspace = undefined;
 	await view.onOpen(); assert.equal(renders, 1);
 	const active = plugin.getRunningTaskRun(action.id);
-	await plugin.finishTaskRun(active.id, ingestTaskResult(outcome())); assert.equal(renders, 2);
-	await view.onClose(); await plugin.startTaskRun(action, "closed view"); assert.equal(renders, 2);
-	await view.onOpen(); assert.equal(renders, 3);
-	await plugin.finishTaskRun(plugin.getRunningTaskRun(action.id).id, ingestTaskResult(outcome())); assert.equal(renders, 4);
+	const beforeFinish = taskRefreshes;
+	await plugin.finishTaskRun(active.id, ingestTaskResult(outcome()));
+	assert.equal(renders, 1); assert.equal(taskRefreshes, beforeFinish + 1);
+	await view.onClose(); await plugin.startTaskRun(action, "closed view");
+	assert.equal(taskRefreshes, beforeFinish + 1);
+	await view.onOpen(); assert.equal(renders, 2);
+	const beforeReopenedFinish = taskRefreshes;
+	await plugin.finishTaskRun(plugin.getRunningTaskRun(action.id).id, ingestTaskResult(outcome()));
+	assert.equal(renders, 2); assert.equal(taskRefreshes, beforeReopenedFinish + 1);
 	await view.onClose();
 
 	const options = { createArticleMarkdown: true, createArticleWiki: true }, steps = ingestSteps(options);

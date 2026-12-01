@@ -605,13 +605,12 @@ export default class AgentDashboardPlugin extends Plugin {
 				&& this.annotationChip?.contains(event.target) === true;
 			if (!insideChip) this.hideAnnotationChip();
 		}, { capture: true });
-		this.addRibbonIcon("layout-dashboard", "打开研究知识库控制台", () => {
+		this.addRibbonIcon("layout-dashboard", "打开研究工作台", () => {
 			this.activateDashboardView();
 		});
-		this.addStatusBarItem().setText("智能体控制台：本地");
 		this.addCommand({
 			id: "open-research-dashboard",
-			name: "打开研究知识库控制台",
+			name: "打开研究工作台",
 			callback: () => {
 				this.activateDashboardView();
 			},
@@ -3130,9 +3129,12 @@ export default class AgentDashboardPlugin extends Plugin {
 			const language = selected.path.endsWith("/paper.zh-CN.md") ? "zh-CN" : "en";
 			await this.openClippedPaper(selected.path.split("/")[1], requested ? language : undefined); return;
 		}
-		const file = this.app.vault.getAbstractFileByPath(local || selected.path);
+		await this.openSavedPaperFile(local || selected.path, !requested);
+	}
+	async openSavedPaperFile(filename: string, restoreLayout = true): Promise<void> {
+		const file = this.app.vault.getAbstractFileByPath(filename);
 		if (!(file instanceof TFile)) throw new Error("阅读文件已移动或缺失，请刷新文献库");
-		const place = requested ? undefined : this.settings.paperReadingPlaces[file.path];
+		const place = restoreLayout ? this.settings.paperReadingPlaces[file.path] : undefined;
 		if (place?.split?.entry === file.path && [place.split.left, place.split.right].every(p => this.app.vault.getAbstractFileByPath(p) instanceof TFile)) {
 			const split = place.split;
 			const existing = this.app.workspace.getLeavesOfType(MANUAL_SPLIT_VIEW_TYPE).find(leaf => {

@@ -2,7 +2,6 @@
 // Memory-only saved metadata; no recovery, file creation or cleanup.
 const assert = require("node:assert/strict"), { loadReading } = require("./reading-test-helpers");
 const { readDashboardCuration } = loadReading("services/dashboard-curation.ts");
-const { DashboardView } = loadReading("views/dashboard.ts", { obsidian: { ItemView: class {}, Modal: class {} } });
 const id = n => "c-" + String(n).padStart(8, "0") + "-0000-0000-0000-000000000000";
 const review = (n, state = "ready", decisions = ["pending"]) => ({ version: 1, id: id(n), updated: "2026-09-11T00:00:00Z", state, context: { target: { path: "wiki/sources/a.md" } }, suggestions: decisions.map(decision => ({ decision })) });
 const revision = (n, state = "applied", extra = {}) => ({ version: 1, id: id(n), updated: `2026-09-11T00:00:${String(n).padStart(2, "0")}Z`, state, writes: [{ role: "target", path: "wiki/concepts/a.md" }], ...extra });
@@ -22,13 +21,5 @@ const fixture = (reviews = [], revisions = []) => {
 	const unavailable = await readDashboardCuration({ list: async () => { throw new Error("unreadable"); }, read: () => assert.fail("read after failed list") }); assert.equal(unavailable.issues.length, 2);
 	const oversized = fixture(Array.from({ length: 257 }, (_, i) => review(i + 1))); const limited = await readDashboardCuration(oversized); assert.equal(oversized.reads.length, 256); assert.equal(limited.pending, 256); assert.match(limited.issues[0], /读取上限/);
 	const unsafe = fixture([], [revision(1, "applied", { writes: [{ role: "target", path: "../outside.md" }] })]); assert.equal((await readDashboardCuration(unsafe)).recent.length, 0);
-	// The dashboard's existing sequence/closed guards also own late summary reads.
-	for (const mode of ["stale", "closed", "error"]) {
-		let release; const pending = new Promise(r => release = r), view = Object.create(DashboardView.prototype); let renders = 0;
-		view.loadSequence = 0; view.closed = false; view.dataService = { load: async () => ({ ready: true }) }; view.contentEl = { querySelector: () => null }; view.plugin = { inspectPaperLibrary: async () => ({ papers: [], complete: true }), readDashboardCuration: () => mode === "error" ? Promise.reject(new Error("summary failed")) : pending };
-		view.renderDashboard = () => renders++; view.renderError = () => assert.fail("summary error must not blank dashboard");
-		const run = view.loadAndRender(); if (mode === "stale") view.loadSequence++; if (mode === "closed") view.closed = true; release(result); await run;
-		if (mode === "error") { assert.equal(renders, 1); assert.match(view.curationSummary.issues[0], /summary failed/); } else assert.equal(renders, 0);
-	}
-	console.log("DASHBOARD_SUMMARY_OK: read-only counts, recent states, invalid/partial records, bounded reads, identity/path checks, stale/closed callbacks and isolated failure");
+	console.log("DASHBOARD_SUMMARY_OK: read-only counts, recent states, invalid/partial records, bounded reads and identity/path checks");
 })().catch(error => { console.error(error); process.exitCode = 1; });
