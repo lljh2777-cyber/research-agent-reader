@@ -4,9 +4,10 @@ import { TOPIC_HASH, TOPIC_ID, topicDigest } from "./contracts";
 import type { TopicLearningService } from "./service";
 import type { TopicHistory, TopicRevision } from "./store";
 import type { TopicIntent, TopicModule, TopicPlan } from "./types";
+import type { TopicMaterials } from "./materials";
 
 export interface TopicDraft { id: string; base: string; intent: TopicIntent; plan?: TopicPlan; }
-export interface TopicListItem { id: string; title: string; goal: string; updatedAt: string; status: string; }
+export interface TopicListItem { id: string; title: string; goal: string; updatedAt: string; status: string; scope?: TopicMaterials["mode"]; }
 export interface TopicUsage { state: "running" | "returned" | "failed" | "cancelled"; provider: string; model: string; input?: number; output?: number; cachedInput?: number; }
 const blank = (): TopicDraft => ({ id: "", base: "", intent: { topic: "", goal: "", background: "" } });
 const fromRevision = (r: TopicRevision): TopicDraft => ({ id: r.session.id, base: r.digest, intent: structuredClone(r.session.intent), ...(r.session.plan ? { plan: structuredClone(r.session.plan) } : {}) });
@@ -58,7 +59,9 @@ export class TopicWorkspaceController {
 		for (const id of ids.slice(0, this.limit)) {
 			if (this.closed) return;
 			const h = id === this.draft.id && this.history ? this.history : await this.service.store.read(id);
-			items.push({ id, title: h.current?.session.intent.topic || (h.errors.length ? "需处理的主题历史" : id), goal: h.current?.session.intent.goal || "请查看保留的历史版本", updatedAt: h.current?.session.updatedAt || "", status: topicStatus(h) });
+			const session = h.current?.session;
+			items.push({ id, title: session?.intent.topic || (h.errors.length ? "需处理的主题历史" : id), goal: session?.intent.goal || "请查看保留的历史版本", updatedAt: session?.updatedAt || "", status: topicStatus(h),
+				scope: !h.errors.length && session?.confirmation ? session.materials?.mode : undefined });
 		}
 		if (!this.closed) { this.total = ids.length; this.items = items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)); }
 	}

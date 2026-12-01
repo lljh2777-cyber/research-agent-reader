@@ -1,7 +1,7 @@
 import { topicScopeControl } from "./topic-scope";
-import { parseMaterials, type TopicMaterials } from "../topic-learning/materials";
+import { parseMaterials, scopeNames, type TopicMaterials } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
-import { ItemView, type WorkspaceLeaf } from "obsidian";
+import { ItemView, setIcon, type WorkspaceLeaf } from "obsidian";
 import type { ReadingBackend } from "../reading/types";
 import type { LearningEntry } from "../learning/entry";
 import type { TopicLearningService } from "../topic-learning/service";
@@ -20,7 +20,7 @@ export interface TopicLearningHost {
 	activateTopicStudy(topicId: string, confirmedRevision?: string, passage?: TopicPassage): Promise<void>;
 }
 
-/** Route preview only: no teaching nodes, evidence claims or automatic model requests. */
+/** Opens topic maps and edits saved learning routes. */
 export class TopicLearningView extends ItemView {
 	readonly controller: TopicWorkspaceController;
 	private profileId = "";
@@ -109,28 +109,86 @@ export class TopicLearningView extends ItemView {
 		const field = active?.dataset?.topicField, start = active?.selectionStart, end = active?.selectionEnd, scroll = this.contentEl.scrollTop;
 		this.contentEl.empty(); this.contentEl.addClass("rar-topic");
 		const c = this.controller;
-		if (!c.draft.id && !c.draft.plan) {
-			this.contentEl.createEl("h1", { text: "主题学习" });
-			const label = this.contentEl.createEl("label", { text: "主题或问题　" }), input = label.createEl("input", { type: "text", placeholder: "想了解什么？" });
-			input.maxLength = 500; input.value = c.draft.intent.goal || c.draft.intent.topic;
-			input.oninput = () => { c.draft.intent.goal = input.value; c.draft.intent.topic = input.value.slice(0,160); this.persist(); };
-			topicScopeControl(this.app, this.contentEl, this.materials, () => this.host.topicPaperChoices(), value => { this.materials = value; this.render(); this.persist(); });
-			const start = this.button(this.contentEl, "打开导图", "start-map", () => { void open(); }, this.opening);
-			const status = this.contentEl.createEl("p", { attr: {role:"status"} });
-			const open = async () => {
-				const question = input.value.trim(); if (!question || this.opening) return;
-				this.opening = start.disabled = true;
-				try { const rev = await this.host.getTopicLearning().createMap(question, this.materials); await this.host.activateTopicStudy(rev.session.id, rev.digest, this.passage); }
-				catch (error) { status.setText(String(error)); } finally { this.opening = start.disabled = false; }
-			};
-			input.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) void open(); };
-			if (c.items.length) this.contentEl.createEl("h3", {text:"已有主题"});
-			for (const item of c.items) this.button(this.contentEl.createDiv(), item.title, "open-map", () => {
-				void this.host.getTopicLearning().get(item.id).then(rev => rev.session.confirmation ? this.host.activateTopicStudy(item.id, rev.digest) : this.selectSession(item.id)).catch(error=>status.setText(String(error)));
-			});
-			if (c.items.length < c.total) this.button(this.contentEl, "显示更多", "more", () => { c.limit += 40; void c.refresh(); }, c.busy);
-			return;
+		if (!c.draft.id && !c.draft.plan) this.renderHome();
+		else this.renderRoute();
+		if (field) {
+			const next = [...this.contentEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-topic-field]")].find(el => el.dataset.topicField === field);
+			if (next && !next.disabled) { next.focus({ preventScroll: true }); if (start != null && end != null) next.setSelectionRange(start, end); }
 		}
+		this.contentEl.scrollTop = scroll;
+	}
+	private renderHome(): void {
+		const c = this.controller;
+		const home = this.contentEl.createDiv("rar-topic-home");
+		const header = home.createDiv("rar-topic-page-heading");
+		setIcon(header.createSpan({ cls: "rar-topic-emblem", attr: { "aria-hidden": "true" } }), "git-branch");
+		header.createEl("h1", { text: "主题学习" });
+
+		const composer = home.createEl("section", { cls: "rar-topic-composer" });
+		const field = composer.createEl("label", { cls: "rar-topic-prompt" });
+		field.createSpan({ text: "新建主题" });
+		const input = field.createEl("textarea", { attr: { placeholder: "输入想研究的主题，或写下一个问题…", rows: "2", maxlength: "500", "data-topic-field": "question" } });
+		input.value = c.draft.intent.goal || c.draft.intent.topic;
+		input.readOnly = this.opening;
+		const actions = composer.createDiv("rar-topic-compose-actions");
+		topicScopeControl(this.app, actions, this.materials, () => this.host.topicPaperChoices(), value => {
+			this.materials = value; this.persist();
+		}, this.opening);
+		const start = this.button(actions, "打开导图", "start-map", () => {
+			const question = input.value.trim();
+			if (!question) return;
+			void this.openFromHome(async () => {
+				const rev = await this.host.getTopicLearning().createMap(question, this.materials);
+				if (this.closed) return;
+				c.draft.intent.goal = c.draft.intent.topic = "";
+				await c.refresh();
+				if (!this.closed) await this.host.activateTopicStudy(rev.session.id, rev.digest, this.passage);
+			});
+		}, !input.value.trim() || this.opening || c.busy);
+		start.addClass("mod-cta");
+		setIcon(start.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-right");
+		input.oninput = () => {
+			c.draft.intent.goal = input.value; c.draft.intent.topic = input.value.slice(0, 160);
+			start.disabled = !input.value.trim() || this.opening || c.busy;
+			this.persist();
+		};
+		input.onkeydown = event => {
+			if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+			event.preventDefault(); start.click();
+		};
+		const status = home.createDiv({ cls: "rar-topic-status", attr: { role: "status" } });
+		status.setText(c.message || (this.opening ? "正在打开主题…" : c.busy ? "正在读取已有主题…" : ""));
+
+		const history = home.createEl("section", { cls: "rar-topic-recent" });
+		history.createEl("h2", { text: "已有主题" });
+		const list = history.createDiv("rar-topic-recent-list");
+		const dates = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
+		for (const item of c.items) {
+			const row = this.button(list, "", "open-map", () => { void this.openFromHome(async () => {
+				const rev = await this.host.getTopicLearning().get(item.id);
+				if (this.closed) return;
+				if (rev.session.confirmation) await this.host.activateTopicStudy(item.id, rev.digest);
+				else await this.selectSession(item.id);
+			}); }, this.opening || c.busy);
+			setIcon(row.createSpan({ cls: "rar-topic-row-icon", attr: { "aria-hidden": "true" } }), "git-branch");
+			const info = row.createSpan({ cls: "rar-topic-row-info" });
+			info.createEl("strong", { text: item.title });
+			info.createSpan({ text: item.scope ? scopeNames[item.scope] : item.status, cls: "rar-topic-row-meta" });
+			if (item.updatedAt) row.createEl("time", { text: dates.format(new Date(item.updatedAt)), attr: { datetime: item.updatedAt, title: "主题保存日期" } });
+			setIcon(row.createSpan({ cls: "rar-topic-row-arrow", attr: { "aria-hidden": "true" } }), "chevron-right");
+		}
+		if (!c.items.length && !c.busy && !c.message) list.createEl("p", { cls: "rar-topic-empty", text: "还没有保存的主题。" });
+		if (c.items.length < c.total) this.button(history, "显示更多主题", "more", () => { c.limit += 40; void c.refresh(); }, c.busy || this.opening);
+	}
+	private async openFromHome(run: () => Promise<void>): Promise<void> {
+		if (this.opening || this.controller.busy) return;
+		this.opening = true; this.controller.message = ""; this.render();
+		try { await run(); }
+		catch (error) { this.controller.message = error instanceof Error ? error.message : String(error); }
+		finally { this.opening = false; this.render(); this.persist(); }
+	}
+	private renderRoute(): void {
+		const c = this.controller;
 		const header = this.contentEl.createDiv("rar-topic-header"), title = header.createDiv();
 		title.createEl("h1", { text: "主题路线" }); title.createEl("p", { text: "预览 · 先安排想学的内容，再逐步深入。", cls: "rar-topic-muted" });
 		if (this.origin) this.button(header,"返回刚才的论文","return-source",()=>{
@@ -182,11 +240,6 @@ export class TopicLearningView extends ItemView {
 		if (c.draft.id) this.button(intentActions, "查看学习记录", "study-history", () => { void this.host.activateTopicStudy(c.draft.id).catch(e => { c.message = String(e); this.render(); }); }, c.busy);
 		if (c.current) this.renderPlan(editor);
 		this.renderHistory(editor);
-		if (field) {
-			const next = [...this.contentEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("[data-topic-field]")].find(el => el.dataset.topicField === field);
-			if (next && !next.disabled) { next.focus({ preventScroll: true }); if (start != null && end != null) next.setSelectionRange(start, end); }
-		}
-		this.contentEl.scrollTop = scroll;
 	}
 	private renderPlan(editor: HTMLElement): void {
 		const c = this.controller, section = editor.createEl("section"); section.createEl("h2", { text: "学习路线" });
