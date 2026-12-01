@@ -144,7 +144,7 @@ let count = 0; const check = async (name, fn) => { await fn(); count++; console.
   assert.equal(readAnnotationRecords(malformed,r.annotationPath).records.length,0);
  });
  await check("colored rendered ranges retain links and superscripts and reject changed or ambiguous anchors", async () => {
-  const { annotationHighlightRanges } = loadReading("annotations/annotation-highlights.ts", { obsidian: { ...mocks.obsidian, Component: class {} } });
+  const { annotationHighlightRanges, markLayers, personalMarkAt } = loadReading("annotations/annotation-highlights.ts", { obsidian: { ...mocks.obsidian, Component: class {} } });
   const raw = "Read [the paper](https://example.invalid) and X<sup>2</sup>.", d = dom(["Read ", "the paper", " and X2."]);
   d.block.matches = () => true; d.block.querySelector = () => null; d.block.querySelectorAll = () => []; d.block.parentElement = null;
   const r = { color: "green", sourcePath: "Clippings/linked.md", selectedText: raw, sourceAnchor: { start: 0, end: raw.length, prefix: "", suffix: "" } };
@@ -153,6 +153,18 @@ let count = 0; const check = async (name, fn) => { await fn(); count++; console.
   assert.equal(annotationHighlightRanges([d.block],raw.replace("paper", "other"),r).length,0);
   assert.equal(annotationHighlightRanges([d.block], "prefix " + raw + "\n" + raw,r).length,0);
   assert.equal(annotationHighlightRanges([d.block],raw,{...r, sourcePath:"x", color: undefined}).length,0);
+  const sides = [{ start: 0, end: raw.indexOf("[") }, { start: raw.indexOf(" and"), end: raw.length }];
+  const colored = annotationHighlightRanges([d.block], raw, r, sides);
+  assert.deepEqual(colored.map(range => range.toString()), ["Read ", " and X2."]);
+  const note = { ...r, annotationMarkedAt: "2026-12-01", id: "note" };
+  const layers = markLayers(note, ranges, colored);
+  assert.deepEqual(layers.map(layer => layer.ranges.map(range => range.toString())), [["Read ", " and X2."], ["Read the paper and X2."]]);
+  const box = { left: 0, right: 20, top: 0, bottom: 10 };
+  for (const range of [...ranges, ...colored]) range.getClientRects = () => [box];
+  const newerColor = markLayers({ ...r, id: "color-only" }, colored);
+  assert.equal(personalMarkAt(newerColor, d.block, 5, 5), undefined);
+  assert.equal(personalMarkAt([...layers, ...newerColor], d.block, 5, 5).record.id, "note");
+  assert.equal(personalMarkAt(layers, d.block, 21, 5), undefined);
  });
  await check("editor reading marks use saved source offsets, combine colors and disappear for changed text", async () => {
   const { markLayers } = loadReading("annotations/annotation-highlights.ts", { obsidian: { ...mocks.obsidian, Component: class {} } });
@@ -182,6 +194,30 @@ let count = 0; const check = async (name, fn) => { await fn(); count++; console.
   assert.ok(aiOnly.spec.attributes.style.includes("--rar-mark-personal"));
   assert.equal(render(source, editor+"!", [r]).size, 0);
   assert.equal(render(source+"!", editor+"!", [r]).size, 0);
+ });
+ await check("only personal marks open on click, including beneath a partially erased excerpt", () => {
+  const { editorDecorations } = loadReading("annotations/editor-highlights.ts", mocks);
+  const { markLayers } = loadReading("annotations/annotation-highlights.ts", { obsidian: { ...mocks.obsidian, Component: class {} } });
+  const source = "before MS/MS after";
+  const record = (id, selectedText) => {
+   const start = source.indexOf(selectedText);
+   return { id, annotationPath: id+".md", selectedText, sourceAnchor: { start, end: start+selectedText.length, prefix: "", suffix: "" } };
+  };
+  const note = { ...record("note", "MS/MS"), annotationMarkedAt: "2026-12-01" };
+  const color = { ...record("color", source), color: "green", excerptMarkedAt: "2026-12-02" };
+  const read = (...records) => {
+   const marks = editorDecorations(source, source, records, r => markLayers(r, [])), rows = [];
+   for (const it=marks.iter(); it.value; it.next()) {
+    const attrs=it.value.spec.attributes;
+    rows.push([source.slice(it.from,it.to), attrs["data-rar-mark-id"], attrs.style]);
+   }
+   return rows;
+  };
+  const green="--rar-editor-fill:var(--rar-mark-green)", personal="--rar-editor-fill:var(--rar-mark-personal)";
+  assert.deepEqual(read(note,color), [["before ",undefined,green],["MS/MS","note",green],[" after",undefined,green]]);
+  const partlyCleared = { ...color, colorRanges: [{start:0,end:8},{start:11,end:source.length}] };
+  assert.deepEqual(read(note,partlyCleared), [["before ",undefined,green],["M","note",green],["S/M","note",personal],["S","note",green],[" after",undefined,green]]);
+  assert.deepEqual(read({ ...color, color: undefined, manualText: "Excerpt comment" }), []);
  });
  await check("editor refresh detects appended, removed, moved and recolored marks", () => {
   const { editorDecorations, sameEditorMarks } = loadReading("annotations/editor-highlights.ts", mocks);

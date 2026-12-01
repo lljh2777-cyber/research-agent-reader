@@ -13,7 +13,7 @@ const {ExcerptLibraryService,readExcerptSnapshot}=loadReading("annotations/excer
 const {readLibraryAnnotations}=loadReading("library/annotation-reader.ts",mocks);
 const {projectLibrary}=loadReading("library/projection.ts",mocks);
 const {readPaperLibrary}=loadReading("library/reader.ts",mocks);
-const {openPdfExcerpt}=loadReading("annotations/native-pdf-excerpt.ts",mocks);
+const {openPdfExcerpt,pdfHighlightRanges}=loadReading("annotations/native-pdf-excerpt.ts",mocks);
 function fixture(){
  const f=current={bytes:Buffer.from("%PDF-1.7\nunique immutable bytes\n%%EOF"),pageCount:3,loads:0,destroyed:0,items:[{str:"😀 repeated",hasEOL:true},{str:" sentence",hasEOL:true},{str:"",hasEOL:true},{str:"😀 repeated",hasEOL:true},{str:" sentence",hasEOL:false},{str:" <script>not executable</script> <!-- agent-dashboard:manual-end -->",hasEOL:false}]};
  const source="papers/native/source.pdf",files=new Map([[source,{file:new TFile(source)}]]),writes=[],opened=[];
@@ -105,6 +105,14 @@ let count=0;async function test(name,run){await run();count++;console.log("PASS 
   const doc={numPages:3,getData:async()=>f.bytes,getPage:async()=>({getTextContent:async o=>{assert.deepEqual(o,{disableNormalization:true});return {items:f.items};}})};
   const leaf={view:{getViewType:()=>"pdf",file:f.files.get(f.source).file,viewer:{child:{pdfViewer:{pdfDocument:doc,pdfViewer:viewer}}}},openFile:async()=>{f.app.workspace.activeLeaf=leaf;}};
   f.app.workspace.getLeaf=()=>leaf;await openPdfExcerpt(f.app,r,async()=>{});assert.equal(page,2);assert.equal(attempts,2);assert.equal(calls.filter(x=>x==='select').length,1);assert.equal(calls.find(x=>x[0]==='start')[1],nodes[3].firstChild);
+  calls.length=0;
+  layer.closest=()=>({dataset:{pageNumber:"2"}});
+  leaf.view.contentEl={contains:el=>el===layer};f.app.workspace.getLeavesOfType=()=>[leaf];
+  const parts=[{start:0,end:2},{start:r.selectedText.indexOf("sentence"),end:r.selectedText.length}];
+  assert.equal((await pdfHighlightRanges(f.app,[layer],r,parts)).length,2);
+  assert.deepEqual(calls.slice(0,3),[['start',nodes[3].firstChild,0],['end',nodes[3].firstChild,2],['start',nodes[4].firstChild,1]]);
+  layer.closest=()=>({dataset:{pageNumber:"1"}});
+  assert.equal((await pdfHighlightRanges(f.app,[layer],r,parts)).length,0);
   calls.length=0;let checks=0;await assert.rejects(openPdfExcerpt(f.app,r,async()=>{if(++checks===2)f.bytes=Buffer.from('changed during open');}),/打开期间变化/);assert.equal(calls.filter(x=>x==='select').length,0);
  });
  await test("actual source-package reader joins PDF excerpts and distinguishes historical bytes without writes",async()=>{

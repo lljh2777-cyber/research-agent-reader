@@ -3,6 +3,7 @@ import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemir
 import { editorInfoField } from "obsidian";
 import { findSourceAnchorOffset } from "./annotation-service";
 import { excerptRevision } from "./excerpt";
+import { coloredSpans } from "./color-ranges";
 import type { AnnotationColor } from "./colors";
 import type { AnnotationRecord } from "./types";
 
@@ -30,7 +31,11 @@ export function editorDecorations(content: string, editorText: string, records: 
 		const from = findSourceAnchorOffset(content, record.selectedText, record.sourceAnchor);
 		if (from === null || !record.selectedText.length) continue;
 		for (const mark of layers(record)) {
-			edges.push({ position: offset(from), mark, start: true }, { position: offset(from + record.selectedText.length), mark, start: false });
+			const spans = mark.color === "personal" ? [{ start: 0, end: record.selectedText.length }] : coloredSpans(record);
+			for (const span of spans) {
+				edges.push({ position: offset(from + span.start), mark, start: true },
+					{ position: offset(from + span.end), mark, start: false });
+			}
 		}
 	}
 	edges.sort((a, b) => a.position - b.position);
@@ -40,9 +45,9 @@ export function editorDecorations(content: string, editorText: string, records: 
 		if (from < edge.position && active.size) {
 			const ordered = [...active].sort((a, b) => a.time.localeCompare(b.time));
 			const latest = ordered[ordered.length - 1];
-			const personal = ordered.some(mark => mark.color === "personal");
+			const personal = ordered.filter(mark => mark.color === "personal").pop()?.record;
 			ranges.push(Decoration.mark({ class: "rar-editor-mark" + (personal ? " rar-editor-personal" : ""),
-				attributes: { "data-rar-mark-id": latest.record.id, "data-rar-mark-note": latest.record.annotationPath,
+				attributes: { ...(personal && { "data-rar-mark-id": personal.id, "data-rar-mark-note": personal.annotationPath }),
 					style: "--rar-editor-fill:var(--rar-mark-" + latest.color + ")" } }).range(from, edge.position));
 		}
 		if (edge.start) active.add(edge.mark); else active.delete(edge.mark);
@@ -81,8 +86,8 @@ export class EditorAnnotationHighlights {
 		};
 	}), EditorView.domEventHandlers({
 		click: (event, view) => {
-			const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(".rar-editor-mark");
-			if (event.button || event.metaKey || event.ctrlKey || !target || !view.state.selection.main.empty) return false;
+			const target = (event.target as HTMLElement | null)?.closest<HTMLElement>(".rar-editor-personal");
+			if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || !target || !view.state.selection.main.empty) return false;
 			const path = view.state.field(editorInfoField, false)?.file?.path;
 			const record = path && this.bySource.get(path)?.find(r => r.id === target.dataset.rarMarkId && r.annotationPath === target.dataset.rarMarkNote);
 			if (!record) return false;

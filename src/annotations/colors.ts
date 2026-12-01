@@ -1,3 +1,9 @@
+import type { AnnotationRecord } from "./types";
+
+export function hasPersonalAnnotation(record: Pick<AnnotationRecord, "annotationMarkedAt" | "excerptMarkedAt" | "color" | "manualText" | "aiText">): boolean {
+	return Boolean(record.annotationMarkedAt || (!record.color && !record.excerptMarkedAt && (record.manualText || record.aiText)));
+}
+
 /** Personal reading marks; no evidence or review status is implied. */
 export const ANNOTATION_COLORS = { yellow: "黄色", green: "绿色", blue: "蓝色", purple: "紫色", red: "红色" } as const;
 export type AnnotationColor = keyof typeof ANNOTATION_COLORS;

@@ -12,6 +12,7 @@ import {
 	TFile,
 	normalizePath,
 	parseYaml,
+	setIcon,
 	type WorkspaceLeaf,
 } from "obsidian";
 
@@ -69,7 +70,7 @@ import { readDashboardCuration, type CurationNavigation } from "./services/dashb
 import { libraryCodeLinks, codeLinkStillPresent, type LibraryCodeLink } from "./library/code-links";
 import { openSourceSave } from "./papers/source-save-modal";
 import { readStandaloneBilingual, isTranslationPath } from "./annotations/bilingual";
-import { ANNOTATION_COLORS, annotationColorLabel, normalizeAnnotationColorMeanings, type AnnotationColor } from "./annotations/colors";
+import { ANNOTATION_COLORS, annotationColorLabel, hasPersonalAnnotation, normalizeAnnotationColorMeanings, type AnnotationColor, type AnnotationColorChoice } from "./annotations/colors";
 import { JatsIntakeService } from "./jats/intake";
 import { openJatsSave } from "./jats/modal";
 import { JatsWikiService } from "./jats/wiki-service";
@@ -609,6 +610,9 @@ export default class AgentDashboardPlugin extends Plugin {
 			if (event.target instanceof Element && (this.annotationChip?.contains(event.target) || event.target.closest(".agent-annotation-popover"))) return;
 			window.setTimeout(() => this.showAnnotationChip(), 0);
 		}, { capture: true });
+		this.registerDomEvent(document, "keyup", event => {
+			if (event.shiftKey && /^(Arrow.+|Home|End)$/.test(event.key) && !(event.target as Element | null)?.closest?.("input, textarea, button, .agent-annotation-popover")) this.showAnnotationChip();
+		});
 		this.registerDomEvent(document, "scroll", () => this.hideAnnotationChip(), { capture: true });
 		this.registerDomEvent(document, "mousedown", (event) => {
 			const insideChip = event.target instanceof Node
@@ -751,30 +755,73 @@ export default class AgentDashboardPlugin extends Plugin {
 		const selection = window.getSelection();
 		const origin = this.selectionOrigin();
 		if (origin?.closest(".rar-inline-thread, .agent-annotation-popover, input, textarea, button, pre, code")) return;
-		const rect = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0).getBoundingClientRect() : this.editorSelectionRect();
+		const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+		const rect = range ? range.getBoundingClientRect() : this.editorSelectionRect();
 		if (!rect) return;
+		// Keyboard focus on a palette button can collapse a rendered Markdown or PDF selection.
+		// The editor keeps its own selection. PDF bytes are only read once an action is chosen.
+		const restoreSelection = () => {
+			if (!range || !selection || origin?.closest(".cm-content")) return true;
+			if (range.collapsed || !range.commonAncestorContainer.isConnected) {
+				new Notice("选区已变化，请重新划选");
+				return false;
+			}
+			selection.removeAllRanges();
+			selection.addRange(range);
+			return true;
+		};
 		const chip = document.body.createDiv({ cls: "agent-dashboard-mineru-annotate-chip" });
 		const note = chip.createEl("button", { cls: "agent-dashboard-mineru-annotate-chip-button", text: "批注", attr: { type: "button" } });
 		chip.addEventListener("mousedown", event => event.preventDefault());
-		note.onclick = () => { this.hideAnnotationChip(); void this.openSelectionAnnotation(); };
+		note.onclick = () => { this.hideAnnotationChip(); if (restoreSelection()) void this.openSelectionAnnotation(); };
 		const excerpt = chip.createDiv({ cls: "rar-excerpt-tools" });
-		excerpt.createEl("button", { cls: "rar-excerpt-dot", text: "摘", attr: { type: "button", title: "摘录", "aria-label": "摘录，选择颜色" } });
+		const dot = excerpt.createEl("button", { cls: "rar-excerpt-dot", attr: { type: "button" } });
+		dot.createSpan({ text: "摘", attr: { "aria-hidden": "true" } });
+		dot.createSpan({ cls: "reading-sr-only", text: "摘录，选择颜色" });
 		const palette = excerpt.createDiv({ cls: "rar-excerpt-fan", attr: { role: "group", "aria-label": "摘录颜色" } });
-		for (const color of Object.keys(ANNOTATION_COLORS) as AnnotationColor[]) {
-			const label = annotationColorLabel(color, this.settings.annotationColorMeanings);
+		const choices: AnnotationColorChoice[] = [...Object.keys(ANNOTATION_COLORS) as AnnotationColor[], "none"];
+		for (const [index, color] of choices.entries()) {
+			const label = color === "none" ? "去除颜色" : annotationColorLabel(color, this.settings.annotationColorMeanings);
 			const swatch = palette.createEl("button", { attr: { type: "button", "data-color": color, title: label, "aria-label": label } });
-			swatch.onclick = () => {
+			swatch.style.setProperty("--sector-angle", (-90 + index * 36) + "deg");
+			if (color === "none") setIcon(swatch.createSpan({ cls: "rar-excerpt-eraser" }), "eraser");
+			swatch.onclick = async () => {
 				const service = this.annotationService;
-				if (!service) return;
 				this.hideAnnotationChip();
-				void service.captureSelection().then(selection => service.markExcerpt(selection, color))
-					.then(() => new Notice("已摘录")).catch(error => new Notice(error instanceof Error ? error.message : String(error)));
+				if (!service || !restoreSelection()) return;
+				try {
+					const selected = await service.captureSelection();
+					if (color === "none") {
+						const count = await service.clearExcerptColor(selected);
+						new Notice(count ? "已去除选区的摘录颜色" : "选区中没有摘录颜色");
+					} else {
+						await service.markExcerpt(selected, color);
+						new Notice("已摘录");
+					}
+				} catch (error) { new Notice(error instanceof Error ? error.message : String(error)); }
 			};
 		}
-		const left = Math.max(8, Math.min(rect.right + 8, window.innerWidth - chip.offsetWidth - 62));
-		const below = rect.bottom + 6;
-		chip.style.left = left + "px";
-		chip.style.top = Math.max(8, Math.min(below, window.innerHeight - 100)) + "px";
+		const buttons = [...palette.querySelectorAll("button")];
+		dot.onclick = event => { if (event.detail === 0) buttons[0].focus(); };
+		excerpt.addEventListener("keydown", event => {
+			const step = ["ArrowRight", "ArrowDown"].includes(event.key) ? 1 : ["ArrowLeft", "ArrowUp"].includes(event.key) ? -1 : 0;
+			if (!step) return;
+			event.preventDefault();
+			const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+			buttons[index < 0 && step < 0 ? buttons.length - 1 : (index + step + buttons.length) % buttons.length].focus();
+		});
+		const focusBefore = document.activeElement;
+		chip.addEventListener("keydown", event => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			this.hideAnnotationChip();
+			if (focusBefore instanceof HTMLElement && focusBefore.isConnected) focusBefore.focus({ preventScroll: true });
+		});
+		const radius = palette.offsetWidth / 2;
+		const rightExtra = radius - dot.offsetWidth / 2;
+		const verticalInset = Math.max(8, radius - chip.offsetHeight / 2 + 8);
+		chip.style.left = Math.max(8, Math.min(rect.right + 8, window.innerWidth - chip.offsetWidth - rightExtra - 8)) + "px";
+		chip.style.top = Math.max(verticalInset, Math.min(rect.bottom + 6, window.innerHeight - chip.offsetHeight - verticalInset)) + "px";
 		this.annotationChip = chip;
 	}
 
@@ -982,6 +1029,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 		const linkInSource = sourceRoot ? sourceRoot.dataset.agentAnnotationSource === record.sourcePath
 			: view?.file?.path === record.sourcePath && view.contentEl.contains(target);
+		if (linkInSource && !hasPersonalAnnotation(record)) return;
 		this.openAnnotationPopover({
 			anchorRect: target.getBoundingClientRect(), origin: linkInSource ? target : undefined,
 			record,

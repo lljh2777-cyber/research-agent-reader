@@ -148,14 +148,28 @@ export function captureMarkdownRange(block: HTMLElement, range: Range, content: 
 	return { start: rawStart, end: rawEnd, expanded };
 }
 
-export function revealMarkdownRange(block: HTMLElement, content: string, segmentStart: number, segmentEnd: number, start: number, end: number): Range | null {
+/** Verify the entire original selection before projecting any remaining color fragments. */
+export function revealMarkdownRangeParts(block: HTMLElement, content: string, segmentStart: number, segmentEnd: number, start: number, end: number, parts?: readonly Span[]): Range[] | null {
 	try {
 		const { source, dom, at } = align(block, content, segmentStart, segmentEnd);
 		const indices = dom.spans.map((_, i) => i).filter(i => source.spans[at + i].end > start && source.spans[at + i].start < end);
 		if (!indices.length || source.spans[at + indices[0]].start !== start || source.spans[at + indices[indices.length - 1]].end !== end) return null;
-		const first = dom.spans[indices[0]], last = dom.spans[indices[indices.length - 1]], range = block.ownerDocument.createRange();
-		range.setStart(first.first, first.firstOffset); range.setEnd(last.last, last.lastOffset); return range;
+		const ranges: Range[] = [];
+		let cursor = 0;
+		for (const part of parts ?? [{ start: 0, end: end - start }]) {
+			while (cursor < indices.length && source.spans[at + indices[cursor]].start < start + part.start) cursor++;
+			const from = cursor;
+			while (cursor < indices.length && source.spans[at + indices[cursor]].end <= start + part.end) cursor++;
+			if (cursor === from) continue;
+			const first = dom.spans[indices[from]], last = dom.spans[indices[cursor - 1]], range = block.ownerDocument.createRange();
+			range.setStart(first.first, first.firstOffset); range.setEnd(last.last, last.lastOffset); ranges.push(range);
+		}
+		return ranges;
 	} catch { return null; }
+}
+
+export function revealMarkdownRange(block: HTMLElement, content: string, segmentStart: number, segmentEnd: number, start: number, end: number): Range | null {
+	return revealMarkdownRangeParts(block, content, segmentStart, segmentEnd, start, end)?.[0] ?? null;
 }
 
 export function expandMarkdownSelection(content: string, start: number, end: number): Span {

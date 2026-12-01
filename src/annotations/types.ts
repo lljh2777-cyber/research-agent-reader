@@ -3,6 +3,7 @@ import type { ExcerptReceipt, ExcerptRevision } from "./excerpt";
 import type { PdfExcerptReceipt } from "./pdf-excerpt";
 import type { BilingualReceipt } from "./bilingual";
 import type { AnnotationColor, AnnotationColorChoice } from "./colors";
+import type { ColorSpan } from "./color-ranges";
 export type AnnotationArchiveStatus = "none" | "pending" | "completed" | "failed";
 
 export interface AnnotationCliCallReceipt {
@@ -42,6 +43,7 @@ export interface AnnotationRecord {
 	excerptMarkedAt?: string;
 	paperTraces?: PaperTrace[];
 	color?: AnnotationColor;
+	colorRanges?: ColorSpan[];
 	id: string;
 	annotationPath: string;
 	sourcePath: string;

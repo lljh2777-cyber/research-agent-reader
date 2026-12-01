@@ -22,7 +22,8 @@ import { annotationDisplayText, captureMarkdownRange, expandMarkdownSelection, m
 import { excerptMatches, excerptRevision, listedExcerpt, prepareExcerpt, supportsExcerpt, validExcerpt } from "./excerpt";
 import { supportsPdfExcerpt, validPdfExcerpt, pdfExcerptId, pdfRecordSelection } from "./pdf-excerpt";
 import { captureNativePdfSelection, hasNativePdfSelection, verifyPdfSelection, pdfExcerptStatus } from "./native-pdf-excerpt";
-import { ANNOTATION_COLORS, annotationColor, isAnnotationColor } from "./colors";
+import { ANNOTATION_COLORS, annotationColor, hasPersonalAnnotation, isAnnotationColor } from "./colors";
+import { subtractExcerptColor, validColorRanges } from "./color-ranges";
 import type {
 	AnnotationDraft,
 	AnnotationExplanation,
@@ -63,6 +64,7 @@ interface AnnotationMeta {
 	excerptMarkedAt?: string;
 	paperTraces?: PaperTrace[];
 	color?: AnnotationRecord["color"];
+	colorRanges?: AnnotationRecord["colorRanges"];
 	aiCli?: AnnotationRecord["aiCli"];
 	id: string;
 	sourcePath: string;
@@ -294,6 +296,7 @@ function parseMeta(raw: string): AnnotationMeta | null {
 		const value = JSON.parse(match[1]) as Partial<AnnotationMeta>;
 		const sourceAnchor = parseSourceAnchor(value.sourceAnchor);
 		if (value.color !== undefined && !isAnnotationColor(value.color)) return null;
+		if (value.colorRanges !== undefined && (!value.color || !validColorRanges(value.colorRanges, String(value.selectedText || "").length))) return null;
 		if (value.bilingual !== undefined && (value.pdfExcerpt || !validBilingualReceipt(value.bilingual, String(value.sourcePath || ""), sourceAnchor, String(value.selectedText || "")))) return null;
 		if (value.pdfExcerpt !== undefined && (value.excerpt !== undefined || !supportsPdfExcerpt(String(value.sourcePath || ""))
 			|| !validPdfExcerpt(value.pdfExcerpt, sourceAnchor, String(value.selectedText || ""))
@@ -303,6 +306,7 @@ function parseMeta(raw: string): AnnotationMeta | null {
 		return {
 			id: String(value.id || ""),
 			...(value.color ? { color: value.color } : {}),
+			...(value.colorRanges ? { colorRanges: value.colorRanges } : {}),
 			...(typeof value.annotationMarkedAt === "string" ? { annotationMarkedAt: value.annotationMarkedAt } : {}),
 			...(typeof value.excerptMarkedAt === "string" ? { excerptMarkedAt: value.excerptMarkedAt } : {}),
 			sourcePath: String(value.sourcePath || ""),
@@ -765,6 +769,54 @@ export class AnnotationService {
 		return matches[0] ? this.updateAnnotation(matches[0], draft, selection) : this.saveSelectionAnnotation(selection, draft);
 	}
 
+	/** Remove only excerpt color in the selected source interval, including overlapping excerpts. */
+	async clearExcerptColor(selection: AnnotationSelection): Promise<number> {
+		const candidates: AnnotationRecord[] = [];
+		for (const file of this.app.vault.getMarkdownFiles()) {
+			if (!isAnnotationFile(this.app, file.path)) continue;
+			const { records } = readAnnotationRecords(await this.app.vault.read(file), file.path);
+			for (const record of records) if (record.color && record.sourceAnchor && record.sourcePath === selection.sourcePath) candidates.push(record);
+		}
+		const pdf = selection.pdfExcerpt && (await verifyPdfSelection(this.app, selection)).receipt;
+		const content = pdf ? "" : await this.sourceText(selection.sourcePath);
+		if (!pdf) {
+			await this.verifySelection(selection);
+			prepareExcerpt(selection, content);
+		}
+		let changed = 0;
+		for (const record of candidates) {
+			const anchor = record.sourceAnchor!;
+			let start = anchor.start;
+			if (pdf) {
+				const saved = record.pdfExcerpt;
+				if (!saved || saved.digest !== pdf.digest || saved.page !== pdf.page || saved.pageTextHash !== pdf.pageTextHash) continue;
+			} else {
+				if (record.pdfExcerpt || (record.excerpt && record.excerpt.digest !== selection.sourceRevision!.digest)) continue;
+				if (selection.bilingual && record.bilingual && (record.bilingual.language !== selection.bilingual.language ||
+					record.bilingual.digests[record.bilingual.language] !== selection.bilingual.digests[selection.bilingual.language])) continue;
+				const offset = findSourceAnchorOffset(content, record.selectedText, anchor);
+				if (offset === null) continue;
+				start = offset;
+			}
+			const from = Math.max(selection.sourceStart, start), to = Math.min(selection.sourceEnd, start + record.selectedText.length);
+			const remaining = subtractExcerptColor(record, from - start, to - start);
+			if (!remaining || record.selectedText.slice(from - start, to - start) !== selection.selectedText.slice(from - selection.sourceStart, to - selection.sourceStart)) continue;
+			const updated: AnnotationRecord = {
+				...record, color: remaining.length ? record.color : undefined, colorRanges: remaining.length ? remaining : undefined,
+				excerptMarkedAt: record.excerptMarkedAt || record.createdAt,
+				updatedAt: new Date(Math.max(Date.now(), (Date.parse(record.updatedAt) || 0) + 1)).toISOString(),
+			};
+			try {
+				await this.patchAnnotation(record, updated);
+			} catch (error) {
+				if (!changed) throw error;
+				throw new Error(`已为 ${changed} 条摘录去色。请重新划选以继续。${error instanceof Error ? error.message : String(error)}`);
+			}
+			changed++;
+		}
+		return changed;
+	}
+
 	private async findSavedOccurrence(id: string): Promise<AnnotationRecord | null> {
 		for (const folder of new Set([annotationDirectory(this.app), "wiki/annotations"])) {
 			const record = await this.loadAnnotation(folder + "/" + id + ".md", id);
@@ -851,11 +903,11 @@ export class AnnotationService {
 		if (manualText.length > 10000 || aiText.length > 24000) throw new Error("批注文字过长，请缩短后保存");
 		const changedContent = manualText !== record.manualText || aiText !== record.aiText;
 		const reopen = changedContent && listedExcerpt(record) && record.archiveStatus === "completed" && !record.archiveRunId && !record.archiveTargets.length && !record.archiveError;
-		return {
+		const updated: AnnotationRecord = {
 			...record, manualText, aiText,
 			...(draft.mark === "annotation" ? { annotationMarkedAt: now } : {}),
 			...(draft.mark === "excerpt" ? { excerptMarkedAt: now } : {}),
-			...(draft.mark === "excerpt" && !record.annotationMarkedAt && !record.color && (record.manualText || record.aiText) ? { annotationMarkedAt: record.updatedAt } : {}),
+			...(draft.mark === "excerpt" && !record.annotationMarkedAt && hasPersonalAnnotation(record) ? { annotationMarkedAt: record.updatedAt } : {}),
 			...(draft.paperTraces !== undefined ? { paperTraces: draft.paperTraces } : {}),
 			...(draft.color !== undefined ? { color: annotationColor(draft.color) } : {}),
 			...(draft.excerptListed !== undefined && (record.excerpt || record.pdfExcerpt) ? { excerptListed: draft.excerptListed } : {}),
@@ -864,6 +916,8 @@ export class AnnotationService {
 			...(reopen ? { archiveStatus: "none" } : {}),
 			updatedAt: now,
 		};
+		if (draft.color !== undefined) delete updated.colorRanges;
+		return updated;
 	}
 
 	async updateArchiveState(record: AnnotationRecord, updates: ArchiveUpdate): Promise<AnnotationRecord> {
@@ -1225,6 +1279,7 @@ export class AnnotationService {
 			excerptMarkedAt: record.excerptMarkedAt,
 			id: record.id,
 			...(record.color ? { color: record.color } : {}),
+			...(record.colorRanges ? { colorRanges: record.colorRanges } : {}),
 			sourcePath: record.sourcePath,
 			selectedText: record.selectedText,
 			section: record.section,
@@ -1341,6 +1396,7 @@ export class AnnotationService {
 				let block = oldBlock.replace(/<!-- agent-dashboard:annotation-meta [^\r\n]+ -->/, () => {
 					const meta = { ...metadata(oldBlock), ...metadata(generated) };
 					if (!updated.color) delete meta.color;
+					if (!updated.colorRanges) delete meta.colorRanges;
 					if (!updated.aiCli) delete meta.aiCli;
 					if (!updated.aiEdited) delete meta.aiEdited;
 					return META_PREFIX + JSON.stringify(meta).replace(/</g, "\\u003c").replace(/>/g, "\\u003e") + " -->";

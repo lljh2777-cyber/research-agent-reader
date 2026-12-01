@@ -6926,18 +6926,40 @@ body {
 	--rar-mark-personal: #cb783e;
 }
 .agent-dashboard-mineru-annotate-chip { display: flex; align-items: center; gap: 5px; }
-.rar-excerpt-tools { position: relative; }
-.rar-excerpt-tools .rar-excerpt-dot,
-.rar-excerpt-fan button { border-radius: 50%; padding: 0; width: 26px; height: 26px; min-width: 0; }
-.rar-excerpt-tools .rar-excerpt-dot { font-size: 12px; background: var(--interactive-accent); color: var(--text-on-accent); }
-.rar-excerpt-fan { display: none; position: absolute; left: -46px; top: 85%; width: 118px; height: 66px; }
-.rar-excerpt-tools:hover .rar-excerpt-fan, .rar-excerpt-tools:focus-within .rar-excerpt-fan { display: block; }
-.rar-excerpt-fan button { position: absolute; width: 22px; height: 22px; background: var(--annotation-swatch); border: 2px solid var(--background-primary); }
-.rar-excerpt-fan button:nth-child(1) { left: 0; top: 3px; }
-.rar-excerpt-fan button:nth-child(2) { left: 17px; top: 27px; }
-.rar-excerpt-fan button:nth-child(3) { left: 46px; top: 37px; }
-.rar-excerpt-fan button:nth-child(4) { left: 75px; top: 27px; }
-.rar-excerpt-fan button:nth-child(5) { left: 92px; top: 3px; }
+.rar-excerpt-tools { position: relative; display: flex; }
+.rar-excerpt-tools .rar-excerpt-dot {
+	position: relative; z-index: 1; width: 28px; height: 28px; min-width: 0; padding: 0;
+	border-radius: 50%; border: 2px solid var(--background-primary); font-size: 12px;
+	background: var(--interactive-accent); color: var(--text-on-accent); cursor: pointer;
+}
+.rar-excerpt-fan {
+	position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+	width: min(144px, 50vw, 60vh); aspect-ratio: 1; visibility: hidden; pointer-events: none;
+	filter: drop-shadow(0 2px 4px rgb(0 0 0 / .28));
+}
+.rar-excerpt-tools:hover .rar-excerpt-fan, .rar-excerpt-tools:focus-within .rar-excerpt-fan { visibility: visible; }
+.rar-excerpt-fan button {
+	position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; padding: 0;
+	border: 1px solid var(--background-primary); border-radius: 50%;
+	background: var(--annotation-swatch); box-shadow: none; color: var(--text-normal);
+	/* Each 36-degree wedge owns its full pointer target, including the radial divider. */
+	clip-path: polygon(50% 50%, 100% 33.754%, 100% 66.246%);
+	transform: rotate(var(--sector-angle)); pointer-events: auto; cursor: pointer;
+}
+.rar-excerpt-fan button::before {
+	content: ""; position: absolute; top: 50%; left: 50%; height: 1px; width: 50%;
+	background: var(--background-primary); transform: rotate(-18deg); transform-origin: left center;
+}
+.rar-excerpt-fan button[data-color="none"] { --annotation-swatch: var(--background-secondary-alt); }
+.rar-excerpt-fan button:is(:hover, :focus-visible) {
+	background: color-mix(in srgb, var(--annotation-swatch) 75%, var(--text-normal));
+	box-shadow: inset 0 0 0 3px var(--text-normal); outline: none;
+}
+.rar-excerpt-eraser {
+	position: absolute; left: 82%; top: 50%; display: flex; pointer-events: none;
+	transform: translate(-50%, -50%) rotate(calc(0deg - var(--sector-angle)));
+}
+.rar-excerpt-eraser svg { width: 15px; height: 15px; }
 .rar-annotation-covered { visibility: hidden; }
 .rar-annotation-document-half { width: 50% !important; max-width: 50%; align-self: flex-start; }
 .agent-annotation-popover.rar-annotation-docked { max-width: none; max-height: none; border-radius: 0; }

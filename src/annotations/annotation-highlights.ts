@@ -1,5 +1,6 @@
 import { Component, type App } from "obsidian";
-import { type AnnotationColor } from "./colors";
+import { hasPersonalAnnotation, type AnnotationColor } from "./colors";
+import { coloredSpans, type ColorSpan } from "./color-ranges";
 import { isAnnotationFile } from "../runtime/library-directories";
 import { excerptRevision } from "./excerpt";
 import { pdfHighlightRanges } from "./native-pdf-excerpt";
@@ -11,21 +12,36 @@ import type { AnnotationRecord } from "./types";
 const SOURCE = "[data-agent-annotation-source]";
 const SURFACE = SOURCE + ", .textLayer";
 type Layer = { color: AnnotationColor | "personal"; time: string; record: AnnotationRecord; ranges: Range[] };
-export function markLayers(record: AnnotationRecord, ranges: Range[]): Layer[] {
+export function markLayers(record: AnnotationRecord, ranges: Range[], excerptRanges = ranges): Layer[] {
 	const layers: Layer[] = [];
-	if (record.color) layers.push({ color: record.color, time: record.excerptMarkedAt || record.createdAt, record, ranges });
-	if (record.annotationMarkedAt || (!record.color && (record.manualText || record.aiText))) {
+	if (record.color) layers.push({ color: record.color, time: record.excerptMarkedAt || record.createdAt, record, ranges: excerptRanges });
+	if (hasPersonalAnnotation(record)) {
 		layers.push({ color: "personal", time: record.annotationMarkedAt || record.updatedAt, record, ranges });
 	}
 	return layers;
 }
 type PaintWindow = Window & { CSS?: { highlights?: Map<string, unknown> }; Highlight?: new (...ranges: Range[]) => { priority: number }; MutationObserver: typeof MutationObserver };
 
+/** Paint order is chronological; only a personal note can handle a click on the text. */
+export function personalMarkAt(layers: Layer[], surface: Element, x: number, y: number): { record: AnnotationRecord; rect: DOMRect } | undefined {
+	for (let i = layers.length - 1; i >= 0; i--) {
+		const layer = layers[i];
+		if (layer.color !== "personal") continue;
+		for (const range of layer.ranges) {
+			if (!surface.contains(range.startContainer)) continue;
+			for (const rect of range.getClientRects()) {
+				if (rect.left <= x && rect.right >= x && rect.top <= y && rect.bottom >= y) return { record: layer.record, rect };
+			}
+		}
+	}
+}
+
 /** Return a proven range only. Duplicate rendered targets and stale sources stay unpainted. */
-export function annotationHighlightRanges(roots: HTMLElement[], content: string, record: AnnotationRecord): Range[] {
+export function annotationHighlightRanges(roots: HTMLElement[], content: string, record: AnnotationRecord, spans?: readonly ColorSpan[]): Range[] {
 	const ranges: Range[] = [];
 	if (!markLayers(record, []).length || record.pdfExcerpt) return ranges;
 	if (!record.sourceAnchor) {
+		if (spans) return ranges;
 		// Existing inline annotations keep their original source link; color is only a view decoration.
 		for (const root of roots) for (const link of root.querySelectorAll<HTMLAnchorElement>("a.internal-link[data-href]")) {
 			if (link.closest(SOURCE) !== root) continue;
@@ -34,7 +50,7 @@ export function annotationHighlightRanges(roots: HTMLElement[], content: string,
 		}
 		return ranges;
 	}
-	return renderedAnnotationRanges(roots, content, record);
+	return renderedAnnotationRanges(roots, content, record, spans);
 }
 
 /** CSS ranges leave Markdown, links, text nodes, selection and scroll geometry unchanged. */
@@ -81,15 +97,12 @@ export class AnnotationHighlights extends Component {
 		this.register(() => { size.disconnect(); win.cancelAnimationFrame(frame); });
 		this.registerDomEvent(doc, "click", event => {
 			const target = event.target as HTMLElement | null;
-			if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || !target?.closest?.(SURFACE) || target.closest("a, button") || !doc.getSelection()?.isCollapsed) return;
-			const layers = this.paints.get(doc)?.layers || [];
-			for (let i = layers.length - 1; i >= 0; i--) {
-				for (const range of layers[i].ranges) {
-					if (!target.contains(range.startContainer) && !target.closest(SURFACE)?.contains(range.startContainer)) continue;
-					for (const rect of range.getClientRects()) if (rect.left <= event.clientX && rect.right >= event.clientX && rect.top <= event.clientY && rect.bottom >= event.clientY) {
-						event.preventDefault(); this.open(layers[i].record, rect, target); return;
-					}
-				}
+			const surface = target?.closest?.(SURFACE);
+			if (!target || !surface || event.button || event.ctrlKey || event.metaKey || event.shiftKey || target.closest("a, button") || !doc.getSelection()?.isCollapsed) return;
+			const match = personalMarkAt(this.paints.get(doc)?.layers || [], surface, event.clientX, event.clientY);
+			if (match) {
+				event.preventDefault();
+				this.open(match.record, match.rect, target);
 			}
 		});
 		const observer = new win.MutationObserver(mutations => {
@@ -169,10 +182,15 @@ export class AnnotationHighlights extends Component {
 				}
 				for (const record of records) {
 					if (record.excerpt && record.excerpt.digest !== digests.get(path)) continue;
-					let ranges: Range[];
-					try { ranges = record.pdfExcerpt ? await pdfHighlightRanges(this.app, pdfLayers, record) : annotationHighlightRanges(targets, texts.get(path)!, record); }
-					catch { continue; }
-					if (ranges.length) layers.push(...markLayers(record, ranges));
+					const resolve = (spans?: readonly ColorSpan[]) => record.pdfExcerpt
+						? pdfHighlightRanges(this.app, pdfLayers, record, spans)
+						: annotationHighlightRanges(targets, texts.get(path)!, record, spans);
+					try {
+						const partialColor = record.color && record.colorRanges;
+						const whole = !partialColor || hasPersonalAnnotation(record) ? await resolve() : [];
+						const colored = partialColor ? await resolve(coloredSpans(record)) : whole;
+						layers.push(...markLayers(record, whole, colored).filter(layer => layer.ranges.length));
+					} catch { continue; }
 				}
 			}
 			if (this.stopped || version !== this.version) return;

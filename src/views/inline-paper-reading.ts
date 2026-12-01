@@ -3,6 +3,7 @@ import { renderReadingCitations } from "./reading-citations";
 import { Component, MarkdownRenderer, Notice } from "obsidian";
 import { type AnnotationService, readAnnotationRecords } from "../annotations/annotation-service";
 import type { AnnotationRecord, AnnotationSelection } from "../annotations/types";
+import { hasPersonalAnnotation } from "../annotations/colors";
 import { annotationDisplayText, revealMarkdownRange } from "../annotations/markdown-selection";
 import type { BilingualLanguage } from "../reader/bilingual-document";
 import { readingAnnotationOrigin } from "../reading/navigation";
@@ -118,7 +119,7 @@ export class InlinePaperReading {
 				const meta = app.metadataCache.getFileCache(f)?.frontmatter?.source;
 				if (typeof meta === "string" && !this.paths.some(p => meta === p || meta === p.replace(/\.md$/,""))) continue;
 				for (const r of readAnnotationRecords(await app.vault.cachedRead(f),f.path).records)
-					if (this.paths.includes(r.sourcePath) && r.bilingual) notes.push(r);
+					if (this.paths.includes(r.sourcePath) && r.bilingual && hasPersonalAnnotation(r)) notes.push(r);
 			}
 			if (!this.signal.aborted && version === revision) { this.notes=notes; this.render(true); }
 		};

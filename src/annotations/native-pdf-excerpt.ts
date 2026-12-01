@@ -1,5 +1,6 @@
 import { App, TFile, loadPdfJs, type WorkspaceLeaf } from "obsidian";
 import { bytesDigest } from "../papers/identity";
+import type { ColorSpan } from "./color-ranges";
 import { PDF_EXCERPT_MAX_BYTES, PDF_EXCERPT_MAX_PAGES, pdfPageText, pdfReceipt, pdfRecordSelection, preparePdfExcerpt, supportsPdfExcerpt, type PdfPageText } from "./pdf-excerpt";
 import type { AnnotationRecord, AnnotationSelection } from "./types";
 
@@ -130,7 +131,7 @@ function pointAt(layer: HTMLElement, page: PdfPageText, at: number, end: boolean
 }
 
 const shownDigests = new WeakMap<PdfDocument, Promise<string>>();
-export async function pdfHighlightRanges(app: App, layers: HTMLElement[], record: AnnotationRecord): Promise<Range[]> {
+export async function pdfHighlightRanges(app: App, layers: HTMLElement[], record: AnnotationRecord, spans?: readonly ColorSpan[]): Promise<Range[]> {
 	const receipt = record.pdfExcerpt, anchor = record.sourceAnchor;
 	if (!receipt || !anchor) return [];
 	const ranges: Range[] = [];
@@ -148,12 +149,14 @@ export async function pdfHighlightRanges(app: App, layers: HTMLElement[], record
 		if (!shownDigests.has(doc)) shownDigests.set(doc, doc.getData().then(bytesDigest));
 		if (await shownDigests.get(doc) !== receipt.digest) continue;
 		const text = pdfPageText((await (await doc.getPage(receipt.page)).getTextContent({ disableNormalization: true })).items);
-		if (!shown.isCurrent() || !layer.isConnected || text.text.slice(anchor.start, anchor.end) !== record.selectedText) continue;
+		if (!shown.isCurrent() || !layer.isConnected || text.hash !== receipt.pageTextHash || text.text.slice(anchor.start, anchor.end) !== record.selectedText) continue;
 		validateLayer(layer, text);
-		const from = pointAt(layer, text, anchor.start, false), to = pointAt(layer, text, anchor.end, true);
-		const range = layer.ownerDocument.createRange();
-		range.setStart(from.node, from.offset); range.setEnd(to.node, to.offset);
-		ranges.push(range);
+		for (const span of spans ?? [{ start: 0, end: record.selectedText.length }]) {
+			const from = pointAt(layer, text, anchor.start + span.start, false), to = pointAt(layer, text, anchor.start + span.end, true);
+			const range = layer.ownerDocument.createRange();
+			range.setStart(from.node, from.offset); range.setEnd(to.node, to.offset);
+			ranges.push(range);
+		}
 	}
 	return ranges;
 }
