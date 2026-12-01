@@ -1,3 +1,5 @@
+import { topicScopeControl } from "./topic-scope";
+import { parseMaterials, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { Component, ItemView, MarkdownRenderer, type WorkspaceLeaf } from "obsidian";
 import { layoutLearning, LEARNING_MAP } from "../learning/graph";
@@ -11,6 +13,10 @@ import { TopicExportModal } from "./topic-export";
 import { topicAnswerSnapshot, type AnswerSnapshot } from "../learning/answer-snapshot";
 export const TOPIC_STUDY_VIEW_TYPE = "research-topic-study";
 export interface TopicStudyHost {
+	topicPaperChoices(): Promise<{ id: string; title: string }[]>;
+	getTopicLayout(): "side" | "inline";
+	setTopicLayout(mode: "side" | "inline"): Promise<void>;
+	openTopicCitation(citation: TopicCitation): Promise<void>;
 	openFinderCitation(params: Record<string,string>): Promise<void>;
 	getTopicStudy(): TopicStudyService;
 	getTopicExports(): TopicStudyExports;
@@ -25,19 +31,22 @@ export class TopicStudyView extends ItemView {
 	readonly controller: TopicStudyController;
 	private passage?: TopicPassage;
 	private passageTopic = "";
+	private materials?: TopicMaterials;
+	private expanded = false;
 	private profileId = ""; private closed = false; private renderer = new Component(); private renderId = 0;
 	private restoring: Promise<void> = Promise.resolve();
 	private mapSelection?: string; private focusMap = false;
 	private exportModal?: TopicExportModal;
 	constructor(leaf: WorkspaceLeaf, private readonly host: TopicStudyHost) { super(leaf); this.controller = new TopicStudyController(host.getTopicStudy(), () => { this.render(); this.persist(); }); }
 	getViewType(): string { return TOPIC_STUDY_VIEW_TYPE; }
-	getDisplayText(): string { return "主题学习（开发预览）"; }
+	getDisplayText(): string { return "主题学习"; }
 	getIcon(): string { return "messages-square"; }
-	getState(): Record<string, unknown> { return { ...this.controller.state(), passage:this.passage, passageTopic:this.passageTopic, profileId: this.profileId }; }
+	getState(): Record<string, unknown> { return { ...this.controller.state(), materials:this.materials, passage:this.passage, passageTopic:this.passageTopic, profileId: this.profileId }; }
 	async setState(raw: unknown): Promise<void> {
+		this.expanded = false; try { this.materials = parseMaterials((raw as {materials?:unknown})?.materials); } catch { this.materials = undefined; }
 		this.restoring = this.restoring.then(async () => { if (this.closed) return; this.controller.restore(raw); this.passage = (raw as { passage?: TopicPassage })?.passage; this.passageTopic = String((raw as { passageTopic?: string })?.passageTopic || ""); const v = raw as { profileId?: unknown } | undefined; this.profileId = typeof v?.profileId === "string" ? v.profileId.slice(0, 200) : ""; await this.controller.refresh(); this.render(); }); await this.restoring;
 	}
-	async openStudy(topicId: string, route: string, passage?: TopicPassage): Promise<void> { await this.restoring; if (passage || topicId !== this.passageTopic) { this.passage = passage; this.passageTopic = topicId; } await this.controller.open(topicId, route); }
+	async openStudy(topicId: string, route: string, passage?: TopicPassage): Promise<void> { await this.restoring; this.materials = undefined; this.expanded = false; if (passage || topicId !== this.passageTopic) { this.passage = passage; this.passageTopic = topicId; } await this.controller.open(topicId, route); }
 	async onOpen(): Promise<void> { this.renderer.load(); this.render(); }
 	async onClose(): Promise<void> { this.closed = true; this.exportModal?.close(); this.controller.dispose(); this.renderer.unload(); this.contentEl.empty(); }
 	private persist(): void { if (!this.closed) this.app.workspace.requestSaveLayout(); }
@@ -45,12 +54,13 @@ export class TopicStudyView extends ItemView {
 		const b = root.createEl("button", { text, attr: { type: "button", "data-study-action": action } }); b.disabled = disabled; b.onclick = run; return b;
 	}
 	private get modelReady(): boolean { return this.host.getTopicModels().some(p => p.id === this.profileId); }
-	private generate(action: Parameters<TopicStudyController["generate"]>[0]): void { void this.controller.generate(action, () => this.host.createTopicBackend(this.profileId)); }
+	private generate(action: Parameters<TopicStudyController["generate"]>[0]): void { this.expanded = true; void this.controller.generate(action, () => this.host.createTopicBackend(this.profileId), this.materials); }
 	private render(): void {
 		if (this.closed) return;
-		const scroll = this.contentEl.scrollTop, c = this.controller, s = c.study;
+		const c = this.controller, s = c.study;
 		this.renderId++; this.renderer.unload(); this.renderer = new Component(); this.renderer.load(); this.contentEl.empty(); this.contentEl.addClass("rar-study");
-		const header = this.contentEl.createDiv("rar-study-header"), title = header.createDiv(); title.createEl("h1", { text: s?.session.intent.topic || "主题学习" });
+		if (s) { this.renderTopicMap(); return; }
+		const header = this.contentEl.createDiv("rar-study-header"), title = header.createDiv(); title.createEl("h1", { text: "主题学习" });
 		title.createEl("p", { text: "开发预览 · 一般知识讲解，尚未完成独立教学审阅。", cls: "rar-study-muted" });
 		this.button(header, "返回路线", "plan", () => { void this.host.activateLearningSpace({ kind: "topic", sessionId: c.topicId }).catch(e => { c.message = String(e); this.render(); }); }, c.busy);
 		this.contentEl.createEl("p", { text: "这里使用模型一般知识，不代表已核验的论文或库内证据。理解状态由你手动标记，生成讲解不表示已经掌握。", cls: "rar-study-intro" });
@@ -66,38 +76,60 @@ export class TopicStudyView extends ItemView {
 		if (c.busy) status.createEl("p", { text: c.generating ? "正在生成当前节点…" : "正在读取学习记录…" });
 		if (c.message) status.createEl("p", { text: c.message });
 		if (c.generating) this.button(status, "取消生成", "cancel", () => c.cancel());
-		if (!s) { this.contentEl.createEl("p", { text: "从路线页确认学习安排后打开，或选择已有学习记录。打开页面不会生成讲解。", cls: "rar-study-muted" }); return; }
-		const summary = this.contentEl.createEl("details", { cls: "rar-study-route" }); summary.createEl("summary", { text: `学习目标：${s.session.intent.goal} · 已生成 ${s.nodes.filter(n => !n.branchId && n.status === "done").length}/${s.session.plan!.modules.length} 个主线单元` });
-		summary.createEl("p", { text: "基础：" + (s.session.intent.background || "未填写") });
-		for (const unit of s.session.plan!.modules) summary.createEl("p", { text: unit.title + " · " + unit.objective });
-		summary.createEl("p", { text: "此学习记录固定使用上述路线；路线页之后的修改不会重写这里的历史。", cls: "rar-study-muted" });
-		const controls = this.contentEl.createDiv("rar-study-tools"), modelLabel = controls.createEl("label", { cls: "rar-study-field" }); modelLabel.createSpan({ text: "讲解模型" });
-		const model = modelLabel.createEl("select", { attr: { "aria-label": "讲解模型" } }); model.createEl("option", { value: "", text: "选择已验证的 Direct API" });
-		for (const p of this.host.getTopicModels()) model.createEl("option", { value: p.id, text: p.name + " · " + p.model }); model.value = this.modelReady ? this.profileId : ""; model.disabled = c.busy; model.onchange = () => { this.profileId = model.value; this.render(); this.persist(); };
-		const lastMain = s.nodes.find(n => n.id === s.graph.mainIds[s.graph.mainIds.length - 1]);
-		this.button(controls, s.graph.mainIds.length ? "讲解下一主线单元" : "生成第 1 单元讲解", "next", () => this.generate({ kind: "next" }), c.busy || !this.modelReady || s.graph.mainIds.length >= s.session.plan!.modules.length || Boolean(lastMain && lastMain.status !== "done"));
-		this.button(controls, "返回主线位置", "return-main", () => c.returnToMain(), c.busy || !s.graph.mainIds.length);
-		this.button(controls, "导出学习记录", "export", () => {
-			this.exportModal?.close(); this.exportModal = new TopicExportModal(this.app, this.host.getTopicExports(), c.topicId, c.route, c.ui.selectedId, path => this.host.openTopicExport(path)); this.exportModal.open();
-		}, c.busy || !c.selected || !s.nodes.some(n => n.status === "done"));
-		this.contentEl.createEl("p", { text: "点击生成会将固定路线、当前问题及选定祖先对话发送给所选模型；每次只生成一轮。", cls: "rar-study-muted" });
-		const body = this.contentEl.createDiv("rar-study-body"), conversation = body.createDiv("rar-study-conversation"), map = body.createDiv("rar-study-map-panel");
-		conversation.createEl("h2", { text: c.selected?.branchId ? "支线对话" : "主线对话" });
-		if (!c.selected) conversation.createEl("p", { text: "选择模型后生成第一个主线单元。" });
-		else {
-			const selected = c.selected, ids = selected.branchId ? s.graph.branches.find(b => b.id === selected.branchId)!.nodeIds : s.graph.mainIds;
-			const timeline = conversation.createDiv("rar-study-timeline");
-			for (const id of ids) { const node = s.nodes.find(n => n.id === id)!; const b = this.button(timeline, node.title, "select-turn", () => c.select(id), c.busy); b.dataset.studyNode = id; b.setAttribute("aria-pressed", String(id === selected.id)); }
-			if (selected.branchId) { const branch = s.graph.branches.find(b => b.id === selected.branchId)!; const parent = branch.parentNodeId; if (parent) this.button(conversation, "回到支线起点", "branch-origin", () => c.select(parent), c.busy); }
-			this.renderAnswer(conversation, selected);
+		this.contentEl.createEl("p", { text: "选择已有学习记录，或从主题学习页开始。", cls: "rar-study-muted" });
+	}
+	private renderTopicMap(): void {
+		const c = this.controller, s = c.study!, root = this.contentEl;
+		this.materials ||= s.nodes.slice(-1)[0]?.attempts.slice(-1)[0]?.evidence?.materials || s.session.materials || {mode:"free",papers:[]};
+		const bar = root.createDiv("rar-study-tools");
+		bar.createEl("h2", { text: "学习导图" });
+		const layout = this.host.getTopicLayout();
+		const selector = bar.createEl("select", { attr: { "aria-label":"问答展示方式" } });
+		selector.createEl("option",{value:"side",text:"左右并排"}); selector.createEl("option",{value:"inline",text:"节点下方"}); selector.value = layout;
+		selector.onchange = () => { void this.host.setTopicLayout(selector.value === "inline" ? "inline" : "side").then(()=>this.render()).catch(e=>{c.message=String(e);this.render();}); };
+		const models = this.host.getTopicModels();
+		if (!this.profileId && models.length) this.profileId = models[0].id;
+		const model = bar.createEl("select", {attr:{"aria-label":"讲解模型"}});
+		if (!models.length) model.createEl("option",{text:"请在设置中连接模型"});
+		for (const p of models) model.createEl("option",{value:p.id,text:p.name + " · " + p.model});
+		model.value = this.profileId; model.disabled = c.busy; model.onchange = () => {this.profileId=model.value;this.render();this.persist();};
+		if (c.message) root.createEl("p", {text:c.message, attr:{role:"status"}});
+		if (this.passage && this.passageTopic === c.topicId) this.button(bar,"返回论文原段","return-passage",()=>{ void this.host.openFinderCitation({...this.passage!}).catch(e=>{ c.message=String(e);this.render(); }); });
+		if (c.generating) this.button(bar,"取消生成","cancel",()=>c.cancel());
+		const columns = root.createDiv(layout === "side" && this.expanded ? "rar-study-body" : ""), map = columns.createDiv("rar-study-map-panel"), side = layout === "side" ? columns.createDiv("rar-study-conversation") : undefined;
+		const scope = (target: HTMLElement) => topicScopeControl(this.app, target, this.materials!, () => this.host.topicPaperChoices(), v => {this.materials=v;this.render();this.persist();}, c.busy);
+		const start = map.createDiv("rar-topic-root");
+		start.createEl("h3",{text:s.session.intent.topic});
+		if (!s.nodes.length) { scope(start); this.button(start,"回答这个问题","next",()=>this.generate({kind:"next"}),c.busy || !this.modelReady); return; }
+		if (s.graph.mainIds.length < s.session.plan!.modules.length) this.button(start, "讲解下一单元", "next", () => this.generate({kind:"next"}), c.busy || !this.modelReady || s.nodes.filter(n=>!n.branchId).slice(-1)[0]?.status !== "done");
+		if (c.selected?.status === "done") this.button(bar, "导出学习记录", "export", () => {
+			this.exportModal?.close(); this.exportModal = new TopicExportModal(this.app,this.host.getTopicExports(),c.topicId,c.route,c.ui.selectedId,p=>this.host.openTopicExport(p)); this.exportModal.open();
+		}, c.busy);
+		if (layout === "side") {
+			this.renderMap(map);
+			if (this.expanded && c.selected && side) { this.renderAnswer(side,c.selected); scope(side); }
+			return;
 		}
-		this.renderMap(map); this.contentEl.scrollTop = scroll;
+		const groups = new Map<string | null, TopicStudyNode[]>();
+		for (const n of s.nodes) { const children = groups.get(n.parentId) || []; children.push(n); groups.set(n.parentId,children); }
+		const branch = (parent: HTMLElement, parentId: string | null) => {
+			for (const n of groups.get(parentId) || []) {
+				const row = parent.createDiv("rar-topic-branch"), open = this.expanded && c.ui.selectedId === n.id;
+				const button = this.button(row,n.title,"map-select",()=>{this.expanded=!open;c.select(n.id);},c.busy);
+				button.setAttribute("aria-expanded",String(open));
+				if (open) { const target = side || row.createDiv("rar-study-conversation"); this.renderAnswer(target,n); scope(target); }
+				branch(row,n.id);
+			}
+		};
+		branch(map,null);
 	}
 	private renderAnswer(root: HTMLElement, node: TopicStudyNode): void {
 		const c = this.controller, article = root.createEl("article"); article.dataset.answerNode = node.id; article.createEl("h3", { text: node.title });
 		article.createEl("p", { text: "问题：" + node.question, cls: "rar-study-question" });
 		const labels = { done: "讲解已返回", failed: "生成失败", cancelled: "生成已取消", interrupted: "请求未完成／已中断" };
-		article.createEl("p", { text: labels[node.status] + " · 模型一般知识 · 尚未核验", cls: "rar-study-muted" });
+		const evidence = node.attempts.slice(-1)[0]?.evidence;
+		article.createEl("p", { text: labels[node.status] + " · " + scopeNames[evidence?.materials.mode || "free"], cls: "rar-study-muted" });
+		for (const [i,cite] of (evidence?.citations || []).entries()) this.button(article, "[" + (i+1) + "] " + cite.kind + " · " + cite.title + (cite.page ? " · 第 " + cite.page + " 页" : ""), "citation", () => { void this.host.openTopicCitation(cite).catch(e=>{c.message=String(e);this.render();}); });
 		if (node.status === "done") {
 			const content = article.createDiv("rar-study-answer"), serial = this.renderId;
 			try { void MarkdownRenderer.render(this.app, safeLearningMarkdown(node.content), content, "", this.renderer).catch(() => { if (!this.closed && serial === this.renderId) content.setText(node.content); }); }
@@ -135,7 +167,7 @@ export class TopicStudyView extends ItemView {
 		input.oninput = () => { c.ui.drafts[node.id] = input.value; follow.disabled = c.busy || !this.modelReady || !input.value.trim() || Boolean(node.branchId && last !== node.id); if (fork) fork.disabled = c.busy || !this.modelReady || !input.value.trim(); this.persist(); };
 	}
 	private renderMap(root: HTMLElement): void {
-		const c = this.controller, s = c.study!; root.createEl("h2", { text: "学习导图" });
+		const c = this.controller, s = c.study!;
 		const actions = root.createDiv("rar-study-tools");
 		this.button(actions, "缩小", "zoom-out", () => { c.ui.zoom = Math.max(0.4, c.ui.zoom - 0.1); this.render(); this.persist(); });
 		this.button(actions, "放大", "zoom-in", () => { c.ui.zoom = Math.min(1.5, c.ui.zoom + 0.1); this.render(); this.persist(); });
@@ -149,7 +181,7 @@ export class TopicStudyView extends ItemView {
 			const node = s.nodes.find(n => n.id === point.id)!, parent = positions.get(node.parentId || "");
 			if (parent) { const line = this.contentEl.doc.createElementNS(svg.namespaceURI, "path"), x = parent.x + LEARNING_MAP.width / 2, y = parent.y + LEARNING_MAP.height; line.setAttribute("d", `M ${x} ${y} L ${point.x + LEARNING_MAP.width / 2} ${point.y}`); svg.appendChild(line); }
 			const card = canvas.createDiv("rar-study-map-node"); card.style.left = point.x + "px"; card.style.top = point.y + "px"; card.dataset.studyNode = node.id;
-			const b = this.button(card, node.title, "map-select", () => c.select(node.id), c.busy); b.setAttribute("aria-pressed", String(c.ui.selectedId === node.id));
+			const b = this.button(card, node.title, "map-select", () => { this.expanded = !this.expanded || c.ui.selectedId !== node.id; c.select(node.id); }, c.busy); b.setAttribute("aria-pressed", String(c.ui.selectedId === node.id));
 			card.createSpan({ text: (node.branchId ? "支线" : "主线") + " · " + (node.status === "done" ? "自评：" + UNDERSTANDING_LABELS[node.understanding?.state || "unmarked"] : "未完成"), cls: "rar-study-muted" });
 			if (node.branchId) this.button(card, c.ui.collapsed.includes(node.branchId) ? `展开支线（其余 ${point.hiddenCount} 轮）` : "折叠支线", "collapse", () => c.toggle(node.branchId!), c.busy);
 		}

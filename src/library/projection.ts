@@ -128,7 +128,7 @@ function paper(items: LibraryObject[], conflicts: LibraryDiagnostic[], issues: M
 	if (record && primary && !hasPrimary) diagnostics.push(diagnostic("primary_note_missing", "主要论文笔记尚未关联或需要重新核对", [record]));
 	for (const issue of diagnostics) issues.set(issue.id, issue);
 	return {
-		key: "row-" + objectDigest(sorted.map(ref)),
+		key: "row-" + objectDigest(record && !conflicts.length ? [ref(record)] : sorted.map(ref)),
 		association: conflicts.length ? "conflict" : record?.manualBibliography ? "unidentified" : paperId || ID_KINDS.some(kind => identifiers[kind]) ? "identified" : "unidentified",
 		...(paperId ? { paperId } : {}), ...(citekey ? { citekey } : {}),
 		title: [...sorted].sort((a, b) => priority[a.kind] - priority[b.kind] || order(refKey(a), refKey(b))).find(item => item.title.trim())?.title || "未命名文献",
@@ -161,6 +161,11 @@ export function projectLibrary(input: readonly LibraryObject[]): LibraryProjecti
 		for (const key of keys) { const previous = index.get(key); if (previous === undefined) index.set(key, i); else parents[root(i)] = root(previous); }
 	});
 	const sources = new Map(items.map((item, i) => [refKey(item), { item, i }]));
+	for (const [i, item] of items.entries()) {
+		if (item.kind !== "source" || !item.companionOf) continue;
+		const original = sources.get(refKey({ kind: "source", id: item.companionOf }));
+		if (original) parents[root(i)] = root(original.i);
+	}
 	for (let i = 0; i < items.length; i++) {
 		const item = items[i]; if (item.kind !== "session" || item.binding?.state !== "matched") continue;
 		const target = sources.get(refKey({ kind: "source", id: item.binding.sourceId || "" }));

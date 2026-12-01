@@ -128,6 +128,35 @@ function pointAt(layer: HTMLElement, page: PdfPageText, at: number, end: boolean
 	}
 	throw failure();
 }
+
+const shownDigests = new WeakMap<PdfDocument, Promise<string>>();
+export async function pdfHighlightRanges(app: App, layers: HTMLElement[], record: AnnotationRecord): Promise<Range[]> {
+	const receipt = record.pdfExcerpt, anchor = record.sourceAnchor;
+	if (!receipt || !anchor) return [];
+	const ranges: Range[] = [];
+	for (const layer of layers) {
+		if (Number(layer.closest<HTMLElement>(".page")?.dataset.pageNumber) !== receipt.page) continue;
+		let shown: EmbeddedPdfSelection | undefined;
+		for (let el: Element | null = layer; el && !shown; el = el.parentElement) shown = embeddedPdfs.get(el)?.();
+		if (!shown) {
+			const view = app.workspace.getLeavesOfType("pdf").map(native).find(v => v?.contentEl.contains(layer));
+			const pdf = view?.viewer?.child?.pdfViewer?.pdfDocument;
+			if (view?.file && pdf) shown = { file: view.file, document: pdf, isCurrent: () => view.viewer?.child?.pdfViewer?.pdfDocument === pdf };
+		}
+		if (shown?.file.path !== record.sourcePath || !shown.isCurrent()) continue;
+		const doc = shown.document;
+		if (!shownDigests.has(doc)) shownDigests.set(doc, doc.getData().then(bytesDigest));
+		if (await shownDigests.get(doc) !== receipt.digest) continue;
+		const text = pdfPageText((await (await doc.getPage(receipt.page)).getTextContent({ disableNormalization: true })).items);
+		if (!shown.isCurrent() || !layer.isConnected || text.text.slice(anchor.start, anchor.end) !== record.selectedText) continue;
+		validateLayer(layer, text);
+		const from = pointAt(layer, text, anchor.start, false), to = pointAt(layer, text, anchor.end, true);
+		const range = layer.ownerDocument.createRange();
+		range.setStart(from.node, from.offset); range.setEnd(to.node, to.offset);
+		ranges.push(range);
+	}
+	return ranges;
+}
 export async function openPdfExcerpt(app: App, record: AnnotationRecord, recheck: () => Promise<void>, signal?: AbortSignal): Promise<void> {
 	const stable = structuredClone(record); await pdfExcerptStatus(app, stable, signal); await recheck(); signal?.throwIfAborted();
 	const file = app.vault.getAbstractFileByPath(stable.sourcePath); if (!(file instanceof TFile)) throw failure();

@@ -1,5 +1,6 @@
 import { objectDigest } from "../papers/identity";
-import type { LibraryReadResult } from "./reader";
+import type { LibraryReadResult, LibraryReadStorage } from "./reader";
+import { readVaultPdf } from "./vault-paper-files";
 import type { LibraryPaper, LibraryRecordObject, PaperReadingState } from "./types";
 import { validatePaperRecord, type PaperRecordRevision, type PaperRecordStore } from "./record-store";
 
@@ -22,6 +23,24 @@ export interface PaperRecordEdit {
 /** Only human decisions are written. The caller supplies an explicit, freshly prepared edit. */
 export class PaperRecordService {
 	constructor(private readonly store: PaperRecordStore, private readonly readLibrary: () => Promise<LibraryReadResult>) {}
+	async linkPdf(paperId: string, file: string, vault: LibraryReadStorage, signal: AbortSignal): Promise<void> {
+		signal.throwIfAborted();
+		const library = await this.readLibrary(), papers = library.papers.filter(p => p.paperId === paperId);
+		if (papers.length !== 1 || papers[0].association === "conflict") throw new Error("请刷新后选择唯一的文献记录");
+		const owner = library.papers.find(p => p.objects.some(item => item.source?.path === file));
+		if (owner && (owner.association === "conflict" || owner.paperId && owner.paperId !== paperId ||
+			(["doi", "pmid", "pmcid"] as const).some(key => owner.identifiers[key] && papers[0].identifiers[key] && owner.identifiers[key] !== papers[0].identifiers[key])))
+			throw new Error("此 PDF 已关联其他文献或存在标识冲突");
+		const state = await this.store.read(paperId);
+		if (state.errors.length || !state.current || state.heads.length !== 1) throw new Error("请先保存并核对书目记录");
+		const { verification } = (await readVaultPdf(vault, file)).source;
+		if (verification.state !== "verified") throw new Error("PDF 无法核验");
+		signal.throwIfAborted();
+		const record = state.current.record;
+		const linkedPdfs = (record.linkedPdfs || []).filter(link => link.path !== file);
+		linkedPdfs.push({ path: file, fingerprint: verification.fingerprint });
+		await this.store.append({ ...record, linkedPdfs }, state.heads);
+	}
 	async prepare(paperId: string): Promise<PaperRecordEditContext> {
 		const library = await this.readLibrary();
 		if (library.readIssues.some(issue => issue.area !== "annotations" && issue.blocksRecords !== false)) throw new Error("文献目录读取不完整，请先处理读取问题再保存人工状态");

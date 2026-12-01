@@ -3266,7 +3266,7 @@
 		transition-duration: 0.01ms;
 	}
 }
-.markdown-rendered a.internal-link[data-href^="wiki/annotations/"][data-href*="#^ann-"] {
+.markdown-rendered a.internal-link[data-href*="/annotations/"][data-href*="#^ann-"] {
 	border-bottom: 2px solid color-mix(in srgb, var(--interactive-accent), transparent 35%);
 	border-radius: 2px;
 	background: color-mix(in srgb, var(--interactive-accent), transparent 88%);
@@ -3275,7 +3275,7 @@
 	cursor: pointer;
 }
 
-.markdown-rendered a.internal-link[data-href^="wiki/annotations/"][data-href*="#^ann-"]:hover {
+.markdown-rendered a.internal-link[data-href*="/annotations/"][data-href*="#^ann-"]:hover {
 	background: color-mix(in srgb, var(--interactive-accent), transparent 78%);
 	color: var(--text-normal);
 }
@@ -6232,6 +6232,9 @@ body.agent-dashboard-mineru-resizing {
 .rar-study-field textarea { width: 100%; min-height: 80px; resize: vertical; }
 .rar-study-tools > label { flex: 1 1 220px; }
 .rar-study button { white-space: normal; height: auto; min-height: 30px; }
+.rar-topic-root { font-weight: 600; }
+.rar-topic-branch { margin: 0.5em 0 0.5em 0.75em; padding-left: 0.75em; border-left: 1px solid var(--background-modifier-border); }
+.rar-topic-branch > button { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .rar-study-body { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 20px; align-items: start; }
 .rar-study-conversation, .rar-study-map-panel { min-width: 0; overflow-wrap: anywhere; }
 .rar-study-conversation article { border-top: 1px solid var(--background-modifier-border); padding-top: 16px; }
@@ -6591,11 +6594,6 @@ body.agent-dashboard-mineru-resizing {
 .agent-split-pdf-page .textLayer ::selection { background: rgba(80, 120, 255, .35); }
 
 /* Personal color marks: no layout or source mutation, native selection stays on top. */
-::highlight(agent-annotation-yellow) { background-color: #f2c94c70; }
-::highlight(agent-annotation-green) { background-color: #4dbb8870; }
-::highlight(agent-annotation-blue) { background-color: #52a9ec70; }
-::highlight(agent-annotation-purple) { background-color: #b18ae570; }
-::highlight(agent-annotation-red) { background-color: #eb747470; }
 .agent-annotation-popover .agent-annotation-editor {
 	min-height: 0;
 	margin: 7px 0 0;
@@ -6650,56 +6648,6 @@ body.agent-dashboard-mineru-resizing {
 .agent-annotation-details summary { cursor: pointer; }
 .agent-annotation-details pre { max-height: 110px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-annotation-details p { margin: 5px 0; overflow-wrap: anywhere; }
-.agent-annotation-colors { position: relative; display: flex; flex-wrap: wrap; gap: 4px; }
-.agent-annotation-color-tooltip {
-	position: absolute;
-	z-index: 1;
-	inset-inline-start: 0;
-	bottom: calc(100% + 5px);
-	width: max-content;
-	max-width: min(310px, calc(100vw - 56px));
-	box-sizing: border-box;
-	padding: 4px 8px;
-	border: 1px solid var(--background-modifier-border);
-	border-radius: 4px;
-	background: var(--background-primary);
-	box-shadow: var(--shadow-s);
-	color: var(--text-normal);
-	font-size: var(--font-ui-small);
-	line-height: 1.35;
-	overflow-wrap: anywhere;
-	pointer-events: none;
-}
-.agent-annotation-popover .agent-annotation-colors button {
-	position: relative;
-	display: inline-grid;
-	place-items: center;
-	width: 25px;
-	height: 25px;
-	min-width: 0;
-	padding: 0;
-	border: 1px solid var(--background-modifier-border);
-	box-shadow: none;
-}
-.agent-annotation-popover .agent-annotation-colors button[aria-pressed="true"] { border-color: var(--text-normal); box-shadow: inset 0 0 0 1px var(--text-normal); }
-.agent-annotation-colors [data-color]::before {
-	content: "";
-	width: 12px;
-	height: 12px;
-	border: 1px solid var(--text-muted);
-	border-radius: 50%;
-	background: var(--annotation-swatch, transparent);
-}
-.agent-annotation-colors [data-color="none"]::after {
-	position: absolute;
-	top: 11px;
-	left: 7px;
-	width: 10px;
-	height: 1px;
-	background: var(--text-muted);
-	transform: rotate(-45deg);
-	content: "";
-}
 .rar-annotation-meaning-label::before {
 	content: "";
 	display: inline-block;
@@ -6710,11 +6658,11 @@ body.agent-dashboard-mineru-resizing {
 	border: 1px solid var(--background-modifier-border);
 	background: var(--annotation-swatch);
 }
-[data-color="yellow"] { --annotation-swatch: #f2c94c; }
-[data-color="green"] { --annotation-swatch: #4dbb88; }
-[data-color="blue"] { --annotation-swatch: #52a9ec; }
-[data-color="purple"] { --annotation-swatch: #b18ae5; }
-[data-color="red"] { --annotation-swatch: #eb7474; }
+[data-color="yellow"] { --annotation-swatch: var(--rar-mark-yellow); }
+[data-color="green"] { --annotation-swatch: var(--rar-mark-green); }
+[data-color="blue"] { --annotation-swatch: var(--rar-mark-blue); }
+[data-color="purple"] { --annotation-swatch: var(--rar-mark-purple); }
+[data-color="red"] { --annotation-swatch: var(--rar-mark-red); }
 
 .reading-workspace.reading-chat-only .reading-map-area,
 .reading-workspace.reading-chat-only .reading-divider { display: none; }
@@ -6770,3 +6718,34 @@ body.agent-dashboard-mineru-resizing {
 .rar-guide-highlight { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
 
 .rar-evidence-actions { padding: 5px 12px; align-items: center; }
+
+/* Reading marks use the same five swatches in the palette and on the page. */
+body {
+	--rar-mark-yellow: #f2c94c;
+	--rar-mark-green: #4dbb88;
+	--rar-mark-blue: #52a9ec;
+	--rar-mark-purple: #b18ae5;
+	--rar-mark-red: #eb7474;
+	--rar-mark-personal: #cb783e;
+}
+.agent-dashboard-mineru-annotate-chip { display: flex; align-items: center; gap: 5px; }
+.rar-excerpt-tools { position: relative; }
+.rar-excerpt-tools .rar-excerpt-dot,
+.rar-excerpt-fan button { border-radius: 50%; padding: 0; width: 26px; height: 26px; min-width: 0; }
+.rar-excerpt-tools .rar-excerpt-dot { font-size: 12px; background: var(--interactive-accent); color: var(--text-on-accent); }
+.rar-excerpt-fan { display: none; position: absolute; left: -46px; top: 85%; width: 118px; height: 66px; }
+.rar-excerpt-tools:hover .rar-excerpt-fan, .rar-excerpt-tools:focus-within .rar-excerpt-fan { display: block; }
+.rar-excerpt-fan button { position: absolute; width: 22px; height: 22px; background: var(--annotation-swatch); border: 2px solid var(--background-primary); }
+.rar-excerpt-fan button:nth-child(1) { left: 0; top: 3px; }
+.rar-excerpt-fan button:nth-child(2) { left: 17px; top: 27px; }
+.rar-excerpt-fan button:nth-child(3) { left: 46px; top: 37px; }
+.rar-excerpt-fan button:nth-child(4) { left: 75px; top: 27px; }
+.rar-excerpt-fan button:nth-child(5) { left: 92px; top: 3px; }
+.rar-annotation-covered { visibility: hidden; }
+.rar-annotation-document-half { width: 50% !important; max-width: 50%; align-self: flex-start; }
+.agent-annotation-popover.rar-annotation-docked { position: fixed; max-width: none; max-height: none; border-radius: 0; overflow-y: auto; }
+.rar-annotation-docked .agent-annotation-header strong { white-space: normal; display: block; overflow: visible; }
+
+.rar-annotation-bands { pointer-events: none; position: fixed; inset: 0; z-index: 2; }
+.rar-annotation-bands i { position: absolute; height: 2px; background: color-mix(in srgb, var(--rar-mark-personal) 45%, var(--background-primary)); }
+.rar-annotation-docked .agent-annotation-ai-preview { max-height: none; overflow: visible; }

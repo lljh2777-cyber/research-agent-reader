@@ -259,6 +259,7 @@ export class BilingualReader extends Component {
 	synchronize(from: BilingualLanguage): void {
 		if (this.invalidated || this.options.signal.aborted) return;
 		if (!this.options.document.syncAvailable) return;
+		if (this.options.host.querySelector(".rar-annotation-covered")) { this.capture(from); this.publish(); return; }
 		this.capture(from); const target = from === "en" ? "zh-CN" : "en", position = correspondingBilingualPosition(this.options.document, from, this.state.positions[from]);
 		if (!position || !this.panes.get(target)?.anchors.has(position.blockId)) { this.message?.setText("此处没有可定位的对应段落"); return; }
 		this.state.positions[target] = position; this.restore(target); this.capture(target); this.message?.setText(""); this.publish();

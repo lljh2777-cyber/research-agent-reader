@@ -8,7 +8,7 @@ import { parseTopicTeaching, topicTeachingRequest } from "./teaching";
 export class TopicStudyService {
 	private active = new Map<string, { controller: AbortController; promise: Promise<void> }>();
 	private closed = false;
-	constructor(readonly store: TopicStudyStore, private readonly topics: TopicLearningService) {}
+	constructor(readonly store: TopicStudyStore, private readonly topics: TopicLearningService, private readonly lookup?: (scope: import('./materials').TopicMaterials, question: string, signal: AbortSignal) => Promise<import('./materials').TopicCitation[]>) {}
 	async start(topicId: string, revision: string): Promise<string> {
 		if (this.closed) throw new Error("主题学习服务已关闭");
 		const r = await this.topics.get(topicId, revision); if (!r.session.confirmation) throw new Error("请先确认主题路线");
@@ -33,7 +33,7 @@ export class TopicStudyService {
 		});
 		this.active.set(key, { controller, promise }); try { await promise; } finally { this.active.delete(key); }
 	}
-	async generate(topicId: string, route: string, expected: string, action: { kind: "next" } | { kind: "ask"; parentId: string; question: string; newBranch: boolean } | { kind: "retry"; nodeId: string }, makeBackend: () => ReadingBackend, signal?: AbortSignal): Promise<void> {
+	async generate(topicId: string, route: string, expected: string, action: { kind: "next" } | { kind: "ask"; parentId: string; question: string; newBranch: boolean } | { kind: "retry"; nodeId: string }, makeBackend: () => ReadingBackend, signal?: AbortSignal, scope?: import('./materials').TopicMaterials): Promise<void> {
 		const key = topicId + "/" + route;
 		if (this.closed || this.active.has(key)) throw new Error("主题学习已关闭或正在生成，请等待或取消");
 		const controller = new AbortController(), abort = () => controller.abort(new Error("主题讲解已取消"));
@@ -50,8 +50,12 @@ export class TopicStudyService {
 				const n = study.nodes.find(n => n.id === action.nodeId); if (!n || n.status === "done") throw new Error("此节点没有可重试的失败请求");
 				spec = { id: n.id, parentId: n.parentId, branchId: n.branchId, moduleId: n.moduleId, question: n.question };
 			}
-			const request = topicTeachingRequest(study, spec, controller.signal), context = studyContext(study, spec.parentId), backend = makeBackend();
-			const committed = await this.store.append(topicId, route, expected, { type: "request", node: spec, provider: backend.name, model: backend.model, promptVersion: STUDY_PROMPT_VERSION, contextIds: context.ids, omitted: context.omitted }, controller.signal);
+			const materials = scope || study.session.materials || { mode: "free" as const, papers: [] };
+			const citations = materials.mode === "free" ? [] : await this.lookup?.(materials, spec.question, controller.signal);
+			if (!citations || (materials.mode !== "free" && !citations.length)) throw new Error("所选范围内没有找到可引用的片段，可调整问题或资料范围。");
+			const evidence = { materials, citations };
+			const request = topicTeachingRequest(study, spec, controller.signal, STUDY_PROMPT_VERSION, evidence), context = studyContext(study, spec.parentId), backend = makeBackend();
+			const committed = await this.store.append(topicId, route, expected, { type: "request", node: spec, evidence, provider: backend.name, model: backend.model, promptVersion: STUDY_PROMPT_VERSION, contextIds: context.ids, omitted: context.omitted }, controller.signal);
 			const usage: TopicStudyUsage = {}; let response = "", detach: (() => void) | undefined, reporting = true;
 			let result: Extract<TopicStudyEvent, { type: "result" }>;
 			try {

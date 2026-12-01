@@ -36,6 +36,22 @@ const empty = { entries: [], issues: [] };
 const inputs = f => ({ library: async () => ({ papers: [], readIssues: [], complete: true }), acquisitions: { listJobs: async () => [], readJob: async () => null }, local: async () => [], excerpts: async () => empty, curation: async () => empty, tasks: () => [], drafts: s => f.service.summaries(s) });
 let count = 0; async function test(name, run) { await run(); count++; console.log('PASS knowledge pages: ' + name); }
 (async () => {
+  await test('configured note root receives new pages and log; old Wiki is still checked for duplicates', async () => {
+    const f = await fixture();
+    f.api.noteRoot = () => '科研/笔记';
+    const plan = await f.preview();
+    assert.deepEqual(plan.writes.map(w => w.path), ['科研/笔记/concepts/example.md', '研究主题索引.md', '科研/笔记/log.md']);
+    f.api.noteRoot = () => '其他笔记';
+    await assert.rejects(f.service.apply(plan), /目录已变化/);
+    assert.equal(f.files.size, 0);
+    f.api.noteRoot = () => '科研/笔记';
+    await f.service.apply(plan);
+    assert.equal((await f.service.record(f.d.id)).plan.path, plan.path);
+    const other = await fixture();
+    other.api.noteRoot = f.api.noteRoot;
+    other.files.set('wiki/concepts/example.md', '# Existing');
+    await assert.rejects(other.preview(), /已有同名/);
+  });
   await test('preview is read-only; explicit create adds one page and required index/log; repeated confirmation is idempotent', async () => {
     const f = await fixture(), before = f.io.writes.length, p = await f.preview();
     assert.equal(f.io.writes.length, before); assert.equal(f.files.size, 0); assert.equal(f.dirs.size, 0); assert.equal(p.writes.length, 3);

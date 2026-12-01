@@ -56,12 +56,13 @@ export interface LibraryRecordObject extends LibraryObjectBase {
 	/** Provider metadata confirmed at intake; not a scientific review or source version. */
 	bibliography?: ResolvedIdentity;
 	manualBibliography?: import("./manual-record").ManualBibliography;
+	linkedPdfs?: Array<{ path: string; fingerprint: string }>;
 	readingState?: PaperReadingState;
 	primaryNoteId?: string;
 	/** Read projection only: a conflicted journal has identity, but no selected human decision. */
 	decisionConflict?: true;
 }
-export interface LibrarySourceObject extends LibraryObjectBase { kind: "source"; source: LibrarySourceDescription; }
+export interface LibrarySourceObject extends LibraryObjectBase { kind: "source"; source: LibrarySourceDescription; companionOf?: string; }
 export interface LibrarySessionObject extends LibraryObjectBase {
 	kind: "session";
 	/** Existing validated session; the projection never changes its source or node state. */

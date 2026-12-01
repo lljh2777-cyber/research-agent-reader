@@ -76,12 +76,12 @@ export class TopicStudyController {
 		catch (e) { this.message = String(e); try { await this.reload(); } catch { /* Preserve the marking error. */ } }
 		finally { this.busy = false; this.notify(); }
 	}
-	async generate(action: Parameters<TopicStudyService["generate"]>[3], makeBackend: () => ReadingBackend): Promise<void> {
+	async generate(action: Parameters<TopicStudyService["generate"]>[3], makeBackend: () => ReadingBackend, scope?: import('./materials').TopicMaterials): Promise<void> {
 		if (this.busy || this.closed || !this.study) return;
 		const head = this.study.head, parentDraft = action.kind === "ask" ? this.ui.drafts[action.parentId] : undefined;
 		const controller = new AbortController(); this.abort = controller; this.busy = this.generating = true; this.message = "正在生成当前讲解，可取消…"; this.notify();
 		try {
-			await this.service.generate(this.topicId, this.route, head, action, makeBackend, controller.signal); await this.reload();
+			await this.service.generate(this.topicId, this.route, head, action, makeBackend, controller.signal, scope); await this.reload();
 			if (this.closed) return;
 			const node = action.kind === "retry" ? this.study?.nodes.find(n => n.id === action.nodeId) : this.study?.nodes.slice(-1)[0];
 			if (node) { this.reveal(node.id); this.ui.selectedId = node.id; if (!node.branchId) this.ui.mainFocusId = node.id;

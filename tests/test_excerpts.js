@@ -21,6 +21,17 @@ function fixture(){
 }
 let n=0;const test=async(name,fn)=>{await fn();console.log("PASS excerpts: "+name);n++;};
 (async()=>{
+ await test("annotation and excerpt keep separate marks in the order applied, including after reopen",async()=>{
+  const f=fixture(), selection=f.selection();
+  const note=await f.service.saveSelectionAnnotation(selection,{manualText:"read again",mark:"annotation",excerptListed:false});
+  const marked=await f.service.markExcerpt(selection,"yellow");
+  assert.equal(marked.id,note.id);assert.equal(marked.manualText,"read again");assert.ok(marked.excerptListed);
+  assert.ok(marked.excerptMarkedAt>marked.annotationMarkedAt);
+  const edited=await f.service.updateAnnotation(marked,{manualText:"explained",mark:"annotation"},selection);
+  const saved=await new AnnotationService(f.app,{}).findAnnotationForSelection(selection);
+  assert.equal(saved.id,edited.id);assert.equal(saved.color,"yellow");assert.ok(saved.annotationMarkedAt>saved.excerptMarkedAt);
+  assert.equal(f.files.get(f.source).text,f.body);
+ });
  await test("exact text, context, revision, roles and safe serialization without changing the source",async()=>{
   const f=fixture(),r=await f.service.createExcerpt(f.selection(),"personal memo"),raw=f.files.get(r.annotationPath).text;
   assert.equal(f.files.get(f.source).text,f.body);assert.equal(r.section,"Results");assert.equal(r.excerpt.context,f.body);assert.equal(r.aiText,"");

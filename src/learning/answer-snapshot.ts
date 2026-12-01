@@ -8,7 +8,7 @@ import type { SourceStorage } from "../sources/storage";
 export type AnswerRef = { kind: "reading"; sessionId: string; nodeId: string } | { kind: "topic"; topicId: string; route: string; nodeId: string };
 export interface AnswerSnapshot {
 	version: 1; ref: AnswerRef; title: string; question: string; content: string; provider: string; model: string;
-	context: { kind: "topic" | "pdf" | "article" | "structured" | "code"; location: string; digest: string; requestId: string; rule: string; correction: string };
+	context: { sourceScope?: "selected" | "vault"; kind: "topic" | "pdf" | "article" | "structured" | "code"; location: string; digest: string; requestId: string; rule: string; correction: string };
 	digest: string;
 }
 const hash = (value: string): boolean => /^[a-f0-9]{64}$/.test(value);
@@ -36,7 +36,7 @@ export function topicAnswerSnapshot(study: TopicStudy, nodeId: string): AnswerSn
 	const node = study.nodes.find(n => n.id === nodeId), attempt = node?.attempts[node.attempts.length - 1];
 	if (!node || node.status !== "done" || !attempt || attempt.result?.status !== "done" || node.content !== attempt.result.content || node.title !== attempt.result.title) throw new Error("只能保存已有完成凭据的主题回答");
 	return snapshot({ version: 1, ref: { kind: "topic", topicId: study.session.id, route: study.routeDigest, nodeId }, title: node.title, question: node.question, content: node.content, provider: attempt.provider, model: attempt.model,
-		context: { kind: "topic", location: study.session.intent.topic, requestId: attempt.requestId, rule: attempt.promptVersion, correction: "", digest: objectDigest({ session: study.session, route: study.routeDigest, revision: study.revision, question: node.question, attempt }) } });
+		context: { ...(attempt.evidence && attempt.evidence.materials.mode !== "free" ? {sourceScope:attempt.evidence.materials.mode} : {}), kind: "topic", location: study.session.intent.topic, requestId: attempt.requestId, rule: attempt.promptVersion, correction: "", digest: objectDigest({ session: study.session, route: study.routeDigest, revision: study.revision, question: node.question, attempt }) } });
 }
 
 /** Read committed data without initializing a repository, recovering jobs or loading an original. */

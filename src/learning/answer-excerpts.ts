@@ -38,7 +38,7 @@ export function renderAnswerExcerpt(record: AnswerExcerpt): string {
 	const a = record.answer, r = a.ref;
 	return ["---", "type: learning-answer-excerpt", "title: " + JSON.stringify(a.title + " · AI 回答摘录"), "evidence_basis: ai-answer", "created: " + record.created, "updated: " + record.updated, "---", "",
 		"# AI 回答摘录", "", "以下文字摘自已保存的 AI 回答，不是论文原句，不代表科学或教学核验通过。个人备注单独保留。", "",
-		"来源类型：" + (r.kind === "topic" ? "主题学习 · 模型一般知识" : a.context.kind === "code" ? "代码交互学习 · AI 解释，未据此执行代码" : "资料交互阅读 · AI 解释"), "",
+		"来源类型：" + (r.kind === "topic" ? (a.context.sourceScope === "selected" ? "主题学习 · 选定文献" : a.context.sourceScope === "vault" ? "主题学习 · 整个知识库" : "主题学习 · 模型一般知识") : a.context.kind === "code" ? "代码交互学习 · AI 解释，未据此执行代码" : "资料交互阅读 · AI 解释"), "",
 		"回答标题：" + readingPathCode(a.title), "", "问题：" + readingPathCode(a.question), "",
 		"模型：" + readingPathCode(a.provider || "未记录供应商") + " · " + readingPathCode(a.model || "未记录模型"), "",
 		"会话：" + readingPathCode(r.kind === "topic" ? r.topicId : r.sessionId) + "；节点：" + readingPathCode(r.nodeId), "",

@@ -1,3 +1,4 @@
+import { isAnnotationFile } from "../runtime/library-directories";
 import { renderReadingCitations } from "./reading-citations";
 import { Component, MarkdownRenderer, Notice } from "obsidian";
 import { type AnnotationService, readAnnotationRecords } from "../annotations/annotation-service";
@@ -110,7 +111,7 @@ export class InlinePaperReading {
 		let timer = 0, revision = 0;
 		const loadNotes = async () => {
 			const version = ++revision;
-			const files = app.vault.getMarkdownFiles().filter(f => f.path.startsWith("wiki/annotations/"));
+			const files = app.vault.getMarkdownFiles().filter(f => isAnnotationFile(app, f.path));
 			const notes: AnnotationRecord[] = [];
 			for (const f of files) {
 				if (this.signal.aborted || version !== revision) return;
@@ -122,7 +123,7 @@ export class InlinePaperReading {
 			if (!this.signal.aborted && version === revision) { this.notes=notes; this.render(true); }
 		};
 		const reload = () => { void loadNotes().catch(e => {if (!this.signal.aborted) new Notice(String(e));}); };
-		const changed = (f: {path:string}) => { if(f.path.startsWith("wiki/annotations/")) {window.clearTimeout(timer); timer=window.setTimeout(reload,200);} };
+		const changed = (f: {path:string}) => { if(isAnnotationFile(app, f.path)) {window.clearTimeout(timer); timer=window.setTimeout(reload,200);} };
 		const refs = [app.vault.on("create",changed),app.vault.on("modify",changed),app.vault.on("delete",changed)];
 		this.signal.addEventListener("abort",()=>{unsub();window.clearTimeout(timer);refs.forEach(r=>app.vault.offref(r));},{once:true});
 		this.render(true);

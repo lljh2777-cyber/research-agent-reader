@@ -10,7 +10,8 @@ import { verifyBilingual } from "./bilingual";
 export interface ExcerptRef { annotationPath: string; id: string; }
 export interface ExcerptSnapshot { record: AnnotationRecord; digest: string; }
 export interface ExcerptList { entries: ExcerptSnapshot[]; issues: string[]; }
-const ROOT = "wiki/annotations/", MAX_FILE = 128 * 1024;
+import { isAnnotationFile } from "../runtime/library-directories";
+const MAX_FILE = 128 * 1024;
 const MANUAL_START = "<!-- agent-dashboard:manual-start -->", MANUAL_END = "<!-- agent-dashboard:manual-end -->";
 const META = /<!-- agent-dashboard:annotation-meta (\{[^\r\n]*\}) -->/g;
 const digest = (text: string): string => excerptRevision(text).digest;
@@ -104,7 +105,7 @@ export class ExcerptLibraryService {
 	async load(ref: ExcerptRef, signal?: AbortSignal): Promise<ExcerptSnapshot> {
 		const stable = { annotationPath: ref.annotationPath, id: ref.id };
 		signal?.throwIfAborted();
-		if (!validExcerptRef(stable)) throw new Error("摘录路径不符合读取范围");
+		if (!isAnnotationFile(this.app, stable.annotationPath) || !validExcerptRef(stable)) throw new Error("摘录路径不符合读取范围");
 		const file = this.app.vault.getAbstractFileByPath(stable.annotationPath);
 		if (!(file instanceof TFile)) throw new Error("摘录文档已缺失，请刷新列表");
 		if (file.stat?.size > MAX_FILE) throw new Error("摘录文档超过读取上限，请直接打开检查");
@@ -114,11 +115,11 @@ export class ExcerptLibraryService {
 	}
 	async list(signal?: AbortSignal): Promise<ExcerptList> {
 		const entries: ExcerptSnapshot[] = [], issues: string[] = [];
-		const files = this.app.vault.getMarkdownFiles().filter(file => file.path.startsWith(ROOT)).sort((a, b) => a.path.localeCompare(b.path));
+		const files = this.app.vault.getMarkdownFiles().filter(file => isAnnotationFile(this.app, file.path)).sort((a, b) => a.path.localeCompare(b.path));
 		if (files.length > 2000) issues.push("批注文档超过 2000 份，本次仅读取前 2000 份。");
 		for (const file of files.slice(0, 2000)) {
 			signal?.throwIfAborted();
-			const dedicated = file.path.startsWith(ROOT + "ann-excerpt-");
+			const dedicated = file.path.split("/").pop()!.startsWith("ann-excerpt-");
 			try {
 				if (dedicated) {
 					const snapshot = await this.load({ annotationPath: file.path, id: file.basename }, signal);

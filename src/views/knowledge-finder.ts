@@ -1,3 +1,4 @@
+import { isAnnotationFile, noteDirectory } from "../runtime/library-directories";
 import { tokenizeForLexicalRetrieval } from "../query/lexical-retrieval";
 import { ItemView, MarkdownView, Notice, type WorkspaceLeaf } from "obsidian";
 import { CLIPPER_PREFIX, clipperDirectory, isClipperPath } from "../library/clipper";
@@ -124,9 +125,9 @@ export class KnowledgeFinder extends ItemView {
 			}
 		}
 		for(const f of this.app.vault.getMarkdownFiles()){
-			signal.throwIfAborted();if(!/^(?:wiki\/|Clippings\/|papers\/[^/]+\/article\.md$)/.test(f.path)||/^wiki\/(?:log|index)\.md$/.test(f.path))continue;
+			signal.throwIfAborted();if((!f.path.startsWith(noteDirectory(this.app) + "/") && !/^(?:wiki\/|Clippings\/|papers\/[^/]+\/article\.md$)/.test(f.path))||/^wiki\/(?:log|index)\.md$/.test(f.path))continue;
 			const raw=await this.app.vault.cachedRead(f);
-			if(f.path.startsWith("wiki/annotations/")){
+			if(isAnnotationFile(this.app,f.path)){
 				for(const r of readAnnotationRecords(raw,f.path).records){
 					add(r.section || r.sourcePath,"批注 · 原句、备注与提问",r.sourcePath,[r.selectedText,r.manualText,r.aiText].filter(Boolean).join("\n"),true,false,async()=>{
 						if(isClipperPath(r.sourcePath)){const v=await this.plugin.openClippedPaper(r.sourcePath.split("/")[1]);await v.reveal(r);}

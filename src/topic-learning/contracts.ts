@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { parseMaterials } from "./materials";
 import type { TopicIntent, TopicPlan, TopicSession } from "./types";
 
 export const TOPIC_ID = /^t-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -25,9 +26,9 @@ export function validateTopicIntent(raw: unknown): TopicIntent {
 	const value = topicObject(raw, ["topic", "goal", "background"]);
 	return { topic: text(value.topic, 160), goal: text(value.goal, 2000), background: text(value.background, 2000, true) };
 }
-export function validateTopicPlan(raw: unknown): TopicPlan {
+export function validateTopicPlan(raw: unknown, singleQuestion = false): TopicPlan {
 	const value = topicObject(raw, ["version", "modules"]);
-	if (value.version !== 1 || !Array.isArray(value.modules) || value.modules.length < 2 || value.modules.length > 12) throw new Error("主题路线需要 2–12 个单元");
+	if (value.version !== 1 || !Array.isArray(value.modules) || value.modules.length < (singleQuestion ? 1 : 2) || value.modules.length > 12) throw new Error(singleQuestion ? "主题导图需要 1–12 个节点" : "主题路线需要 2–12 个单元");
 	const ids = new Set<string>(), titles = new Set<string>();
 	const modules = value.modules.map(rawModule => {
 		const module = topicObject(rawModule, ["id", "title", "question", "objective", "prerequisites"]);
@@ -45,14 +46,15 @@ export function topicPlanDigest(session: Pick<TopicSession, "intent" | "plan">):
 	return topicDigest({ intent: session.intent, plan: session.plan });
 }
 export function validateTopicSession(raw: unknown): TopicSession {
-	const value = topicObject(raw, ["version", "kind", "id", "intent", "evidencePolicy", "createdAt", "updatedAt", "plan", "planOrigin", "confirmation"]);
+	const value = topicObject(raw, ["version", "kind", "id", "intent", "evidencePolicy", "createdAt", "updatedAt", "plan", "planOrigin", "confirmation", "materials"]);
 	if (value.version !== 1 || value.kind !== "topic-learning" || typeof value.id !== "string" || !TOPIC_ID.test(value.id)
-		|| value.evidencePolicy !== "general-knowledge") throw new Error("主题学习会话身份或知识来源策略无效");
-	const session: TopicSession = { version: 1, kind: "topic-learning", id: value.id, intent: validateTopicIntent(value.intent), evidencePolicy: "general-knowledge",
+		|| (value.evidencePolicy !== "general-knowledge" && value.evidencePolicy !== "per-question")) throw new Error("主题学习会话身份或知识来源策略无效");
+	const session: TopicSession = { version: 1, kind: "topic-learning", id: value.id, intent: validateTopicIntent(value.intent), evidencePolicy: value.evidencePolicy,
 		createdAt: topicDate(value.createdAt), updatedAt: topicDate(value.updatedAt) };
+	if (value.materials !== undefined) session.materials = parseMaterials(value.materials);
 	if (session.updatedAt < session.createdAt) throw new Error("主题学习更新时间早于创建时间");
 	if (value.plan !== undefined) {
-		session.plan = validateTopicPlan(value.plan);
+		session.plan = validateTopicPlan(value.plan, session.materials !== undefined);
 		const origin = topicObject(value.planOrigin, ["kind", "provider", "model"]);
 		if (origin.kind === "model-knowledge") session.planOrigin = { kind: origin.kind, provider: text(origin.provider, 160), model: text(origin.model, 200) };
 		else if (origin.kind === "user" && Object.keys(origin).length === 1) session.planOrigin = { kind: "user" };

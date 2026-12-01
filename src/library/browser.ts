@@ -1,8 +1,9 @@
 import type { LibraryReadResult } from "./reader";
 import type { LibraryObjectSummary, LibraryPaper, PaperReadingState } from "./types";
 import { objectDigest } from "../papers/identity";
+import { paperReadingFiles } from "../reader/paper-files";
 
-export type LibraryFilter = "all" | "sources" | "sessions" | "issues";
+export type LibraryFilter = "all" | "sources" | "metadata" | "sessions" | "issues";
 export interface LibraryBrowserState { phase: "idle" | "loading" | "ready" | "failed" | "cancelled"; result?: LibraryReadResult; error: string; }
 /** A single scan at a time; cancellation/close revoke publication, including late results. */
 export class LibraryBrowserController {
@@ -41,16 +42,16 @@ export const paperStateLabel = (state: PaperReadingState): string => ({ unmarked
 export const sourceFormatLabel = (format: string): string => ({ pdf: "PDF", mineru: "MinerU 正文", jats: "JATS 正文", markdown: "Markdown", unknown: "未知格式" }[format] || format);
 export const associationLabel = (paper: LibraryPaper): string => paper.association === "conflict" ? "关联有冲突" : paper.objects.some(item => item.manualBibliography) ? "人工条目 · 未核验" : paper.association === "unidentified" ? "待关联" : "已有标识";
 export function libraryRowContext(paper: LibraryPaper): string {
-	const labels = { source: "原文", session: "阅读会话", note: "论文笔记", annotation: "批注", record: "书目信息", acquisition: "获取记录" };
-	const kinds = [...new Set(paper.objects.map(item => labels[item.kind]))].join("、");
-	const item = paper.objects[0];
-	const location = item?.source?.path || item?.reading?.source.path || item?.annotationProvenance?.sourcePath || item?.annotationPath || (item?.kind === "note" ? item.id : "");
-	return kinds + (location ? " · " + location.replace(/\\/g, "/").split("/").slice(-2).join("/") : "");
+	const formats = [...new Set(paperReadingFiles(paper).map(file => file.label))];
+	if (formats.length) return formats.join(" · ");
+	if (paper.objects.some(item => item.kind === "source")) return "原文待核验";
+	return paper.objects.some(item => item.kind === "record") ? "仅书目" : "暂无关联原文";
 }
 export function filterLibrary(papers: readonly LibraryPaper[], query: string, filter: LibraryFilter): LibraryPaper[] {
 	const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
 	return papers.filter(paper => {
-		if (filter === "sources" && !paper.objects.some(item => item.source)) return false;
+		if (filter === "sources" && !paperReadingFiles(paper).length) return false;
+		if (filter === "metadata" && (!paper.objects.some(item => item.kind === "record") || paper.objects.some(item => item.source))) return false;
 		if (filter === "sessions" && !paper.objects.some(item => item.reading)) return false;
 		if (filter === "issues" && paper.association === "identified" && !paper.diagnosticIds.length) return false;
 		const haystack = [paper.title, paper.citekey, ...Object.values(paper.identifiers), ...paper.objects.flatMap(item => [item.title, item.id, item.source?.path, item.annotationProvenance?.sourcePath, item.manualBibliography?.reference, ...(item.manualBibliography?.authors || []), item.manualBibliography?.year])].join("\n").toLocaleLowerCase();

@@ -55,7 +55,7 @@ assert.match(pluginSource, /event\.shiftKey/);
 assert.match(pluginSource, /"mouseover"/);
 assert.match(
 	pluginSource,
-	/a\.internal-link\[data-href\^="wiki\/annotations\/"\]\[data-href\*="#\^ann-"\]/,
+	/a\.internal-link\[data-href\*="\/annotations\/"\]\[data-href\*="#\^ann-"\]/,
 );
 assert.match(serviceSource, /wiki\/annotations/);
 assert.match(serviceSource, /#\^\$\{record\.id\}/);
@@ -93,7 +93,7 @@ assert.match(runtimeSettingsSource, /claudeConfigSource:\s*"official"/);
 assert.match(runtimeSettingsSource, /codexConfigSource:\s*"official"/);
 assert.match(pluginSource, /archiveStatus:\s*"pending"/);
 assert.match(popoverSource, /归档/);
-assert.match(popoverSource, /个人备注/);
+assert.match(popoverSource, /个人批注/);
 assert.match(popoverSource, /AI 解释/);
 assert.match(popoverSource, /MarkdownRenderer\.render/);
 
@@ -103,7 +103,7 @@ assert.match(popoverSource, /document\.addEventListener\("pointermove"/);
 assert.match(popoverSource, /private clampPosition/);
 assert.match(popoverSource, /if \(this\.manualPosition\)/);
 assert.doesNotMatch(popoverSource, /text:\s*"关闭"/);
-assert.match(styles, /a\.internal-link\[data-href\^="wiki\/annotations\/"\]/);
+assert.match(styles, /a\.internal-link\[data-href\*="\/annotations\/"\]/);
 assert.match(styles, /\.agent-annotation-header[\s\S]*cursor:\s*grab/);
 assert.match(styles, /\.agent-annotation-popover\.is-dragging[\s\S]*cursor:\s*grabbing/);
 
@@ -117,7 +117,7 @@ assert.match(pluginSource, /\tasync openSelectionAnnotation\(\): Promise<void> \
 assert.doesNotMatch(pluginSource, /\tprivate async openSelectionAnnotation/);
 assert.match(pluginSource, /showAnnotationChip/);
 assert.match(pluginSource, /editorSelectionRect/);
-assert.match(pluginSource, /\.markdown-source-view, \.markdown-reading-view/);
+assert.match(pluginSource, /this\.annotationService\?\.canCaptureSelection\(\)/);
 assert.match(serviceSource, /canCaptureEditorSelection/);
 assert.match(serviceSource, /captureFromEditor/);
 assert.match(serviceSource, /posToOffset/);

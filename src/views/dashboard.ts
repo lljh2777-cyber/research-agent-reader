@@ -393,20 +393,13 @@ export class DashboardView extends ItemView {
 		library.onclick = () => { void this.plugin.activatePaperLibrary().catch(error => new Notice(String(error))); };
 		for (const [id, label, description, icon, run] of [
 			["learning-space", "阅读空间", "继续带读与提问", "book-open", () => this.plugin.activateLearningSpace({ kind: "document" })],
-			["vault-retrieval", "查知识点", "检索片段与批注", "search", () => this.plugin.activateQueryWikiView()],
+			["topic-learning", "主题学习", "从问题或文献开始", "git-branch", () => this.plugin.activateLearningSpace({kind:"topic"})],
 		] as const) {
 			const button = primary.createEl("button", { cls: "agent-dashboard-action-button is-primary", attr: { type: "button", "aria-label": label } });
 			button.dataset.actionId = id; setIcon(button.createSpan({ cls: "agent-dashboard-action-icon" }), icon);
 			button.createSpan({ cls: "agent-dashboard-action-label", text: label }); button.createSpan({ cls: "agent-dashboard-action-state", text: description });
 			button.onclick = () => { button.disabled = true; void Promise.resolve().then(run).catch(error => new Notice(String(error))).finally(() => { if (button.isConnected) button.disabled = false; }); };
 		}
-		const curation = toolActions.createEl("button", { text: "知识整理", cls: "agent-dashboard-action-button is-secondary" });
-		curation.onclick = () => this.plugin.openKnowledgeMaintenance();
-		const topic = toolActions.createEl("button", { cls: "agent-dashboard-action-button is-secondary", attr: { type: "button", "aria-label": "主题路线（预览）" } });
-		topic.dataset.actionId = "topic-planning";
-		setIcon(topic.createSpan({ cls: "agent-dashboard-action-icon" }), "route");
-		topic.createSpan({ cls: "agent-dashboard-action-label", text: "主题路线（预览）" });
-		topic.onclick = () => { void this.plugin.activateLearningSpace({ kind: "topic" }).catch(error => new Notice(String(error))); };
 		const mainIds = ["paper-ingest", "pdf-xray"];
 		const descriptions: Record<string, string> = { "paper-ingest": "导入论文，整理原文与初始笔记", "pdf-xray": "沿主线阅读，带着问题探索" };
 		const actions = this.currentData.actions.filter(action => action.showInRail !== false && dashboardActionGroup(action.id) === "tools");

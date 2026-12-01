@@ -14,11 +14,12 @@ export interface TopicModule {
 export interface TopicPlan { version: 1; modules: TopicModule[]; }
 export type TopicPlanOrigin = { kind: "user" } | { kind: "model-knowledge"; provider: string; model: string };
 export interface TopicSession {
+	materials?: import("./materials").TopicMaterials;
 	version: 1;
 	kind: "topic-learning";
 	id: string;
 	intent: TopicIntent;
-	evidencePolicy: "general-knowledge";
+	evidencePolicy: "general-knowledge" | "per-question";
 	createdAt: string;
 	updatedAt: string;
 	plan?: TopicPlan;

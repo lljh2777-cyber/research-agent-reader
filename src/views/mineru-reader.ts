@@ -49,6 +49,7 @@ interface MineruReaderHost extends PaperDiscussionHost {
 	openJatsWiki?(key: string): Promise<void>;
 	openSelectionAnnotation(): Promise<void>;
 	chooseSplitReading?(path: string, leaf?: WorkspaceLeaf): void;
+	rememberPaperReference?(state: MineruReaderViewState): void;
 	addReadingModeMenu?(menu: import("obsidian").Menu, path: string, leaf?: WorkspaceLeaf): void;
 }
 
@@ -1762,6 +1763,10 @@ export class MineruReaderView extends ItemView {
 	}
 
 	private requestStateSave(): void {
+		this.rememberLayout();
 		void this.app.workspace.requestSaveLayout();
+	}
+	rememberLayout(): void {
+		if (this.readerPackage && this.app.workspace.activeLeaf === this.leaf) this.plugin.rememberPaperReference?.({ ...this.readerState });
 	}
 }

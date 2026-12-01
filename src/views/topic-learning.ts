@@ -1,3 +1,5 @@
+import { topicScopeControl } from "./topic-scope";
+import { parseMaterials, type TopicMaterials } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { ItemView, type WorkspaceLeaf } from "obsidian";
 import type { ReadingBackend } from "../reading/types";
@@ -7,6 +9,7 @@ import { TopicWorkspaceController } from "../topic-learning/workspace";
 
 export const TOPIC_LEARNING_VIEW_TYPE = "research-topic-learning";
 export interface TopicLearningHost {
+	topicPaperChoices(): Promise<{ id: string; title: string }[]>;
 	openFinderCitation(params: Record<string,string>): Promise<void>;
 	getTopicLearning(): TopicLearningService;
 	openClippedPaper(key:string):Promise<unknown>;
@@ -22,6 +25,8 @@ export class TopicLearningView extends ItemView {
 	readonly controller: TopicWorkspaceController;
 	private profileId = "";
 	private origin = "";
+	private materials: TopicMaterials = { mode: "free", papers: [] };
+	private opening = false;
 	private passage?: TopicPassage;
 	private query = "";
 	private closed = false;
@@ -30,10 +35,11 @@ export class TopicLearningView extends ItemView {
 		super(leaf); this.controller = new TopicWorkspaceController(host.getTopicLearning(), () => { this.render(); this.persist(); });
 	}
 	getViewType(): string { return TOPIC_LEARNING_VIEW_TYPE; }
-	getDisplayText(): string { return "主题路线（预览）"; }
+	getDisplayText(): string { return "主题学习"; }
 	getIcon(): string { return "route"; }
-	getState(): Record<string, unknown> { return { origin:this.origin, passage:this.passage, draft: structuredClone(this.controller.draft), profileId: this.profileId, query: this.query }; }
+	getState(): Record<string, unknown> { return { materials:this.materials, origin:this.origin, passage:this.passage, draft: structuredClone(this.controller.draft), profileId: this.profileId, query: this.query }; }
 	async setState(raw: unknown): Promise<void> {
+		try { this.materials = parseMaterials((raw as {materials?: unknown})?.materials); } catch { this.materials = {mode:"free",papers:[]}; }
 		this.passage = (raw as {passage?: TopicPassage})?.passage;
 		const origin=(raw as {origin?: unknown})?.origin; this.origin=typeof origin==="string" ? origin : "";
 		const state = raw as { draft?: unknown; profileId?: unknown; query?: unknown } | undefined;
@@ -102,7 +108,30 @@ export class TopicLearningView extends ItemView {
 		const active = this.contentEl.doc.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
 		const field = active?.dataset?.topicField, start = active?.selectionStart, end = active?.selectionEnd, scroll = this.contentEl.scrollTop;
 		this.contentEl.empty(); this.contentEl.addClass("rar-topic");
-		const c = this.controller, header = this.contentEl.createDiv("rar-topic-header"), title = header.createDiv();
+		const c = this.controller;
+		if (!c.draft.id && !c.draft.plan) {
+			this.contentEl.createEl("h1", { text: "主题学习" });
+			const label = this.contentEl.createEl("label", { text: "主题或问题　" }), input = label.createEl("input", { type: "text", placeholder: "想了解什么？" });
+			input.maxLength = 500; input.value = c.draft.intent.goal || c.draft.intent.topic;
+			input.oninput = () => { c.draft.intent.goal = input.value; c.draft.intent.topic = input.value.slice(0,160); this.persist(); };
+			topicScopeControl(this.app, this.contentEl, this.materials, () => this.host.topicPaperChoices(), value => { this.materials = value; this.render(); this.persist(); });
+			const start = this.button(this.contentEl, "打开导图", "start-map", () => { void open(); }, this.opening);
+			const status = this.contentEl.createEl("p", { attr: {role:"status"} });
+			const open = async () => {
+				const question = input.value.trim(); if (!question || this.opening) return;
+				this.opening = start.disabled = true;
+				try { const rev = await this.host.getTopicLearning().createMap(question, this.materials); await this.host.activateTopicStudy(rev.session.id, rev.digest, this.passage); }
+				catch (error) { status.setText(String(error)); } finally { this.opening = start.disabled = false; }
+			};
+			input.onkeydown = e => { if (e.key === "Enter" && !e.isComposing) void open(); };
+			if (c.items.length) this.contentEl.createEl("h3", {text:"已有主题"});
+			for (const item of c.items) this.button(this.contentEl.createDiv(), item.title, "open-map", () => {
+				void this.host.getTopicLearning().get(item.id).then(rev => rev.session.confirmation ? this.host.activateTopicStudy(item.id, rev.digest) : this.selectSession(item.id)).catch(error=>status.setText(String(error)));
+			});
+			if (c.items.length < c.total) this.button(this.contentEl, "显示更多", "more", () => { c.limit += 40; void c.refresh(); }, c.busy);
+			return;
+		}
+		const header = this.contentEl.createDiv("rar-topic-header"), title = header.createDiv();
 		title.createEl("h1", { text: "主题路线" }); title.createEl("p", { text: "预览 · 先安排想学的内容，再逐步深入。", cls: "rar-topic-muted" });
 		if (this.origin) this.button(header,"返回刚才的论文","return-source",()=>{
 			if (this.passage) { void this.host.openFinderCitation({...this.passage}).catch(e => { c.message = String(e); this.render(); }); return; }

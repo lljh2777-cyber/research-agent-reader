@@ -1,18 +1,29 @@
-import { Component, TFile, type App } from "obsidian";
-import { ANNOTATION_COLORS, type AnnotationColor } from "./colors";
+import { Component, type App } from "obsidian";
+import { type AnnotationColor } from "./colors";
+import { isAnnotationFile } from "../runtime/library-directories";
+import { excerptRevision } from "./excerpt";
+import { pdfHighlightRanges } from "./native-pdf-excerpt";
 import { readAnnotationRecords } from "./annotation-service";
 import { renderedAnnotationRanges } from "./rendered-source-range";
 import type { AnnotationRecord } from "./types";
 
 const SOURCE = "[data-agent-annotation-source]";
-const ROOT = "wiki/annotations/";
-const name = (color: string) => "agent-annotation-" + color;
-type PaintWindow = Window & { CSS?: { highlights?: Map<string, unknown> }; Highlight?: new (...ranges: Range[]) => unknown; MutationObserver: typeof MutationObserver };
+const SURFACE = SOURCE + ", .textLayer";
+type Layer = { color: AnnotationColor | "personal"; time: string; record: AnnotationRecord; ranges: Range[] };
+export function markLayers(record: AnnotationRecord, ranges: Range[]): Layer[] {
+	const layers: Layer[] = [];
+	if (record.color) layers.push({ color: record.color, time: record.excerptMarkedAt || record.createdAt, record, ranges });
+	if (record.annotationMarkedAt || (!record.color && (record.manualText || record.aiText))) {
+		layers.push({ color: "personal", time: record.annotationMarkedAt || record.updatedAt, record, ranges });
+	}
+	return layers;
+}
+type PaintWindow = Window & { CSS?: { highlights?: Map<string, unknown> }; Highlight?: new (...ranges: Range[]) => { priority: number }; MutationObserver: typeof MutationObserver };
 
 /** Return a proven range only. Duplicate rendered targets and stale sources stay unpainted. */
 export function annotationHighlightRanges(roots: HTMLElement[], content: string, record: AnnotationRecord): Range[] {
 	const ranges: Range[] = [];
-	if (!record.color || record.pdfExcerpt) return ranges;
+	if (!markLayers(record, []).length || record.pdfExcerpt) return ranges;
 	if (!record.sourceAnchor) {
 		// Existing inline annotations keep their original source link; color is only a view decoration.
 		for (const root of roots) for (const link of root.querySelectorAll<HTMLAnchorElement>("a.internal-link[data-href]")) {
@@ -28,15 +39,17 @@ export function annotationHighlightRanges(roots: HTMLElement[], content: string,
 /** CSS ranges leave Markdown, links, text nodes, selection and scroll geometry unchanged. */
 export class AnnotationHighlights extends Component {
 	private readonly documents = new Map<Document, MutationObserver>();
+	private readonly paints = new Map<Document, { names: string[]; style: HTMLStyleElement; bands: HTMLElement; layers: Layer[] }>();
 	private readonly cache = new Map<string, AnnotationRecord[]>();
 	private timer?: ReturnType<typeof setTimeout>;
 	private version = 0;
 	private stopped = false;
-	constructor(private readonly app: App) { super(); }
+	constructor(private readonly app: App, private readonly sourceText: (path: string) => Promise<string>,
+		private readonly open: (record: AnnotationRecord, rect: DOMRect, origin: HTMLElement) => void) { super(); }
 	onload(): void {
 		this.observe(document);
 		const changed = (file: { path: string }) => {
-			if (!file.path.endsWith(".md")) return;
+			if (!/\.(md|pdf)$/i.test(file.path)) return;
 			this.cache.delete(file.path);
 			this.schedule(true);
 		};
@@ -50,15 +63,69 @@ export class AnnotationHighlights extends Component {
 		if (this.stopped || this.documents.has(doc) || !doc.body) return;
 		const win = doc.defaultView as PaintWindow | null;
 		if (!win?.CSS?.highlights || !win.Highlight) return;
+		const style = doc.createElement("style");
+		doc.head.appendChild(style);
+		const bands = doc.body.createDiv({ cls: "rar-annotation-bands", attr: { "aria-hidden": "true" } });
+		this.paints.set(doc, { names: [], style, bands, layers: [] });
+		let frame = 0;
+		const redraw = () => {
+			if (!frame) frame = win.requestAnimationFrame(() => { frame = 0; this.drawBands(doc); });
+		};
+		this.registerDomEvent(doc, "scroll", redraw, { capture: true, passive: true });
+		this.registerDomEvent(win, "resize", redraw);
+		const size = new ResizeObserver(redraw);
+		size.observe(doc.body);
+		this.register(() => { size.disconnect(); win.cancelAnimationFrame(frame); });
+		this.registerDomEvent(doc, "click", event => {
+			const target = event.target as HTMLElement | null;
+			if (event.button || event.ctrlKey || event.metaKey || event.shiftKey || !target?.closest?.(SURFACE) || target.closest("a, button") || !doc.getSelection()?.isCollapsed) return;
+			const layers = this.paints.get(doc)?.layers || [];
+			for (let i = layers.length - 1; i >= 0; i--) {
+				for (const range of layers[i].ranges) {
+					if (!target.contains(range.startContainer) && !target.closest(SURFACE)?.contains(range.startContainer)) continue;
+					for (const rect of range.getClientRects()) if (rect.left <= event.clientX && rect.right >= event.clientX && rect.top <= event.clientY && rect.bottom >= event.clientY) {
+						event.preventDefault(); this.open(layers[i].record, rect, target); return;
+					}
+				}
+			}
+		});
 		const observer = new win.MutationObserver(mutations => {
-			if (mutations.some(m => m.type === "attributes" || [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1 && ((n as Element).matches(SOURCE) || (n as Element).querySelector(SOURCE))) || (m.target.nodeType === 1 && (m.target as Element).closest(SOURCE)))) this.schedule(mutations.some(m => m.type === "attributes" || m.type === "characterData"));
+			if (mutations.some(m => m.type === "attributes" || [...m.addedNodes, ...m.removedNodes].some(n => n.nodeType === 1 && ((n as Element).matches(SURFACE) || (n as Element).querySelector(SURFACE))) || (m.target.nodeType === 1 && (m.target as Element).closest(SURFACE)))) this.schedule(mutations.some(m => m.type === "attributes" || m.type === "characterData"));
 		});
 		observer.observe(doc.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ["data-agent-annotation-source"] });
 		this.documents.set(doc, observer); this.schedule();
 	}
+	/** CSS Highlights paint the text. Two external strips add height without changing line layout. */
+	private drawBands(doc: Document): void {
+		const paints = this.paints.get(doc);
+		if (!paints) return;
+		const fragment = doc.createDocumentFragment();
+		for (const layer of paints.layers) if (layer.color === "personal") for (const range of layer.ranges) {
+			const origin = range.startContainer.parentElement;
+			const pane = origin?.closest(".view-content");
+			if (!pane?.getClientRects().length || origin!.closest(".rar-annotation-covered")) continue;
+			const bounds = (origin!.closest(".agent-bilingual-scroll, .agent-dashboard-mineru-markdown-scroll, .pdfViewer, .markdown-preview-view") || pane).getBoundingClientRect();
+			for (const r of range.getClientRects()) {
+				const left = Math.max(r.left, bounds.left), right = Math.min(r.right, bounds.right);
+				if (right <= left || r.bottom < bounds.top || r.top > bounds.bottom) continue;
+				const hit = doc.elementFromPoint((left + right) / 2, (r.top + r.bottom) / 2);
+				if (!hit || !pane.contains(hit)) continue;
+				for (const top of [r.top - 2, r.bottom]) {
+					if (top < bounds.top || top + 2 > bounds.bottom) continue;
+					const strip = doc.createElement("i");
+					strip.style.cssText = "left:" + left + "px;top:" + top + "px;width:" + (right-left) + "px";
+					fragment.appendChild(strip);
+				}
+			}
+		}
+		paints.bands.replaceChildren(fragment);
+	}
 	private clear(doc: Document): void {
 		const api = (doc.defaultView as PaintWindow | null)?.CSS?.highlights;
-		for (const color of Object.keys(ANNOTATION_COLORS)) api?.delete(name(color));
+		const paints = this.paints.get(doc);
+		if (!paints) return;
+		for (const name of paints.names) api?.delete(name);
+		paints.names = []; paints.layers = []; paints.style.textContent = ""; paints.bands.empty();
 	}
 	private schedule(clear = false): void {
 		if (this.stopped) return;
@@ -70,42 +137,62 @@ export class AnnotationHighlights extends Component {
 	async refresh(): Promise<void> {
 		if (this.stopped) return;
 		const version = this.version;
-		const files = this.app.vault.getMarkdownFiles().filter(file => file.path.startsWith(ROOT));
+		const files = this.app.vault.getMarkdownFiles().filter(file => isAnnotationFile(this.app, file.path));
 		const existing = new Set(files.map(f => f.path));
 		for (const key of this.cache.keys()) if (!existing.has(key)) this.cache.delete(key);
 		for (const file of files) if (!this.cache.has(file.path)) {
 			let records: AnnotationRecord[] = [];
-			try { records = readAnnotationRecords(await this.app.vault.read(file), file.path).records.filter(r => r.color && !r.pdfExcerpt); }
+			try { records = readAnnotationRecords(await this.app.vault.read(file), file.path).records.filter(r => markLayers(r, []).length); }
 			catch { /* A damaged/unreadable annotation file must not suppress other marks. */ }
 			if (this.stopped || version !== this.version) return;
 			this.cache.set(file.path, records);
 		}
 		const bySource = new Map<string, AnnotationRecord[]>();
 		for (const records of this.cache.values()) for (const record of records) bySource.set(record.sourcePath, [...(bySource.get(record.sourcePath) || []), record]);
-		const texts = new Map<string, string>();
+		const texts = new Map<string, string>(), digests = new Map<string,string>();
 		for (const [doc, observer] of this.documents) {
 			const win = doc.defaultView as PaintWindow | null;
-			if (!win || win.closed) { observer.disconnect(); this.documents.delete(doc); continue; }
+			if (!win || win.closed) { observer.disconnect(); this.paints.get(doc)?.style.remove(); this.paints.get(doc)?.bands.remove(); this.paints.delete(doc); this.documents.delete(doc); continue; }
 			const roots = [...doc.querySelectorAll<HTMLElement>(SOURCE)].filter(el => el.isConnected && !el.closest(".markdown-embed"));
-			const colors = new Map<AnnotationColor, Range[]>();
+			const pdfLayers = [...doc.querySelectorAll<HTMLElement>(".textLayer")];
+			const layers: Layer[] = [];
 			for (const [path, records] of bySource) {
 				const targets = roots.filter(el => el.dataset.agentAnnotationSource === path);
-				if (!targets.length) continue;
-				const file = this.app.vault.getAbstractFileByPath(path);
-				if (!(file instanceof TFile)) continue;
-				if (!texts.has(path)) texts.set(path, await this.app.vault.read(file));
-				if (this.stopped || version !== this.version) return;
-				for (const record of records) colors.set(record.color!, [...(colors.get(record.color!) || []), ...annotationHighlightRanges(targets, texts.get(path)!, record)]);
+				if (!targets.length && !(pdfLayers.length && path.toLowerCase().endsWith(".pdf"))) continue;
+				if (targets.length && !texts.has(path)) {
+					try { const text = await this.sourceText(path); texts.set(path, text); digests.set(path, excerptRevision(text).digest); } catch { continue; }
+				}
+				for (const record of records) {
+					if (record.excerpt && record.excerpt.digest !== digests.get(path)) continue;
+					let ranges: Range[];
+					try { ranges = record.pdfExcerpt ? await pdfHighlightRanges(this.app, pdfLayers, record) : annotationHighlightRanges(targets, texts.get(path)!, record); }
+					catch { continue; }
+					if (ranges.length) layers.push(...markLayers(record, ranges));
+				}
 			}
 			if (this.stopped || version !== this.version) return;
 			this.clear(doc);
-			for (const [color, ranges] of colors) if (ranges.length) win.CSS!.highlights!.set(name(color), new win.Highlight!(...ranges));
+			const paints = this.paints.get(doc)!;
+			paints.layers = layers.sort((a,b) => a.time.localeCompare(b.time));
+			const rules: string[] = [];
+			for (const [i, layer] of paints.layers.entries()) {
+				const key = "rar-reading-mark-" + i;
+				paints.names.push(key);
+				const color = "var(--rar-mark-" + layer.color + ")";
+				rules.push("::highlight(" + key + "){background-color:color-mix(in srgb," + color + " 45%,var(--background-primary));}");
+				const highlight = new win.Highlight!(...layer.ranges);
+				highlight.priority = i;
+				win.CSS!.highlights!.set(key, highlight);
+			}
+			paints.style.textContent = rules.join("\n");
+			this.drawBands(doc);
 		}
 	}
 	onunload(): void {
 		this.stopped = true; this.version++;
 		if (this.timer) clearTimeout(this.timer);
 		for (const [doc, observer] of this.documents) { observer.disconnect(); this.clear(doc); }
-		this.documents.clear(); this.cache.clear();
+		for (const paints of this.paints.values()) { paints.style.remove(); paints.bands.remove(); }
+		this.paints.clear(); this.documents.clear(); this.cache.clear();
 	}
 }

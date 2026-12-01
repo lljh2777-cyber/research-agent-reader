@@ -1,3 +1,4 @@
+import { dockAnnotationPanel } from "./annotation-pane";
 import { GPT_ANNOTATION_MODELS, gptOptions, supportsGptAnnotations, type GptChoices } from "./gpt-options";
 import type { TopicPassage } from "../learning/entry";
 import { EXPLANATION_DIVIDER } from "./argument-context";
@@ -10,7 +11,7 @@ import {
 	setIcon,
 } from "obsidian";
 
-import { ANNOTATION_COLORS, annotationColorLabel, type AnnotationColorChoice, type AnnotationColorMeanings } from "./colors";
+import { ANNOTATION_COLORS } from "./colors";
 import type { AnnotationService } from "./annotation-service";
 import { listedExcerpt } from "./excerpt";
 import { annotationDisplayText } from "./markdown-selection";
@@ -23,13 +24,13 @@ import type {
 } from "./types";
 
 interface AnnotationPopoverOptions {
+	origin?: HTMLElement;
 	app: App;
 	service: AnnotationService;
 	anchorRect: DOMRect;
 	selection?: AnnotationSelection;
 	record?: AnnotationRecord;
 	historical?: AnnotationRecord[];
-	colorMeanings?: Readonly<AnnotationColorMeanings>;
 	onArchive: (record: AnnotationRecord) => Promise<void>;
 	onStudyTopic?: (topic:string, path:string, passage?: TopicPassage) => void;
 	onOpenExcerpt?: (record: AnnotationRecord) => void;
@@ -45,9 +46,10 @@ export class AnnotationPopover extends Component {
 	private readonly service: AnnotationService;
 	private readonly anchorRect: DOMRect;
 	private readonly selection?: AnnotationSelection;
+	private readonly origin?: HTMLElement;
+	private undock?: () => void;
 	private record?: AnnotationRecord;
 	private readonly historical: AnnotationRecord[];
-	private readonly colorMeanings?: Readonly<AnnotationColorMeanings>;
 	private readonly onArchive: (record: AnnotationRecord) => Promise<void>;
 	private readonly onStudyTopic?: (topic:string, path:string, passage?: TopicPassage)=>void;
 	private readonly onOpenExcerpt?: (record: AnnotationRecord) => void;
@@ -55,7 +57,6 @@ export class AnnotationPopover extends Component {
 	private element: HTMLDivElement | null = null;
 	private cancelGeneration: (() => void) | null = null;
 	private generationVersion = 0;
-	private guideController?: AbortController;
 	private closed = true;
 	private saving = false;
 	private outsideListener: ((event: PointerEvent) => void) | null = null;
@@ -71,7 +72,7 @@ export class AnnotationPopover extends Component {
 		this.app = options.app;
 		this.service = options.service;
 		this.anchorRect = options.anchorRect;
-		this.colorMeanings = options.colorMeanings;
+		this.origin = options.origin;
 		this.selection = options.selection;
 		this.record = options.record;
 		this.historical = [...(options.record ? [options.record] : []), ...(options.historical || [])];
@@ -94,7 +95,7 @@ export class AnnotationPopover extends Component {
 			},
 		});
 		this.outsideListener = (event) => {
-			if (!this.element?.contains(event.target as Node)) this.requestClose();
+			if (!this.undock && !this.element?.contains(event.target as Node)) this.requestClose();
 		};
 		this.keyListener = (event) => {
 			if (event.key === "Escape") {
@@ -113,7 +114,7 @@ export class AnnotationPopover extends Component {
 	}
 
 	close(): void {
-		this.guideController?.abort();
+		this.undock?.(); this.undock = undefined;
 		this.clearSaveScope();
 		this.generationVersion += 1;
 		if (this.cancelGeneration) {
@@ -156,8 +157,6 @@ export class AnnotationPopover extends Component {
 	}
 
 	private renderForm(): void {
-		this.guideController?.abort();
-		this.guideController = undefined;
 		const element = this.reset();
 		const baseline = this.record, source = baseline || this.selection;
 		if (!source) return;
@@ -171,7 +170,18 @@ export class AnnotationPopover extends Component {
 		const close = header.createEl("button", { cls: "clickable-icon", attr: { type: "button", "aria-label": "关闭" } });
 		setIcon(close, "x");
 		close.addEventListener("click", () => this.requestClose());
-		header.addEventListener("pointerdown", event => this.startDragging(event));
+		header.addEventListener("pointerdown", event => { if (!this.undock) this.startDragging(event); });
+		if (this.origin) {
+			const dock = header.createEl("button", { text: this.undock ? "收起讨论" : "展开讨论", attr: { type: "button" } });
+			dock.onclick = () => {
+				if (this.undock) { this.undock(); this.undock = undefined; this.position(); }
+				else {
+					this.undock = dockAnnotationPanel(element, this.origin!);
+					if (this.undock) element.querySelectorAll<HTMLDetailsElement>(".agent-annotation-ai-preview details").forEach(item => { item.open = true; });
+				}
+				dock.setText(this.undock ? "收起讨论" : "展开讨论");
+			};
+		}
 		if (this.selection?.linkSelectionExpanded) element.createDiv({ cls: "agent-annotation-caption", text: "已选取完整的链接或格式文字" });
 
 		const records = [baseline, ...this.historical].filter((r): r is AnnotationRecord => Boolean(r));
@@ -193,23 +203,12 @@ export class AnnotationPopover extends Component {
 			});
 		}
 
-		const note = element.createEl("textarea", { cls: "agent-annotation-editor", attr: { rows: "2", placeholder: "写下个人备注…", "aria-label": "个人备注", maxlength: "10000" } });
+		const note = element.createEl("textarea", { cls: "agent-annotation-editor", attr: { rows: "2", placeholder: "写下个人批注…", "aria-label": "个人批注", maxlength: "10000" } });
 		note.value = baseline?.manualText || "";
 		const actions = element.createDiv({ cls: "agent-annotation-actions" });
-		let excerpt = baseline ? listedExcerpt(baseline) : pdf;
-		const canList = !pdf && (Boolean(baseline?.excerpt) || Boolean(this.selection?.sourceRevision && (!baseline || baseline.sourceAnchor)));
-		const list = canList ? actions.createEl("button", { attr: { type: "button" } }) : undefined;
-		const browse = excerpt && baseline && this.onOpenExcerpt ? actions.createEl("button", { text: "查看摘录", attr: { type: "button" } }) : undefined;
-		if (!pdf && this.onStudyTopic) {
-			const learn = actions.createEl("button",{text:"学习这个概念",attr:{type:"button"}});
-			learn.onclick = () => {
-				const at = baseline?.sourceAnchor?.start ?? this.selection?.sourceStart;
-				const digest = baseline?.excerpt?.digest || this.selection?.sourceRevision?.digest || (source.bilingual && source.bilingual.digests[source.bilingual.language]);
-				const passage = at !== undefined && digest ? { source: source.sourcePath, at: String(at), digest, quote: source.selectedText.slice(0,1200) } : undefined;
-				if (this.requestClose()) this.onStudyTopic?.(quote.slice(0,160), source.sourcePath, passage);
-			};
-		}
-		const detail = !pdf ? actions.createEl("button", { text: baseline?.aiText ? "AI 解释 ▾" : "AI 解释", attr: { type: "button", "aria-expanded": "false" } }) : undefined;
+		const excerpt = baseline ? listedExcerpt(baseline) : false;
+		const detail = actions.createEl("button", { text: "AI解释", attr: { type: "button", "aria-expanded": "false" } });
+
 		const explanationPanel = element.createDiv({ cls: "agent-annotation-explanation" });
 		explanationPanel.hidden = !baseline?.aiText;
 		detail?.setAttribute("aria-expanded",String(!explanationPanel.hidden));
@@ -217,7 +216,7 @@ export class AnnotationPopover extends Component {
 		let question: HTMLInputElement | undefined, expand: HTMLButtonElement | undefined;
 		let preview: HTMLDivElement | undefined, editAI: HTMLButtonElement | undefined;
 		let editingAI = false, renderedAI = "", showContext = false;
-		if (!pdf) {
+		{
 			question = explanationPanel.createEl("input",{type:"text",placeholder:"对这段话有什么疑问？",attr:{"aria-label":"批注提问",maxlength:"1200"}});
 			ai = explanationPanel.createEl("textarea", { cls: "agent-annotation-editor", attr: { rows: "4", maxlength: "24000", "aria-label": "AI 解释", placeholder: "生成后可在此修改解释" } });
 			ai.value = baseline?.aiText || "";
@@ -228,35 +227,34 @@ export class AnnotationPopover extends Component {
 			expand = aiActions.createEl("button",{text:"展开上下文解释",attr:{type:"button"}});
 			generate = aiActions.createEl("button", { text: ai.value ? "重新生成" : "生成解释", attr: { type: "button" } });
 		}
-		const guide = !pdf ? actions.createEl("button", { text: "从这条批注开始带读", attr: { type: "button" } }) : undefined;
-		const startGuide = async () => {
-			if (this.guideController) return;
-			const controller = this.guideController = new AbortController();
-			refresh();
-			showMessage("正在打开这篇论文的批注分支…");
-			try {
-				const record = this.record && element.dataset.dirty !== "true" ? this.record : await persistDraft(true);
-				this.record = record;
-				controller.signal.throwIfAborted();
-				await this.service.guideFromAnnotation(record, question?.value || "", ai?.value || "", controller.signal, note.value, retryProfile.value || this.service.defaultExplanationProfileId());
-				this.close();
-			} catch (error) {
-				if (!controller.signal.aborted) showMessage(displayError(error));
-			} finally {
-				if (this.guideController === controller) this.guideController = undefined;
-				if (!this.closed) refresh();
-			}
-		};
-		guide?.addEventListener("click", () => void startGuide());
 		const info = element.createDiv({ cls: "agent-annotation-caption", attr: { role: "status" } });
 		info.hidden = true;
 		const showMessage = (message: string) => { info.hidden = !message; info.setText(message); this.position(); };
-		if (baseline || source.bilingual) {
+		if (baseline || source.bilingual || this.onStudyTopic) {
 			const details = element.createEl("details", { cls: "agent-annotation-details" });
 			details.createEl("summary", { text: source.bilingual ? "来源与原文" : "更多" });
+			if (this.onStudyTopic && !pdf) {
+				const learn = details.createEl("button", { text: "以选句开始主题学习", attr: { type: "button" } });
+				learn.onclick = () => {
+					const at = baseline?.sourceAnchor?.start ?? this.selection?.sourceStart;
+					const digest = baseline?.excerpt?.digest || this.selection?.sourceRevision?.digest;
+					const passage = at !== undefined && digest ? { source: source.sourcePath, at: String(at), digest, quote: source.selectedText.slice(0,1200) } : undefined;
+					if (this.requestClose()) this.onStudyTopic?.(quote.slice(0,160), source.sourcePath, passage);
+				};
+			}
+			if (baseline && excerpt && this.onOpenExcerpt) {
+				details.createEl("button", { text: "查看摘录" }).onclick = () => { if (this.requestClose()) this.onOpenExcerpt?.(baseline); };
+			}
 			if (source.bilingual) {
 				details.createEl("p", { text: bilingualDescription(source.bilingual) });
-				if (source.bilingual.english) details.createEl("pre", { text: source.bilingual.english.text });
+				if (source.bilingual.english) {
+					details.createEl("pre", { text: source.bilingual.english.text });
+					if (source.bilingual.language === "zh-CN") {
+						details.createEl("button", { text: "核对英文原段" }).onclick = () => {
+							if (this.requestClose()) void this.service.openEnglishPassage(source).catch(error => new Notice(displayError(error)));
+						};
+					}
+				}
 			}
 			if (baseline) {
 				if (baseline.aiProvider) details.createEl("p", { text: `生成记录 · ${baseline.aiProvider} ${baseline.aiModel}${baseline.aiEdited ? " · 已人工修改" : ""}` });
@@ -274,33 +272,9 @@ export class AnnotationPopover extends Component {
 			}
 		}
 
-		let color: AnnotationColorChoice = baseline?.color || "none", generated: AnnotationExplanation | undefined;
+		let generated: AnnotationExplanation | undefined;
 		let generating = false;
 		const footer = element.createDiv({ cls: "agent-annotation-footer" });
-		const palette = footer.createDiv({ cls: "agent-annotation-colors", attr: { role: "group", "aria-label": "标注颜色" } });
-		const buttons = new Map<AnnotationColorChoice, HTMLButtonElement>();
-		if (!pdf) {
-			const tooltip = palette.createSpan({ cls: "agent-annotation-color-tooltip", attr: { "aria-hidden": "true" } });
-			tooltip.hidden = true;
-			let hovered = "", focused = "";
-			const updateTooltip = () => {
-				const label = hovered || focused;
-				tooltip.setText(label);
-				tooltip.hidden = !label;
-			};
-			for (const key of Object.keys({ none: "", ...ANNOTATION_COLORS }) as AnnotationColorChoice[]) {
-				const label = annotationColorLabel(key, this.colorMeanings);
-				const button = palette.createEl("button", { attr: { type: "button", "aria-label": label, "data-color": key } });
-				button.addEventListener("mouseenter", () => { hovered = label; updateTooltip(); });
-				button.addEventListener("mouseleave", () => { hovered = ""; updateTooltip(); });
-				button.addEventListener("focus", () => {
-					if (button.matches(":focus-visible")) { focused = label; updateTooltip(); }
-				});
-				button.addEventListener("blur", () => { focused = ""; updateTooltip(); });
-				buttons.set(key, button);
-				button.addEventListener("click", () => { color = key; refresh(); });
-			}
-		}
 		const save = footer.createEl("button", { cls: "mod-cta", text: "保存", attr: { type: "button" } });
 		const refreshExplanation = () => {
 			if (!ai || !preview || !editAI) return;
@@ -316,7 +290,7 @@ export class AnnotationPopover extends Component {
 				void MarkdownRenderer.render(this.app, brief, preview, source.sourcePath, this);
 				if (rest.length) {
 					const section = preview.createEl("details");
-					section.open = showContext;
+					section.open = showContext || Boolean(this.undock);
 					section.createEl("summary", { text: "查看上下文解释" });
 					const context = rest.join(EXPLANATION_DIVIDER);
 					const divider = "\n\n原文依据\n";
@@ -337,56 +311,46 @@ export class AnnotationPopover extends Component {
 		};
 		const refresh = () => {
 			const hasChanges = note.value !== (baseline?.manualText || "") || (ai?.value || "") !== (baseline?.aiText || "")
-				|| generated !== undefined || color !== (baseline?.color || "none") || excerpt !== (baseline ? listedExcerpt(baseline) : false);
-			element.dataset.dirty = String(hasChanges && (Boolean(baseline) || !pdf || Boolean(note.value)));
-			const guiding = Boolean(this.guideController);
-			if (guide) {
-				guide.disabled = Boolean(this.saving || generating || guiding || pending);
-				guide.setText(guiding ? "正在打开分支…" : "从这条批注开始带读");
-			}
-			const locked = this.saving || pending || guiding;
+				|| generated !== undefined;
+			element.dataset.dirty = String(hasChanges);
+			const locked = this.saving || pending;
 			note.disabled = Boolean(locked);
 			if (ai) ai.disabled = Boolean(locked || generating || (!generated && !baseline?.aiText));
-			if (expand) { expand.hidden = !ai?.value || ai.value.includes(EXPLANATION_DIVIDER); expand.disabled = Boolean(locked || generating); }
-			if (generate) { generate.disabled = Boolean(locked || (!generating && !this.selection && !baseline)); generate.setText(generating ? "停止生成" : ai?.value ? "重新生成" : "生成解释"); }
-			if (list) {
-				list.disabled = Boolean(locked);
-				list.setText(excerpt ? "已收录" : "收录摘录");
-				list.setAttribute("aria-pressed", String(excerpt));
-			}
-			for (const [key, button] of buttons) { button.disabled = Boolean(locked); button.setAttribute("aria-pressed", String(key === color)); }
-			save.disabled = Boolean(locked || generating || (!hasChanges && !(pdf && !baseline)));
+			if (expand) { expand.hidden = pdf || !ai?.value || ai.value.includes(EXPLANATION_DIVIDER); expand.disabled = Boolean(locked || generating); }
+			if (generate) { generate.disabled = Boolean(locked || (!generating && !this.selection && !baseline)); generate.setText(generating ? "停止生成" : ai?.value ? "继续追问" : "生成解释"); }
+			save.disabled = Boolean(locked || generating || !hasChanges);
 			refreshExplanation();
 		};
 		note.addEventListener("input", refresh);
 		ai?.addEventListener("input", refresh);
-		list?.addEventListener("click", () => { excerpt = !excerpt; refresh(); });
-		browse?.addEventListener("click", () => { if (this.requestClose()) this.onOpenExcerpt?.(baseline!); });
 		editAI?.addEventListener("click", () => { editingAI = !editingAI; refreshExplanation(); if (editingAI) ai?.focus(); this.position(); });
 		detail?.addEventListener("click", () => {
 			explanationPanel.hidden = !explanationPanel.hidden;
 			detail.setAttribute("aria-expanded", String(!explanationPanel.hidden));
 			refreshExplanation();
 			this.position();
+			if (!explanationPanel.hidden && !ai?.value) void explain(false);
 		});
 		let traces = [...(baseline?.paperTraces || [])];
 		const explain = async (deep: boolean) => {
 			if (!ai) return;
 			if (generating) { this.stopGeneration(); generating = false; showMessage("已停止生成"); refresh(); return; }
-			if (!deep && ai.value.trim() && !window.confirm("重新生成会替换面板中的解释，确定继续？")) return;
+			if (!deep && ai.value.trim() && !question?.value.trim()) { showMessage("请输入想继续追问的问题"); question?.focus(); return; }
 			const version = ++this.generationVersion;
 			generating = true; showMessage("正在生成解释…"); refresh();
 			const isCurrent = () => !this.closed && version === this.generationVersion;
 			try {
 				const context = baseline && (baseline.bilingual || !this.selection?.bilingual) ? await this.service.getRecordExplanationContext(baseline) : this.selection!;
 				if (!isCurrent()) return;
-				const explanation = await this.service.generateExplanation(context, cancel => { if (isCurrent()) this.cancelGeneration = cancel; else cancel(); },{profileId:retryProfile?.value,question:question?.value,depth:deep?"context":"brief",gpt:readGptChoices(deep)});
+				const explanation = await this.service.generateExplanation(context, cancel => { if (isCurrent()) this.cancelGeneration = cancel; else cancel(); },{profileId:retryProfile?.value,question:question?.value,discussion:ai.value,depth:deep?"context":"brief",gpt:readGptChoices(deep)});
 				if (!isCurrent()) return;
 				if (explanation.trace) traces = [...traces, explanation.trace];
-				generated = explanation;
-				const asked = question?.value.trim();
+								const asked = question?.value.trim();
 				const answer = (asked ? "**提问** " + asked + "\n\n" : "") + explanation.text;
-				ai.value = deep ? ai.value + EXPLANATION_DIVIDER + answer : answer;
+				const next = ai.value ? ai.value + (deep ? EXPLANATION_DIVIDER : "\n\n") + answer : answer;
+				if (next.length > 24000) throw new Error("这段讨论超过批注容量，请缩短现有讨论后重试");
+				ai.value = next;
+				if (question) question.value = "";
 				showContext = deep;
 				generated = { ...explanation, text: ai.value };
 				showMessage("解释已生成，可修改后保存");
@@ -448,15 +412,12 @@ export class AnnotationPopover extends Component {
 		const readGptChoices = (deep: boolean): GptChoices | undefined => gptPanel.hidden || !supportsGptAnnotations(model.value)
 			? undefined : { model: model.value, speed: speed.value, effort: deep ? expanded.value : brief.value, search: search.checked };
 		generate?.addEventListener("click",()=>void explain(false)); expand?.addEventListener("click",()=>void explain(true));
-		const persistDraft = (forGuide = false) => {
-			const draft: AnnotationDraft = { manualText: note.value };
-			if (!pdf) {
-				draft.color = color;
-				if (canList && (!baseline || excerpt !== listedExcerpt(baseline))) draft.excerptListed = excerpt;
-				if (generated || (ai?.value || "") !== (baseline?.aiText || "")) draft.aiText = ai?.value || "";
-				if (generated) Object.assign(draft, { paperTraces: traces, aiProvider: generated.provider, aiModel: generated.model, aiCli: generated.cli, aiEdited: draft.aiText !== generated.text });
-			}
-			return this.record ? this.service.updateAnnotation(this.record, draft, this.selection) : this.service.saveSelectionAnnotation(this.selection!, draft, forGuide);
+		const persistDraft = () => {
+			const draft: AnnotationDraft = { manualText: note.value, mark: "annotation" };
+			if (!baseline) draft.excerptListed = false;
+			if (generated || (ai?.value || "") !== (baseline?.aiText || "")) draft.aiText = ai?.value || "";
+			if (generated) Object.assign(draft, { paperTraces: traces, aiProvider: generated.provider, aiModel: generated.model, aiCli: generated.cli, aiEdited: draft.aiText !== generated.text });
+			return this.record ? this.service.updateAnnotation(this.record, draft, this.selection) : this.service.saveSelectionAnnotation(this.selection!, draft);
 		};
 		const submit = async () => {
 			if (this.closed || this.saving || save.disabled) return;
@@ -575,9 +536,9 @@ export class AnnotationPopover extends Component {
 	}
 
 	private position(): void {
-		if (!this.element) return;
+		if (this.undock || !this.element) return;
 		window.requestAnimationFrame(() => {
-			if (!this.element) return;
+			if (this.undock || !this.element) return;
 			const margin = 12;
 			const gap = 10;
 			const width = Math.min(352, window.innerWidth - margin * 2);

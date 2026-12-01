@@ -1,3 +1,4 @@
+import { isAnnotationFile, noteDirectory } from "../runtime/library-directories";
 import { App, Modal, Notice } from "obsidian";
 
 import type { LintStatus, TaskRun } from "../types/contracts";
@@ -122,7 +123,7 @@ export class TaskResultModal extends Modal {
 					const f = findings[select.selectedIndex];
 					preview.setText(f.message + " · 请核对原文、版本和目标。");
 					const file = this.app.vault.getFileByPath(f.path);
-					if (!file || !file.path.startsWith("wiki/") || file.path.startsWith("wiki/annotations/")) return;
+					if (!file || (!file.path.startsWith("wiki/") && !file.path.startsWith(noteDirectory(this.app) + "/")) || isAnnotationFile(this.app,file.path)) return;
 					const link = /`([^`]+)`/.exec(f.message)?.[1];
 					if (!link || /[#|\x60]/.test(link)) return;
 					const original = "[[" + link + "]]";

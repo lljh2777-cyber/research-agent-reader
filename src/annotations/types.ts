@@ -38,6 +38,8 @@ export interface AnnotationSelection {
 }
 
 export interface AnnotationRecord {
+	annotationMarkedAt?: string;
+	excerptMarkedAt?: string;
 	paperTraces?: PaperTrace[];
 	color?: AnnotationColor;
 	id: string;
@@ -75,6 +77,7 @@ export interface AnnotationExplanation {
 }
 
 export interface AnnotationDraft {
+	mark?: "annotation" | "excerpt";
 	paperTraces?: PaperTrace[];
 	excerptListed?: boolean;
 	aiEdited?: boolean;

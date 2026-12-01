@@ -1,4 +1,4 @@
-import { clipSource, isClipperPath, type ClipperDirectory } from "./clipper";
+import { clipperDoi, clipSource, isClipperPath, type ClipperDirectory } from "./clipper";
 import * as path from "node:path";
 import { parseAcquisitionInput } from "../fulltext/contracts";
 import { SourceCatalog } from "../papers/catalog";
@@ -15,6 +15,7 @@ import type { ReadingSession } from "../reading/types";
 import { excerptBindingMatches, libraryReadingKind, projectLibrary } from "./projection";
 import { matchMineruOrigin, pdfOriginKey, type LibraryPdfCandidate } from "./mineru-origin";
 import { listPaperRecordIds, readPaperRecord, type PaperRecordStatus } from "./record-store";
+import { readVaultPdf, safeVaultFile } from "./vault-paper-files";
 import type { LibraryAnnotationObject, LibraryIdentifiers, LibraryObject, LibraryProjection, LibrarySourceObject, LibrarySourceBinding } from "./types";
 
 export type LibraryReadStorage = Pick<SourceStorage, "read" | "list">;
@@ -29,6 +30,8 @@ export interface LibraryReadResult extends LibraryProjection {
 }
 export interface LibraryReaderOptions {
 	clipper?: ClipperDirectory;
+	paperDirectory?: string;
+	noteDirectory?: string;
 	vaultRoot: string;
 	parseYaml(text: string): unknown;
 	/** Trusted verifier must use the supplied storage so all file bytes share the scan budget. */
@@ -154,26 +157,91 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			addSource(item);
 		}
 	} catch (error) { issue("sources", "papers", error); }
-	await walk("Clippings", "sources", async name => {
+	const readMarkdown = async (name: string): Promise<LibrarySourceObject> => {
+		const existing = sources.get(name);
+		if (existing) return existing;
 		const bytes = await v.read(name, 16 * 1024 * 1024); if (!bytes) throw new Error("剪藏文件已不存在");
 		const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); markdown.set(name, text);
 		let meta: ReturnType<typeof metadata> = { identifiers: {} }; try { meta = metadata(text); } catch (error) { issue("sources", name, error); }
-		addSource({ kind: "source", id: name, title: meta.title || fileName(name), ...meta, source: { format: "markdown", path: name, saved: true, verification: { state: "verified", fingerprint: bytesDigest(bytes) } } });
-	});
+		const item: LibrarySourceObject = { kind: "source", id: name, title: meta.title || fileName(name), ...meta, source: { format: "markdown", path: name, saved: true, verification: { state: "verified", fingerprint: bytesDigest(bytes) } } };
+		addSource(item);
+		return item;
+	};
+	await walk("Clippings", "sources", async name => { await readMarkdown(name); });
+	const clippedFolders = new Map<string, LibrarySourceObject>();
 	if (options.clipper) {
 		try {
 			const scan = await options.clipper.scan(options.signal);
 			for (const error of scan.issues) issue("sources", "Paper Clipper", error);
-			for (const paper of scan.papers) addSource(clipSource(paper));
+			for (const paper of scan.papers) {
+				const source = clipSource(paper);
+				addSource(source);
+				const folder = options.clipper.root && canonicalPath(path.join(options.clipper.root, paper.folder));
+				if (folder) {
+					clippedFolders.set(folder, source);
+					for (const file of ["paper.md", "paper.zh-CN.md"]) {
+						const local = sources.get(folder + "/" + file);
+						if (local) local.companionOf = source.id;
+					}
+				}
+			}
 		} catch (error) { options.signal?.throwIfAborted(); issue("sources", "Paper Clipper", error); }
 	}
-	await walk("wiki/sources", "notes", async name => {
+	const readPdf = async (name: string) => {
+		let item = sources.get(name);
+		if (!item) { item = await readVaultPdf(v, name); addSource(item); }
+		return item;
+	};
+	const paperDirectory = options.paperDirectory;
+	if (paperDirectory && safeVaultFile(paperDirectory)) {
+		try {
+			for (const entry of await v.list(paperDirectory)) {
+				const name = paperDirectory + "/" + entry.name;
+				if (entry.name.startsWith(".")) continue;
+				try {
+					if (!entry.directory) {
+						if (/\.pdf$/i.test(name)) await readPdf(name);
+						else if (/\.md$/i.test(name) && entry.name !== "index.md") await readMarkdown(name);
+						continue;
+					}
+					const files = await v.list(name);
+					if (files.some(f => f.directory && (f.name === "_source" || f.name === "_extraction"))) continue;
+					const hasOriginal = files.some(f => !f.directory && f.name === "paper.md");
+					const original = clippedFolders.get(name) || (hasOriginal ? await readMarkdown(name + "/paper.md") : undefined);
+					if (original && !isClipperPath(original.id)) {
+						if (files.some(f => !f.directory && f.name === "translation.json")) {
+							const manifest = await v.read(name + "/translation.json");
+							if (manifest) {
+								try {
+									const doi = clipperDoi(JSON.parse(decode(manifest))?.doi);
+									if (doi && original.identifiers.doi && doi !== original.identifiers.doi) issue("sources", name, "剪藏清单与原文 DOI 不一致", false);
+									else if (doi) original.identifiers.doi = doi;
+								} catch { issue("sources", name + "/translation.json", "剪藏清单无法解析", false); }
+							}
+						}
+						if (files.some(f => !f.directory && f.name === "paper.zh-CN.md")) {
+							const translated = await readMarkdown(name + "/paper.zh-CN.md");
+							translated.companionOf = original.id;
+							original.source.bilingual = true;
+						}
+					}
+					const pdfs = files.filter(f => !f.directory && /\.pdf$/i.test(f.name));
+					for (const file of pdfs) {
+						const pdf = await readPdf(name + "/" + file.name);
+						if (original && pdfs.length === 1) pdf.companionOf = original.id;
+					}
+				} catch (error) { issue("sources", name, error, false); }
+			}
+		} catch (error) { issue("sources", paperDirectory, error); }
+	}
+	const noteRoots = [...new Set(["wiki", ...(safeVaultFile(options.noteDirectory) ? [options.noteDirectory] : [])])];
+	for (const root of noteRoots) await walk(root + "/sources", "notes", async name => {
 		const bytes = await v.read(name, 2 * 1024 * 1024); if (!bytes) throw new Error("论文笔记已不存在");
 		const text = decode(bytes); let meta: ReturnType<typeof metadata> = { identifiers: {} };
 		try { meta = metadata(text); } catch (error) { issue("notes", name, error); }
 		objects.push({ kind: "note", id: name, title: meta.title || fileName(name), ...meta, contentHash: bytesDigest(bytes) });
 	}, false);
-	await walk("wiki/annotations", "annotations", async name => {
+	const readAnnotations = async (name: string) => {
 		const bytes = await v.read(name, 2 * 1024 * 1024); if (!bytes) throw new Error("批注文件已不存在");
 		const parsed = readLibraryAnnotations(decode(bytes), name, options.parseYaml);
 		for (const error of parsed.errors) issue("annotations", name, error);
@@ -231,7 +299,41 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 				objects.push(item);
 			} catch (error) { issue("annotations", id, error, false); }
 		}
-	});
+	};
+
+	const recordStates: PaperRecordStatus[] = [];
+	try {
+		for (const paperId of await listPaperRecordIds(p)) {
+			const state = await readPaperRecord(p, paperId); checkScan();
+			recordStates.push({ paperId, heads: state.heads, pending: state.pending, blocked: state.errors.length > 0 });
+			for (const error of state.errors) issue("records", "paper-records/" + paperId, error);
+			if (state.heads.length > 1) issue("records", "paper-records/" + paperId, "文献人工记录存在并发冲突，需选择保留的决定", false);
+			if (state.pending.length) issue("records", "paper-records/" + paperId, "存在未提交的人工记录尝试，已保留并忽略", false);
+			if (state.current) objects.push(state.current.record);
+			else if (!state.errors.length && state.heads.length > 1) {
+				const { primaryNoteId: ignored, linkedPdfs: ignoredLinks, ...identity } = state.revisions[0].record;
+				objects.push({ ...identity, readingState: "unmarked", decisionConflict: true });
+			}
+		}
+	} catch (error) { issue("records", "paper-records", error); }
+	const linked = new Map<string, Array<{ paperId: string; fingerprint: string }>>();
+	for (const item of objects) {
+		if (item.kind !== "record") continue;
+		for (const link of item.linkedPdfs || []) {
+			const claims = linked.get(link.path) || [];
+			claims.push({ paperId: item.paperId, fingerprint: link.fingerprint });
+			linked.set(link.path, claims);
+		}
+	}
+	for (const [name, claims] of linked) {
+		try {
+			const pdf = await readPdf(name), verified = pdf.source.verification, [claim] = claims;
+			if (claims.length > 1 || pdf.paperId && pdf.paperId !== claim.paperId) throw new Error("同一 PDF 被多篇文献关联，请核对归属");
+			if (verified.state !== "verified" || verified.fingerprint !== claim.fingerprint) throw new Error("关联的 PDF 内容已变化，请重新核对文件");
+			pdf.paperId = claim.paperId;
+		} catch (error) { issue("sources", name, error, false); }
+	}
+	for (const root of noteRoots) await walk(root + "/annotations", "annotations", readAnnotations);
 	const sessionIds = new Set<string>();
 	for (const directory of ["reading-sessions", "reading-test-sessions", "code-reading-sessions"]) {
 		try {
@@ -265,21 +367,6 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		} catch (error) { issue("sessions", directory, error); }
 	}
 	checkScan();
-	const recordStates: PaperRecordStatus[] = [];
-	try {
-		for (const paperId of await listPaperRecordIds(p)) {
-			const state = await readPaperRecord(p, paperId); checkScan();
-			recordStates.push({ paperId, heads: state.heads, pending: state.pending, blocked: state.errors.length > 0 });
-			for (const error of state.errors) issue("records", "paper-records/" + paperId, error);
-			if (state.heads.length > 1) issue("records", "paper-records/" + paperId, "文献人工记录存在并发冲突，需选择保留的决定", false);
-			if (state.pending.length) issue("records", "paper-records/" + paperId, "存在未提交的人工记录尝试，已保留并忽略", false);
-			if (state.current) objects.push(state.current.record);
-			else if (!state.errors.length && state.heads.length > 1) {
-				const { primaryNoteId: ignored, ...identity } = state.revisions[0].record;
-				objects.push({ ...identity, readingState: "unmarked", decisionConflict: true });
-			}
-		}
-	} catch (error) { issue("records", "paper-records", error); }
 	checkScan();
 	for (const item of sources.values()) {
 		if (item.source.path.startsWith("Clippings/") && item.source.path.endsWith("/paper.md") && markdown.has(item.source.path.replace(/paper\.md$/, "paper.zh-CN.md"))) item.source.bilingual = true;

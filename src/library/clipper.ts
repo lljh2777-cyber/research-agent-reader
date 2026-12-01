@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { FileSourceStorage } from "../sources/storage";
+import { parseAcquisitionInput } from "../fulltext/contracts";
 import type { LibrarySourceObject } from "./types";
 
 export const CLIPPER_PREFIX = "@paper-clipper/";
@@ -22,9 +23,14 @@ export function requireClipper(app: object): ClipperDirectory {
 	if (!directory) throw new Error("请在阅读器设置中指定 Paper Clipper 文献目录");
 	return directory;
 }
+export function clipperDoi(value: unknown): string | undefined {
+	if (typeof value !== "string" || !value.trim()) return;
+	try { const id = parseAcquisitionInput(value); if (id.kind === "doi") return id.value; }
+	catch { /* Keep a readable clip discoverable even when its DOI is malformed. */ }
+}
 export function clipSource(p: ClippedPaper): LibrarySourceObject {
-	const location = CLIPPER_PREFIX + p.key + "/paper.md";
-	return { kind: "source", id: location, title: p.title, identifiers: p.doi ? { doi: p.doi } : {},
+	const location = CLIPPER_PREFIX + p.key + "/paper.md", doi = clipperDoi(p.doi);
+	return { kind: "source", id: location, title: p.title, identifiers: doi ? { doi } : {},
 		source: { path: location, bilingual: p.bilingual, format: "markdown", saved: true, verification: { state: "verified", fingerprint: p.englishDigest } } };
 }
 
@@ -64,8 +70,8 @@ export class ClipperDirectory {
 		const source = field("source") || field("url");
 		const doi = (field("doi") || (typeof meta.doi === "string" ? meta.doi : "")).trim().replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "").toLowerCase();
 		const englishDigest = digest(bytes), key = digest(source || doi || englishDigest);
-		const files = await this.storage.list(folder);
-		return { key, folder, title, doi, englishDigest, bilingual: !!manifest && files.some(f => !f.directory && f.name === "paper.zh-CN.md") };
+		const translated = await this.storage.read(folder + "/paper.zh-CN.md", articleLimit);
+		return { key, folder, title, doi, englishDigest, bilingual: !!translated?.byteLength };
 	}
 	async sourceForFile(filename: string): Promise<string | undefined> {
 		const relative = path.relative(this.root, filename);

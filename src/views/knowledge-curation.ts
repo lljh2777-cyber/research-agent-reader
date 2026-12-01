@@ -1,4 +1,5 @@
-import { Modal, Notice, type App } from "obsidian";
+import { FuzzySuggestModal, Modal, Notice, type App, type TFile } from "obsidian";
+import { noteDirectory } from "../runtime/library-directories";
 import type AgentDashboardPlugin from "../plugin";
 import { curationTarget } from "../curation/policy";
 import { SUGGESTION_LABELS, type CurationContext, type CurationReview, type CurationRevision } from "../curation/types";
@@ -160,6 +161,15 @@ export class KnowledgeMaintenanceModal extends Modal {
 		this.titleEl.setText("知识整理"); this.modalEl.addClass("curation-modal", "curation-maintenance-modal");
 		this.contentEl.createEl("p", { cls: "curation-intro", text: "核对待整理内容、失效依据和修订历史。这里的浏览与检查不调用回答模型。" });
 		action(this.contentEl, "新知识页草稿", () => { this.plugin.openKnowledgeDrafts(); this.close(); });
+		action(this.contentEl, "浏览笔记", () => {
+			const app = this.app, root = noteDirectory(app);
+			const picker = new class extends FuzzySuggestModal<TFile> {
+				getItems() { return app.vault.getMarkdownFiles().filter(f => f.path.startsWith(root + "/") || f.path.startsWith("wiki/")); }
+				getItemText(file: TFile) { return file.path; }
+				onChooseItem(file: TFile) { void app.workspace.getLeaf("tab").openFile(file).catch(error => new Notice(String(error))); }
+			}(app);
+			this.close(); picker.setPlaceholder("按标题或路径查找笔记"); picker.open();
+		});
 		const nav = this.contentEl.createDiv("curation-tabs"); for (const [id, title] of [["pending", "待审阅"], ["stale", "需复查"], ["activity", "整理批次"], ["history", "修订记录"], ["indices", "索引"]]) { const button = action(nav, title, () => { this.entry = {}; this.tab = id; nav.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String(b === button))); this.render(); }); button.setAttribute("aria-pressed", String(id === this.tab)); }
 		this.counts = this.contentEl.createEl("p", { cls: "curation-status", attr: { role: "status" } }); this.body = this.contentEl.createDiv("curation-maintenance-body");
 		const footer = this.contentEl.createDiv("curation-footer"); action(footer, "检查来源与笔记变化", async () => { await this.plugin.getCurationService().inspect(); this.render(); }); action(footer, "刷新记录", () => this.render());

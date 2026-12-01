@@ -99,6 +99,33 @@ async function run(f,action,complete){const s=await f.get();await f.service.gene
   await c.generate({kind:'ask',parentId:main,question:c.ui.drafts[main],newBranch:false},()=>backend(async()=>'{bad'));assert.equal(c.ui.drafts[main],' 原始问题 ');const id=c.ui.selectedId;
   await c.generate({kind:'retry',nodeId:id},()=>backend());assert.equal(c.ui.drafts[main],undefined);assert.equal(c.ui.selectedId,id);
  }
+ // Local retrieval only returns the chosen paper; a vault search may also cite a knowledge note.
+ {
+  const {searchTopicMaterials}=loadReading('topic-learning/vault-materials.ts');
+  const files=['papers/A/article.md','papers/B/article.md','wiki/concepts/知识页.md'].map((path,i)=>({path,basename:path.split('/').pop(),body:'配对方法 '+i}));
+  const app={vault:{getMarkdownFiles:()=>files,getFileByPath:path=>files.find(f=>f.path===path),cachedRead:async f=>f.body}};
+  const papers=files.slice(0,2).map((f,i)=>({title:'论文 '+i,identifiers:{},objects:[{kind:'source',id:f.path,source:{format:'markdown',path:f.path,verification:{state:'verified'}}}]}));
+  const signal=new AbortController().signal;
+  const selected=await searchTopicMaterials(app,papers,{mode:'selected',papers:['source:'+files[0].path]},'配对方法',signal);
+  assert.deepEqual(selected.map(row=>row.source),[files[0].path]);
+  const all=await searchTopicMaterials(app,papers,{mode:'vault',papers:[]},'配对方法',signal);
+  assert.equal(all.length,3);assert.equal(all.find(row=>row.source===files[2].path).kind,'知识笔记');
+ }
+ // One topic can switch from selected papers to free discussion without losing the parent or mislabeling the earlier answer.
+ {
+  const storage=io(), topics=new TopicLearningService(new TopicSessionStore(storage));
+  const selected={mode:'selected',papers:['source:papers/A.md']};
+  const first=await topics.createMap('如何理解研究 A？',selected);
+  const quote={source:'papers/A.md',title:'A',kind:'论文原文',digest:'a'.repeat(64),at:9,text:'测试材料甲'};
+  const store=new TopicStudyStore(storage), service=new TopicStudyService(store,topics,async scope=>{assert.deepEqual(scope,selected);return [quote]});
+  const id=first.session.id, route=await service.start(id,first.digest);
+  let study=await service.get(id,route);
+  await service.generate(id,route,study.head,{kind:'next'},()=>backend(async req=>{assert.match(req.prompt,/测试材料甲/);return answer}));
+  study=await service.get(id,route); const parent=study.nodes[0];
+  await service.generate(id,route,study.head,{kind:'ask',parentId:parent.id,question:'换一个例子',newBranch:false},()=>backend(async req=>{assert(!req.prompt.includes('测试材料甲'));return answer}),undefined,{mode:'free',papers:[]});
+  const reopened=await (new TopicStudyService(store,topics)).get(id,route);
+  assert.equal(reopened.nodes[1].parentId,parent.id);assert.deepEqual(reopened.nodes[0].attempts[0].evidence.citations,[quote]);assert.equal(reopened.nodes[1].attempts[0].evidence.materials.mode,'free');
+ }
  // A long branch keeps the originating unit and recent ancestors; siblings stay excluded.
  {
   const f=await fixture();let s=await run(f,{kind:'next'}),main=s.nodes[0].id,parent=main;

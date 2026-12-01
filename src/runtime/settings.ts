@@ -157,7 +157,11 @@ export interface DashboardSettings {
 	knowledgeSecretId: string;
 	toolkitRoot: string;
 	clipperDirectory: string;
+	libraryDirectories?: import("./library-directories").LibraryDirectories;
+	libraryClassificationCache?: Record<string, string>;
+	topicAnswerLayout?: "side" | "inline";
 	clipperProgress: Record<string, import("../views/clipper-reader").ClipProgress>;
+	paperReadingPlaces: Record<string, import("../reader/paper-files").PaperReadingPlace>;
 	readerMarkdownFolders: string[];
 	obsidianCliExecutable: string;
 	codexExecutable: string;
@@ -666,6 +670,7 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
 	toolkitRoot: "",
 	clipperDirectory: "",
 	clipperProgress: {},
+	paperReadingPlaces: {},
 	readerMarkdownFolders: [],
 	obsidianCliExecutable: findPreferredObsidianCliExecutable(),
 	codexExecutable: findPreferredCodexExecutable(),

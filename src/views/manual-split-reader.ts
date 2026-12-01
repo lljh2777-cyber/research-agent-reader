@@ -1,4 +1,4 @@
-import { Component, ItemView, MarkdownRenderer, Menu, TFile, setIcon, type App, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, Menu, Notice, TFile, setIcon, type App, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import { BILINGUAL_MARKDOWN_LIMIT, loadSelectedBilingualDocument } from "../reader/bilingual-document";
 import { normalizeManualSplit, splitProgress, type ManualSplitState } from "../reader/manual-split";
 import { FileSourceStorage } from "../sources/storage";
@@ -19,6 +19,8 @@ interface SplitHost extends PaperDiscussionHost {
 	app: App; openSelectionAnnotation(): Promise<void>;
 	chooseSplitReading(path: string, leaf?: WorkspaceLeaf): void;
 	openSplitSource(path: string, leaf: WorkspaceLeaf): Promise<void>;
+	startTopicFromSource(path: string): Promise<void>;
+	rememberPaperSplit?(state: ManualSplitState): void;
 }
 export class ManualSplitReaderView extends ItemView {
 	private state?: ManualSplitState;
@@ -27,6 +29,7 @@ export class ManualSplitReaderView extends ItemView {
 	private bilingual?: BilingualReader;
 	private pdf?: SplitPdfPane;
 	private markdown?: HTMLElement;
+	private paragraphs: HTMLElement[] = [];
 	private opened = false;
 	private restoring = true;
 	private invalidated = false;
@@ -55,10 +58,23 @@ export class ManualSplitReaderView extends ItemView {
 		if (reader !== this.bilingual || proof.digests.en !== doc.files.en.digest || proof.digests["zh-CN"] !== doc.files["zh-CN"].digest || proof.digests.metadata !== doc.metadataDigest) throw new Error("当前双栏与保存时的文件版本不一致，请重新核对");
 		reader.reveal(record); this.save();
 	}
-	private save(): void { this.app.workspace.requestSaveLayout(); }
+	private save(): void {
+		if (this.state && !this.invalidated && this.app.workspace.activeLeaf === this.leaf) this.host.rememberPaperSplit?.({ ...this.state });
+		this.app.workspace.requestSaveLayout();
+	}
 	private capture(): void {
 		if (!this.state || this.restoring || this.controller?.signal.aborted) return;
-		if (this.markdown?.isConnected && this.markdown.clientHeight > 0 && this.markdown.scrollHeight > this.markdown.clientHeight) this.state.markdownProgress = splitProgress(this.markdown.scrollTop / (this.markdown.scrollHeight - this.markdown.clientHeight));
+		if (this.markdown?.isConnected && this.markdown.clientHeight > 0 && this.markdown.scrollHeight > this.markdown.clientHeight) {
+			this.state.markdownProgress = splitProgress(this.markdown.scrollTop / (this.markdown.scrollHeight - this.markdown.clientHeight));
+			const top = this.markdown.getBoundingClientRect().top;
+			let start = 0, end = this.paragraphs.length;
+			while (start < end) {
+				const mid = (start + end) >>> 1;
+				if (this.paragraphs[mid].getBoundingClientRect().top <= top) start = mid + 1; else end = mid;
+			}
+			const index = Math.max(0, start - 1), paragraph = this.paragraphs[index];
+			if (paragraph) this.state.paragraph = { index, inset: top - paragraph.getBoundingClientRect().top };
+		}
 		if (this.pdf) { this.state.pdfPage = this.pdf.page; this.state.pdfProgress = this.pdf.progress; this.state.pdfZoom = this.pdf.zoom; }
 	}
 	private updateOrder(): void {
@@ -73,7 +89,7 @@ export class ManualSplitReaderView extends ItemView {
 		this.capture(); if (this.bilingual) this.state.bilingualState = this.bilingual.snapshot();
 		this.state.reversed = !this.state.reversed; this.updateOrder(); this.save();
 	}
-	private stop(): void { this.controller?.abort(); this.renderer?.unload(); this.bilingual?.unload(); this.pdf?.unload(); cancelAnimationFrame(this.frame); this.renderer = undefined; this.bilingual = undefined; this.pdf = undefined; this.markdown = undefined; this.applyPdfLayout = undefined; }
+	private stop(): void { this.controller?.abort(); this.renderer?.unload(); this.bilingual?.unload(); this.pdf?.unload(); cancelAnimationFrame(this.frame); this.renderer = undefined; this.bilingual = undefined; this.pdf = undefined; this.markdown = undefined; this.paragraphs = []; this.applyPdfLayout = undefined; }
 	private async render(): Promise<void> {
 		this.stop(); this.restoring = true; this.invalidated = false;
 		const state = this.state!; const controller = this.controller = new AbortController(), signal = controller.signal;
@@ -92,6 +108,9 @@ export class ManualSplitReaderView extends ItemView {
 		swap.addEventListener("click", () => { if (!swap.disabled) this.swap(); }, { signal });
 		const exit = bar.createEl("button", { text: "退出双栏", attr: { type: "button", "data-split-exit": "true" } });
 		exit.addEventListener("click", () => void this.host.openSplitSource(state.entry, this.leaf), { signal });
+		bar.createEl("button", { text: "以本文开始学习" }).addEventListener("click", () => {
+			void this.host.startTopicFromSource(state.entry).catch(error => new Notice(String(error)));
+		}, { signal });
 		this.updateOrder();
 		const message = this.contentEl.createDiv({ cls: "agent-split-message", attr: { role: "status" } });
 		const workspace = this.contentEl.createDiv({ cls: "agent-split-content" });
@@ -121,7 +140,7 @@ export class ManualSplitReaderView extends ItemView {
 		if (markdownFile.stat.size > BILINGUAL_MARKDOWN_LIMIT) throw new Error("Markdown 超过 16 MiB 阅读上限");
 		const text = await this.app.vault.read(markdownFile), bytes = await readPdfBytes(this.app, state.right, signal); signal.throwIfAborted();
 		const digests = { left: bytesDigest(new TextEncoder().encode(text)), right: bytesDigest(bytes) };
-		if (!state.digests || state.digests.left !== digests.left || state.digests.right !== digests.right) { state.markdownProgress = 0; state.pdfPage = 1; state.pdfProgress = 0; }
+		if (!state.digests || state.digests.left !== digests.left || state.digests.right !== digests.right) { state.markdownProgress = 0; delete state.paragraph; state.pdfPage = 1; state.pdfProgress = 0; }
 		state.digests = digests;
 		renderReadingNoteProperties(workspace, {
 			source: { path: state.left, text }, signal, state: state.noteProperties,
@@ -138,6 +157,7 @@ export class ManualSplitReaderView extends ItemView {
 		const apply = this.applyPdfLayout = (): void => applySplitLayout(panes, state.ratio, state.reversed === true); apply();
 		let rightScroller: HTMLElement;
 		const synchronize = async (from: "left" | "right"): Promise<void> => {
+			if (workspace.querySelector(".rar-annotation-covered")) { this.capture(); this.save(); return; }
 			if (this.restoring || this.invalidated || signal.aborted || !this.pdf || this.syncing) return;
 			this.syncing = true;
 			try { if (from === "left") await this.pdf.showDocumentProgress(splitProgress(this.markdown!.scrollTop / Math.max(1, this.markdown!.scrollHeight - this.markdown!.clientHeight))); else this.markdown!.scrollTop = this.pdf.documentProgress * Math.max(0, this.markdown!.scrollHeight - this.markdown!.clientHeight); this.capture(); this.save(); }
@@ -162,6 +182,7 @@ export class ManualSplitReaderView extends ItemView {
 			if (side === "left") {
 				this.markdown = scroller; const article = scroller.createEl("article", { cls: "markdown-rendered agent-bilingual-article" });
 				const renderer = this.renderer = new Component(); renderer.load(); await MarkdownRenderer.render(this.app, text, article, state.left, renderer); signal.throwIfAborted(); article.dataset.agentAnnotationSource = state.left; bindDetachedMarkdownSource(article);
+				this.paragraphs = Array.from(article.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6,p,pre,tr"));
 				const headings = splitOutlineHeadings(article);
 				outline = {
 					active: "markdown", headings: { markdown: headings },
@@ -190,7 +211,8 @@ export class ManualSplitReaderView extends ItemView {
 		const renderer = this.renderer!; renderer.registerEvent(this.app.vault.on("modify", f => changed(f.path))); renderer.registerEvent(this.app.vault.on("delete", f => changed(f.path))); renderer.registerEvent(this.app.vault.on("rename", (f, old) => { changed(f.path); changed(old); }));
 		this.frame = requestAnimationFrame(() => {
 			if (signal.aborted) return;
-			this.markdown!.scrollTop = state.markdownProgress * Math.max(0, this.markdown!.scrollHeight - this.markdown!.clientHeight);
+			const scroller = this.markdown!, point = state.paragraph, paragraph = point && this.paragraphs[point.index];
+			scroller.scrollTop = point && paragraph ? scroller.scrollTop + paragraph.getBoundingClientRect().top - scroller.getBoundingClientRect().top + point.inset : state.markdownProgress * Math.max(0, scroller.scrollHeight - scroller.clientHeight);
 			this.frame = requestAnimationFrame(() => {
 				if (signal.aborted) return;
 				this.restoring = false;

@@ -10,6 +10,16 @@ export class TopicLearningService {
 	private active = new Map<string, AbortController>();
 	constructor(readonly store: TopicSessionStore) {}
 	create(intent: TopicIntent): Promise<TopicRevision> { return this.store.append(createTopicSession(intent), null); }
+	createMap(question: string, materials: import("./materials").TopicMaterials): Promise<TopicRevision> {
+		const title = question.trim().slice(0, 160);
+		const session = createTopicSession({ topic: title, goal: question.trim(), background: "" });
+		session.materials = materials;
+		session.evidencePolicy = "per-question";
+		session.plan = validateTopicPlan({ version: 1, modules: [{ id: "unit-topic", title, question: question.trim(), objective: question.trim(), prerequisites: [] }] }, true);
+		session.planOrigin = { kind: "user" };
+		session.confirmation = { planDigest: topicPlanDigest(session), confirmedAt: session.updatedAt };
+		return this.store.append(session, null);
+	}
 	async get(id: string, expected?: string): Promise<TopicRevision> {
 		const history = await this.store.read(id);
 		if (history.errors.length) throw new Error("主题历史无法核验：" + history.errors.join("；"));
@@ -25,7 +35,7 @@ export class TopicLearningService {
 		return this.store.append(session, expected);
 	}
 	async editPlan(id: string, expected: string, input: TopicPlan): Promise<TopicRevision> {
-		const current = await this.get(id, expected), plan = validateTopicPlan(input);
+		const current = await this.get(id, expected), plan = validateTopicPlan(input, !!current.session.materials);
 		if (current.session.plan && topicDigest(plan) === topicDigest(current.session.plan)) return current;
 		const session = this.touch(current.session); session.plan = plan; session.planOrigin = { kind: "user" }; delete session.confirmation;
 		return this.store.append(session, expected);
@@ -43,6 +53,7 @@ export class TopicLearningService {
 		const history = await this.store.read(id), revision = history.revisions.find(item => item.digest === digest);
 		if (!revision) throw new Error("所选历史版本无法核验，请重新读取");
 		const session = createTopicSession(revision.session.intent);
+		if (revision.session.materials) { session.materials = structuredClone(revision.session.materials); session.evidencePolicy = revision.session.evidencePolicy; }
 		if (revision.session.plan) { session.plan = structuredClone(revision.session.plan); session.planOrigin = structuredClone(revision.session.planOrigin!); }
 		return this.store.append(session, null);
 	}

@@ -24,7 +24,7 @@ export class ExcerptBrowser extends Modal {
 	private searchEl!: HTMLInputElement;
 	private refreshEl!: HTMLButtonElement;
 	private get dirty(): boolean { return Boolean(this.selected && this.draft !== this.selected.record.manualText); }
-	constructor(app: App, private readonly initial?: ExcerptRef, private readonly didClose?: () => void, openMarkdown?: (file: TFile, mode: "source" | "preview") => Promise<WorkspaceLeaf>, private readonly curate?: (ref: ExcerptRef) => void, private readonly history?: ExcerptHistoryHost, private readonly answers?: () => void, private readonly knowledgeDraft?: (ref: ExcerptRef) => void, openBilingual?: (record: AnnotationRecord, signal?: AbortSignal) => Promise<void>) { super(app); this.service = new ExcerptLibraryService(app, openMarkdown, openBilingual); }
+	constructor(app: App, private readonly initial?: ExcerptRef, private readonly didClose?: () => void, openMarkdown?: (file: TFile, mode: "source" | "preview") => Promise<WorkspaceLeaf>, private readonly curate?: (ref: ExcerptRef) => void, private readonly history?: ExcerptHistoryHost, private readonly answers?: () => void, private readonly knowledgeDraft?: (ref: ExcerptRef) => void, openBilingual?: (record: AnnotationRecord, signal?: AbortSignal) => Promise<void>, private readonly openEnglish?: (record: AnnotationRecord) => Promise<void>) { super(app); this.service = new ExcerptLibraryService(app, openMarkdown, openBilingual); }
 	onOpen(): void {
 		this.closed = false; this.setTitle("摘录"); this.modalEl.addClass("rar-excerpt-modal");
 		this.contentEl.createEl("p", { text: "查找保存的原句与个人备注。选择一条摘录后核对来源；备注可以独立修改。", cls: "rar-library-muted" });
@@ -94,7 +94,7 @@ export class ExcerptBrowser extends Modal {
 			for (const issue of this.data.issues.slice(0, 100)) details.createEl("p", { text: issue });
 			if (this.data.issues.length > 100) details.createEl("p", { text: "这里只展示前 100 条提示，其余文档保持不变。" });
 		}
-		if (!matches.length) this.listEl.createEl("p", { text: this.data.entries.length ? "没有匹配的摘录，请调整搜索词。" : "尚无可读取的摘录。可在原文 Markdown 或原生 PDF 文字层中划选文字，点击“批注 → 保存摘录”。" });
+		if (!matches.length) this.listEl.createEl("p", { text: this.data.entries.length ? "没有匹配的摘录，请调整搜索词。" : "尚无可读取的摘录。可在原文 Markdown 或原生 PDF 文字层中划选文字，悬停“摘录”并选择颜色。" });
 		for (const entry of matches.slice(0, this.limit)) {
 			const row = this.button(this.listEl, "", () => {
 				if (this.dirty || this.busy) return;
@@ -162,6 +162,12 @@ export class ExcerptBrowser extends Modal {
 			if (this.dirty || this.busy) { this.message("请先保存或放弃备注草稿后再整理摘录。"); return; }
 			this.curate!({ annotationPath: record.annotationPath, id: record.id }); this.close();
 		});
+		if (record.bilingual?.language === "zh-CN" && record.bilingual.english && this.openEnglish) {
+			this.button(navigation, "核对英文原段", () => {
+				if (this.dirty) { this.message("请先保存或放弃备注草稿"); return; }
+				void this.run(async signal => { await this.openEnglish!(record); signal.throwIfAborted(); this.dispose(); });
+			});
+		}
 		this.button(navigation, "回到原文", () => {
 			if (this.dirty) { this.message("请先保存或放弃备注草稿后再回到原文。"); return; }
 			void this.run(async signal => {

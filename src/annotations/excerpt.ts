@@ -9,8 +9,8 @@ export const excerptRevision = (content: string): ExcerptRevision => ({ algorith
 export const supportsExcerpt = (path: string): boolean => path.length <= 600 && /\.md$/i.test(path) && !path.split("/").some(p => !p || p === "." || p === ".." || /[. ]$/.test(p)) && !/[\\<>:"|?*\x00-\x1f]/.test(path);
 export function validExcerptRef(ref: { annotationPath: string; id: string }): boolean {
 	return /^ann-[a-z0-9-]{1,100}$/.test(ref.id) && supportsExcerpt(ref.annotationPath)
-		&& /^wiki\/annotations\/[^/]+\.md$/.test(ref.annotationPath)
-		&& (!ref.id.startsWith("ann-excerpt-") || (/^ann-excerpt-[a-f0-9]{48}$/.test(ref.id) && ref.annotationPath === `wiki/annotations/${ref.id}.md`));
+		&& /(?:^|\/)annotations\/[^/]+\.md$/.test(ref.annotationPath)
+		&& (!ref.id.startsWith("ann-excerpt-") || (/^ann-excerpt-[a-f0-9]{48}$/.test(ref.id) && ref.annotationPath.split("/").pop() === ref.id + ".md"));
 }
 export function listedExcerpt(record: Pick<AnnotationRecord, "excerpt" | "pdfExcerpt" | "excerptListed">): boolean {
 	return Boolean(record.excerpt || record.pdfExcerpt) && record.excerptListed !== false;

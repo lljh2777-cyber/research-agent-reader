@@ -1,6 +1,6 @@
 import { App, Modal } from "obsidian";
 import type AgentDashboardPlugin from "../plugin";
-import { PAGE_FOLDERS, pagePath, type PagePlan, type PageRecord } from "../curation/page";
+import { pageFolders, pagePath, type PagePlan, type PageRecord } from "../curation/page";
 import type { DraftRevision } from "../curation/draft-store";
 
 export class KnowledgePageModal extends Modal {
@@ -37,7 +37,7 @@ export class KnowledgePageModal extends Modal {
 		} else {
 			if (!history.current || history.pending.length || history.issues.length) throw new Error("请先保存并核对草稿，处理未完成保存或冲突");
 			this.area.createEl("p", { text: "草稿：" + history.current.draft.title });
-			this.area.createEl("p", { text: "目标目录：" + PAGE_FOLDERS[history.current.draft.kind] });
+			this.area.createEl("p", { text: "目标目录：" + pageFolders(pages.noteRoot)[history.current.draft.kind] });
 			let suggested = history.current.draft.id + ".md"; try { suggested = pagePath(history.current.draft).split("/").pop()!; } catch { /* Invalid title-derived names remain editable. */ }
 			const filename = this.area.createEl("input", { type: "text", value: suggested, attr: { "aria-label": "新知识页文件名", maxlength: "103" } });
 			filename.oninput = () => { this.preview = undefined; this.result.empty(); this.status.setText("文件名已修改，请重新预览。"); };

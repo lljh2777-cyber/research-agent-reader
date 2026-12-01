@@ -2,6 +2,8 @@
 const assert = require("node:assert/strict");
 const { loadReading } = require("./reading-test-helpers");
 const { DEFAULT_SETTINGS, normalizeReaderModeSettings } = loadReading("runtime/settings.ts");
+const { projectLibrary } = loadReading("library/projection.ts");
+const { paperReadingFiles } = loadReading("reader/paper-files.ts");
 const { MineruReaderView } = loadReading("views/mineru-reader.ts", {
 	obsidian: { ItemView: class { constructor(leaf) { this.leaf = leaf; } }, Component: class {}, TFile: class {} },
 });
@@ -27,6 +29,50 @@ const make = (stored) => {
 };
 
 (async () => {
+	const Base = class {};
+	class File { constructor(path) { this.path = path; this.extension = path.split(".").pop(); } }
+	const obsidian = { Plugin: Base, PluginSettingTab: Base, Component: Base, ItemView: Base, MarkdownView: Base, Modal: Base, TFile: File };
+	let directory;
+	const Plugin = loadReading("plugin.ts", { obsidian, electron: {}, "./library/clipper": { clipperDirectory: () => directory, isClipperPath: p => p.startsWith("@paper-clipper/") } }).default, plugin = new Plugin();
+	const paths = ["文献/A/paper.md", "文献/A/paper.zh-CN.md", "文献/A/local.pdf"];
+	const data = projectLibrary(paths.map(path => ({ kind: "source", id: path, title: "A", identifiers: { doi: "10.1234/a" }, source: { path, format: path.endsWith("pdf") ? "pdf" : "markdown", saved: true, verification: { state: "verified", fingerprint: "a".repeat(64) } } })));
+	const paper = data.papers[0], singles = [], splits = [], files = new Map(paths.map(path => [path, new File(path)])), signal = new AbortController().signal;
+	plugin.inspectPaperLibrary = async () => data; plugin.scheduleSettingsSave = async () => {};
+	plugin.settings = { paperReadingPlaces: {}, clipperProgress: {} };
+	const leaf = { view: {}, openFile: async (file, state) => singles.push([file.path, state]) };
+	plugin.app = { vault: { getAbstractFileByPath: p => files.get(p) }, workspace: { getLeaf: () => leaf, getLeavesOfType: () => [], revealLeaf: async () => {} } };
+	plugin.openManualSplit = async state => { splits.push(state); };
+	assert.deepEqual(paperReadingFiles(paper).map(f => f.label), ["中文 MD", "英文 MD", "PDF"]);
+	await plugin.openLibraryPaper(paper, signal);
+	assert.equal(singles.at(-1)[0], paths[1]);
+	plugin.settings.paperReadingPlaces[paths[2]] = { updated: Date.now() + 1000, page: 4 };
+	await plugin.openLibraryPaper(paper, signal);
+	assert.deepEqual(singles.at(-1), [paths[2], { active: true, eState: { subpath: "#page=4" } }]);
+	const split = { mode: "md-pdf", entry: paths[0], left: paths[0], right: paths[2], pdfPage: 4, paragraph: { index: 2, inset: 10 } };
+	plugin.settings.paperReadingPlaces[paths[0]] = { updated: Date.now() + 2000, split };
+	await plugin.openLibraryPaper(paper, signal);
+	assert.deepEqual(splits.at(-1), split);
+	await plugin.openLibraryPaper(paper, signal, paths[1]);
+	assert.equal(singles.at(-1)[0], paths[1]); assert.equal(splits.length, 1);
+	const alreadyOpen = { loadIfDeferred: async () => {}, getViewState: () => ({ state: { file: paths[1] } }) };
+	plugin.app.workspace.getLeavesOfType = () => [alreadyOpen];
+	const before = singles.length;
+	await plugin.openLibraryPaper(paper, signal, paths[1]);
+	assert.equal(singles.length, before, "revealing an open file must preserve its live position");
+	plugin.app.workspace.getLeavesOfType = () => [];
+	const virtual = "@paper-clipper/" + "a".repeat(64) + "/paper.md";
+	const clipData = projectLibrary([{ kind: "source", id: virtual, title: "A", identifiers: paper.identifiers, source: { format: "markdown", path: virtual, saved: true, bilingual: true, verification: { state: "verified", fingerprint: "a".repeat(64) } } }]);
+	const root = require("node:path").resolve("test-vault");
+	directory = { root: require("node:path").join(root, "文献"), paper: async () => ({ folder: "A" }) };
+	plugin.getActiveVaultRoot = () => root; plugin.inspectPaperLibrary = async () => clipData;
+	await plugin.openLibraryPaper(clipData.papers[0], signal);
+	assert.equal(splits.length, 2, "a Clipper package in this vault resumes its local split");
+	assert.deepEqual(splits.at(-1), split);
+	const { ClipperReaderView } = loadReading("views/clipper-reader.ts", { obsidian });
+	const clipped = new ClipperReaderView({}, {});
+	await clipped.setState({ key: "a".repeat(64), layout: "zh-CN" }, {});
+	assert.equal(clipped.getState().layout, "zh-CN");
+
 	const { view, settings } = make({ mineruReaderDefaultMode: "bilingual", mineruReaderBilingualLinked: false, mineruReaderBilingualSplitRatio: 0.6 });
 	await view.setState({ articlePath: entry }, {});
 	assert.equal(view.getState().bilingual, true, "fresh English entry uses the bilingual default");

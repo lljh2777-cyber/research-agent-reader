@@ -1,6 +1,7 @@
 import { TFile, FileSystemAdapter, type App } from "obsidian";
 import { FileSourceStorage } from "../sources/storage";
-import { PAGE_FOLDERS, type PageFiles, type PageWrite } from "./page";
+import { pageFolders, type PageFiles, type PageWrite } from "./page";
+import { noteDirectory } from "../runtime/library-directories";
 
 /** Fresh bounded disk reads plus Obsidian's create/process API for visible Markdown updates. */
 export class VaultPageFiles implements PageFiles {
@@ -10,8 +11,9 @@ export class VaultPageFiles implements PageFiles {
 		this.io = new FileSourceStorage(app.vault.adapter.getBasePath());
 	}
 	async read(path: string): Promise<string | null> { const bytes = await this.io.read(path, 1024 * 1024); return bytes === null ? null : new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+	noteRoot(): string { return noteDirectory(this.app); }
 	async list(): Promise<string[]> {
-		const out: string[] = [], directories: string[] = Object.values(PAGE_FOLDERS); let seen = 0;
+		const out: string[] = [], directories = [...new Set([...Object.values(pageFolders(this.noteRoot())), ...Object.values(pageFolders("wiki"))])]; let seen = 0;
 		while (directories.length) {
 			const dir = directories.pop()!; if (++seen > 500) throw new Error("知识目录超过 500 个，无法完成查重");
 			for (const entry of await this.io.list(dir)) { const path = dir + "/" + entry.name; out.push(path); if (out.length > 5000) throw new Error("知识目录超过 5,000 项，无法完成查重"); if (entry.directory && !entry.name.startsWith(".")) directories.push(path); }

@@ -4,6 +4,7 @@ import { objectDigest, safeCitekey } from "../papers/identity";
 import type { SourceStorage } from "../sources/storage";
 import type { LibraryRecordObject } from "./types";
 import { validateManualBinding } from "./manual-record";
+import { safeVaultFile } from "./vault-paper-files";
 
 /** Location is supplied by the caller's storage root; no Vault migration or dual writes. */
 export const PAPER_RECORD_DIRECTORY = "paper-records";
@@ -43,7 +44,7 @@ const recordIdentity = ({ paperId, title, identifiers, citekey, bibliography, ma
 export function validatePaperRecord(raw: unknown): LibraryRecordObject {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("文献人工记录格式无效");
 	const record = raw as LibraryRecordObject;
-	if (!exactKeys(raw as Record<string, unknown>, ["kind", "id", "paperId", "title", "identifiers", "citekey", "bibliography", "manualBibliography", "readingState", "primaryNoteId"])
+	if (!exactKeys(raw as Record<string, unknown>, ["kind", "id", "paperId", "title", "identifiers", "citekey", "bibliography", "manualBibliography", "readingState", "primaryNoteId", "linkedPdfs"])
 		|| record.kind !== "record" || !PAPER_ID.test(record.paperId) || record.id !== record.paperId
 		|| typeof record.title !== "string" || !record.title.trim() || record.title.length > 2000
 		|| !record.identifiers || typeof record.identifiers !== "object" || Array.isArray(record.identifiers)
@@ -55,8 +56,11 @@ export function validatePaperRecord(raw: unknown): LibraryRecordObject {
 		if (!same(bibliography, record.bibliography) || bibliography.title !== record.title || !same(bibliography.identifiers, record.identifiers)) throw new Error("书目信息与文献身份快照不一致");
 	}
 	if (record.citekey !== undefined && !safeCitekey(record.citekey)) throw new Error("文献人工记录 citekey 无效");
-	if (record.primaryNoteId !== undefined && (typeof record.primaryNoteId !== "string" || record.primaryNoteId.length > 600
-		|| !/^wiki\/sources\/[^/\\<>:"|?*\x00-\x1f]+\.md$/.test(record.primaryNoteId))) throw new Error("主要笔记必须是当前 Wiki 的论文笔记");
+	if (record.primaryNoteId !== undefined && (!safeVaultFile(record.primaryNoteId)
+		|| !/\/sources\/[^/]+\.md$/.test(record.primaryNoteId))) throw new Error("主要笔记必须是当前笔记目录的论文笔记");
+	if (record.linkedPdfs !== undefined && (!Array.isArray(record.linkedPdfs) || record.linkedPdfs.length > 100 ||
+		record.linkedPdfs.some(link => !link || !safeVaultFile(link.path) || !/\.pdf$/i.test(link.path) || !HASH.test(link.fingerprint)) ||
+		new Set(record.linkedPdfs.map(link => link.path)).size !== record.linkedPdfs.length)) throw new Error("原位关联的 PDF 记录无效");
 	return structuredClone(record);
 }
 function validateRevision(raw: unknown, paperId: string, revisionId: string): PaperRecordRevision {

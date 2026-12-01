@@ -20,7 +20,7 @@ import { bilingualDescription, bilingualReceipt, bilingualSelectionContext, isTr
 import { isDetachedMarkdownSelection } from "./manual-source";
 import { annotationDisplayText, captureMarkdownRange, expandMarkdownSelection, markdownNeedsDetached, validSelectionSize } from "./markdown-selection";
 import { excerptMatches, excerptRevision, listedExcerpt, prepareExcerpt, supportsExcerpt, validExcerpt } from "./excerpt";
-import { supportsPdfExcerpt, validPdfExcerpt, pdfExcerptId } from "./pdf-excerpt";
+import { supportsPdfExcerpt, validPdfExcerpt, pdfExcerptId, pdfRecordSelection } from "./pdf-excerpt";
 import { captureNativePdfSelection, hasNativePdfSelection, verifyPdfSelection, pdfExcerptStatus } from "./native-pdf-excerpt";
 import { ANNOTATION_COLORS, annotationColor, isAnnotationColor } from "./colors";
 import type {
@@ -30,7 +30,7 @@ import type {
 	AnnotationSelection,
 } from "./types";
 
-const ANNOTATION_FOLDER = "wiki/annotations";
+import { annotationDirectory, isAnnotationFile } from "../runtime/library-directories";
 const BLOCK_START = "<!-- agent-dashboard:annotation-start ";
 const BLOCK_END = "<!-- agent-dashboard:annotation-end ";
 const META_PREFIX = "<!-- agent-dashboard:annotation-meta ";
@@ -59,6 +59,8 @@ function normalizeCliReceipt(value: unknown, allowSelection = true): AnnotationR
 }
 
 interface AnnotationMeta {
+	annotationMarkedAt?: string;
+	excerptMarkedAt?: string;
 	paperTraces?: PaperTrace[];
 	color?: AnnotationRecord["color"];
 	aiCli?: AnnotationRecord["aiCli"];
@@ -82,7 +84,7 @@ interface AnnotationMeta {
 	archiveError: string;
 }
 
-type ExplanationSelection = Pick<AnnotationSelection, "selectedText" | "section" | "context" | "sourcePath" | "bilingual"> & { sourceStart?: number };
+type ExplanationSelection = Pick<AnnotationSelection, "selectedText" | "section" | "context" | "sourcePath" | "bilingual"> & { sourceStart?: number; pdfExcerpt?: AnnotationSelection["pdfExcerpt"]; };
 
 function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -301,6 +303,8 @@ function parseMeta(raw: string): AnnotationMeta | null {
 		return {
 			id: String(value.id || ""),
 			...(value.color ? { color: value.color } : {}),
+			...(typeof value.annotationMarkedAt === "string" ? { annotationMarkedAt: value.annotationMarkedAt } : {}),
+			...(typeof value.excerptMarkedAt === "string" ? { excerptMarkedAt: value.excerptMarkedAt } : {}),
 			sourcePath: String(value.sourcePath || ""),
 			selectedText: String(value.selectedText || ""),
 			section: String(value.section || ""),
@@ -392,7 +396,7 @@ export class AnnotationService {
 
 	openModelSettings(): void { this.plugin.openModelSettings("annotations"); }
 
-	private async sourceText(path: string): Promise<string> {
+	async sourceText(path: string): Promise<string> {
 		if (isClipperPath(path)) return requireClipper(this.app).text(path);
 		const file = this.app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile) || file.extension !== "md") throw new Error("批注来源不存在");
@@ -407,7 +411,7 @@ export class AnnotationService {
 		element: HTMLElement,
 		context: MarkdownPostProcessorContext,
 	): void {
-		if (!context.sourcePath || context.sourcePath.startsWith(`${ANNOTATION_FOLDER}/`)) return;
+		if (!context.sourcePath || isAnnotationFile(this.app, context.sourcePath)) return;
 		const info = context.getSectionInfo(element);
 		element.dataset.agentAnnotationSource = context.sourcePath;
 		if (info) {
@@ -444,7 +448,7 @@ export class AnnotationService {
 	canCaptureEditorSelection(): boolean {
 		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
 		if (!view?.file) return false;
-		if (view.file.path.startsWith(`${ANNOTATION_FOLDER}/`)) return false;
+		if (isAnnotationFile(this.app, view.file.path)) return false;
 		const editor = view.editor;
 		if (!editor || typeof editor.getSelection !== "function") return false;
 		return String(editor.getSelection() || "").trim().length > 0;
@@ -521,7 +525,7 @@ export class AnnotationService {
 		if (!view?.file || view.file.extension !== "md") {
 			throw new Error("无法确定选区对应的 Markdown 文件");
 		}
-		if (view.file.path.startsWith(`${ANNOTATION_FOLDER}/`)) {
+		if (isAnnotationFile(this.app, view.file.path)) {
 			throw new Error("批注文档本身不能再批注");
 		}
 		const editor = view.editor;
@@ -607,7 +611,7 @@ export class AnnotationService {
 	}
 
 	/** Create-only excerpt, scoped by exact text revision and occurrence. No source edits or model dependency. */
-	async createExcerpt(selection: AnnotationSelection, manualText = "", signal?: AbortSignal): Promise<AnnotationRecord> {
+	async createExcerpt(selection: AnnotationSelection, manualText = "", signal?: AbortSignal, draft?: AnnotationDraft): Promise<AnnotationRecord> {
 		selection = { ...selection, sourceRevision: selection.sourceRevision && { ...selection.sourceRevision }, pdfExcerpt: selection.pdfExcerpt && { ...selection.pdfExcerpt }, bilingual: selection.bilingual && structuredClone(selection.bilingual) };
 		if (manualText.length > 10000 || manualText.includes("<!-- agent-dashboard:")) throw new Error("个人备注过长或包含批注控制标记，未保存");
 		signal?.throwIfAborted();
@@ -616,7 +620,7 @@ export class AnnotationService {
 		const content = selection.pdfExcerpt ? "" : await this.sourceText(selection.sourcePath);
 		if (!selection.pdfExcerpt) await this.verifySelection(selection, signal);
 		const prepared = selection.pdfExcerpt ? await verifyPdfSelection(this.app, selection, signal) : prepareExcerpt(selection, content);
-		const annotationPath = `${ANNOTATION_FOLDER}/${prepared.id}.md`;
+		const annotationPath = `${annotationDirectory(this.app)}/${prepared.id}.md`;
 		const reuse = async (): Promise<AnnotationRecord | null> => {
 			if (!this.app.vault.getAbstractFileByPath(annotationPath)) return null;
 			const file = this.app.vault.getAbstractFileByPath(annotationPath);
@@ -628,12 +632,12 @@ export class AnnotationService {
 			return record;
 		};
 		const existing = await reuse(); signal?.throwIfAborted(); if (existing) return existing;
-		await this.ensureFolder(ANNOTATION_FOLDER); signal?.throwIfAborted();
+		await this.ensureFolder(annotationDirectory(this.app)); signal?.throwIfAborted();
 		if (selection.pdfExcerpt) await verifyPdfSelection(this.app, selection, signal);
 		else { prepareExcerpt(selection, await this.sourceText(selection.sourcePath)); await this.verifySelection(selection, signal); }
 		signal?.throwIfAborted();
 		if (!isClipperPath(selection.sourcePath) && (source?.path !== selection.sourcePath || this.app.vault.getAbstractFileByPath(selection.sourcePath) !== source)) throw new Error("原文在保存前已移动或替换，请重新选择");
-		const now = new Date().toISOString(), record: AnnotationRecord = {
+		const now = new Date().toISOString(), base: AnnotationRecord = {
 			id: prepared.id, annotationPath, sourcePath: selection.sourcePath, selectedText: selection.selectedText,
 			section: selection.pdfExcerpt ? `PDF 第 ${selection.pdfExcerpt.page} 页（文件页码）` : currentHeading(content, selection.sourceStart), sourceAnchor: { start: selection.sourceStart, end: selection.sourceEnd, prefix: selection.prefix, suffix: selection.suffix },
 			...(prepared.receipt.algorithm === "pdf-bytes-sha256" ? { pdfExcerpt: prepared.receipt } : { excerpt: prepared.receipt }),
@@ -641,6 +645,7 @@ export class AnnotationService {
 			manualText: manualText.trim(), aiText: "", aiProvider: "", aiModel: "", createdAt: now, updatedAt: now,
 			archiveStatus: "none", archiveTargets: [], archiveRunId: "", archiveError: "",
 		};
+		const record = draft ? this.applyDraft(base, draft, now) : base;
 		try { await this.app.vault.create(annotationPath, this.renderNewDocument(record)); }
 		catch (error) { const winner = await reuse(); if (winner) return winner; throw error; }
 		// Confirm the complete written record; a committed write may survive a caller closing its view.
@@ -671,7 +676,7 @@ export class AnnotationService {
 		const content = await this.app.vault.read(sourceFile);
 		if (selection.bilingual || isTranslationPath(selection.sourcePath)) prepareExcerpt(selection, content);
 		const location = this.relocateSelection(content, selection);
-		await this.ensureFolder(ANNOTATION_FOLDER);
+		await this.ensureFolder(annotationDirectory(this.app));
 		const annotationPath = await this.resolveAnnotationPath(sourceFile);
 		const now = new Date().toISOString();
 		const record: AnnotationRecord = {
@@ -723,14 +728,14 @@ export class AnnotationService {
 	/** New selections have one note for this exact occurrence and source revision. */
 	async saveSelectionAnnotation(selection: AnnotationSelection, draft: AnnotationDraft, forGuide = false): Promise<AnnotationRecord> {
 		selection = structuredClone({ ...selection, anchorRect: {} }) as AnnotationSelection;
-		if (selection.pdfExcerpt) return this.createExcerpt(selection, draft.manualText);
+		if (selection.pdfExcerpt) return this.createExcerpt(selection, draft.manualText, undefined, draft);
 		if (draft.aiText?.trim()) this.requireExplanationProof(selection);
 		if (!forGuide && !draft.manualText?.trim() && !draft.aiText?.trim() && !annotationColor(draft.color) && !draft.excerptListed) throw new Error("请填写备注、选择颜色或收录摘录");
 		if ((await this.findAnnotationsForSelection(selection)).length) throw new Error("此选区已有批注，请重新打开后继续修改");
 		const source = this.app.vault.getAbstractFileByPath(selection.sourcePath);
 		const content = await this.sourceText(selection.sourcePath);
 		const { id, receipt } = prepareExcerpt({ ...selection, bilingual: undefined }, content);
-		const annotationPath = `${ANNOTATION_FOLDER}/${id}.md`;
+		const annotationPath = `${annotationDirectory(this.app)}/${id}.md`;
 		const now = new Date().toISOString();
 		const record = this.applyDraft({
 			id, annotationPath, sourcePath: selection.sourcePath, selectedText: selection.selectedText, section: selection.section,
@@ -739,7 +744,7 @@ export class AnnotationService {
 			manualText: "", aiText: "", aiProvider: "", aiModel: "", createdAt: now, updatedAt: now,
 			archiveStatus: "none", archiveTargets: [], archiveRunId: "", archiveError: "",
 		}, draft, now);
-		await this.ensureFolder(ANNOTATION_FOLDER);
+		await this.ensureFolder(annotationDirectory(this.app));
 		await this.verifySelection(selection);
 		if (this.app.vault.getAbstractFileByPath(selection.sourcePath) !== source || await this.sourceText(selection.sourcePath) !== content) throw new Error("批注来源在保存前已变化，请重新选择");
 		try { await this.app.vault.create(annotationPath, this.renderNewDocument(record)); }
@@ -750,6 +755,22 @@ export class AnnotationService {
 			throw error;
 		}
 		return record;
+	}
+
+	/** Apply the excerpt color independently of the personal annotation on this occurrence. */
+	async markExcerpt(selection: AnnotationSelection, color: NonNullable<AnnotationRecord["color"]>): Promise<AnnotationRecord> {
+		const matches = await this.findAnnotationsForSelection(selection);
+		if (matches.length > 1) throw new Error("此处有多份历史记录，请打开对应摘录后修改");
+		const draft: AnnotationDraft = { color, excerptListed: true, mark: "excerpt" };
+		return matches[0] ? this.updateAnnotation(matches[0], draft, selection) : this.saveSelectionAnnotation(selection, draft);
+	}
+
+	private async findSavedOccurrence(id: string): Promise<AnnotationRecord | null> {
+		for (const folder of new Set([annotationDirectory(this.app), "wiki/annotations"])) {
+			const record = await this.loadAnnotation(folder + "/" + id + ".md", id);
+			if (record) return record;
+		}
+		return null;
 	}
 
 	async findAnnotationForSelection(selection: AnnotationSelection): Promise<AnnotationRecord | null> {
@@ -763,7 +784,7 @@ export class AnnotationService {
 		if (!(sourceFile instanceof TFile) && !isClipperPath(selection.sourcePath)) return [];
 		if (selection.pdfExcerpt) {
 			const prepared = await verifyPdfSelection(this.app, selection);
-			const excerpt = await this.loadAnnotation(`${ANNOTATION_FOLDER}/${prepared.id}.md`, prepared.id);
+			const excerpt = await this.findSavedOccurrence(prepared.id);
 			return excerpt?.pdfExcerpt && excerpt.sourcePath === selection.sourcePath && objectDigest(excerpt.pdfExcerpt) === objectDigest(prepared.receipt) ? [excerpt] : [];
 		}
 		const source = await this.sourceText(selection.sourcePath), matches: AnnotationRecord[] = [];
@@ -771,7 +792,7 @@ export class AnnotationService {
 			const canonical = prepareExcerpt({ ...selection, bilingual: undefined }, source);
 			const ids = new Set([canonical.id, prepareExcerpt(selection, source).id]);
 			for (const id of ids) {
-				const excerpt = await this.loadAnnotation(`${ANNOTATION_FOLDER}/${id}.md`, id);
+				const excerpt = await this.findSavedOccurrence(id);
 				if (excerpt?.excerpt && excerpt.sourcePath === selection.sourcePath && excerpt.selectedText === selection.selectedText
 					&& excerpt.sourceAnchor?.start === selection.sourceStart && excerpt.sourceAnchor.end === selection.sourceEnd
 					&& objectDigest(excerpt.excerpt) === objectDigest(canonical.receipt)) matches.push(excerpt);
@@ -797,7 +818,7 @@ export class AnnotationService {
 	async updateAnnotation(record: AnnotationRecord, draft: AnnotationDraft, selection?: AnnotationSelection): Promise<AnnotationRecord> {
 		const latest = await this.loadAnnotation(record.annotationPath, record.id);
 		if (!latest || objectDigest(latest) !== objectDigest(record)) throw new Error("批注已被修改，请重新打开后核对");
-		if (latest.pdfExcerpt && (draft.aiText !== undefined || draft.color !== undefined || draft.excerptListed !== undefined)) throw new Error("PDF 摘录可修改个人备注");
+		if (latest.pdfExcerpt && (draft.mark || draft.aiText !== undefined)) await pdfExcerptStatus(this.app, latest);
 		let base = latest;
 		const takeProof = Boolean(draft.aiProvider && draft.aiText?.trim() && !latest.bilingual && selection?.bilingual);
 		if (takeProof || (draft.excerptListed && !latest.excerpt && !latest.pdfExcerpt)) {
@@ -817,7 +838,8 @@ export class AnnotationService {
 			this.requireExplanationProof(base);
 			await verifyBilingual(this.app, base);
 		}
-		const updated = this.applyDraft(base, draft, new Date().toISOString());
+		const stamp = Math.max(Date.now(), 1 + (Date.parse(latest.updatedAt) || 0));
+		const updated = this.applyDraft(base, draft, new Date(stamp).toISOString());
 		if (objectDigest({ ...updated, updatedAt: latest.updatedAt }) === objectDigest(latest)) return latest;
 		await this.patchAnnotation(latest, updated);
 		return updated;
@@ -831,9 +853,12 @@ export class AnnotationService {
 		const reopen = changedContent && listedExcerpt(record) && record.archiveStatus === "completed" && !record.archiveRunId && !record.archiveTargets.length && !record.archiveError;
 		return {
 			...record, manualText, aiText,
+			...(draft.mark === "annotation" ? { annotationMarkedAt: now } : {}),
+			...(draft.mark === "excerpt" ? { excerptMarkedAt: now } : {}),
+			...(draft.mark === "excerpt" && !record.annotationMarkedAt && !record.color && (record.manualText || record.aiText) ? { annotationMarkedAt: record.updatedAt } : {}),
 			...(draft.paperTraces !== undefined ? { paperTraces: draft.paperTraces } : {}),
 			...(draft.color !== undefined ? { color: annotationColor(draft.color) } : {}),
-			...(draft.excerptListed !== undefined && record.excerpt ? { excerptListed: draft.excerptListed } : {}),
+			...(draft.excerptListed !== undefined && (record.excerpt || record.pdfExcerpt) ? { excerptListed: draft.excerptListed } : {}),
 			...(draft.aiText !== undefined ? { aiEdited: aiText && (draft.aiEdited ?? !draft.aiProvider) ? true : undefined } : {}),
 			...(draft.aiProvider !== undefined ? { aiProvider: draft.aiProvider, aiModel: draft.aiModel || "", aiCli: normalizeCliReceipt(draft.aiCli) } : {}),
 			...(reopen ? { archiveStatus: "none" } : {}),
@@ -886,6 +911,14 @@ export class AnnotationService {
 			manualText: readMarkedSection(block, MANUAL_START, MANUAL_END),
 			aiText: readMarkedSection(block, AI_START, AI_END),
 		};
+	}
+
+	async openEnglishPassage(source: AnnotationSelection | AnnotationRecord): Promise<void> {
+		const receipt = source.bilingual;
+		if (!receipt?.english || receipt.language !== "zh-CN") throw new Error("尚无可定位的英文对应段落");
+		const doc = await verifyBilingual(this.app, { ...source, sourceAnchor: { ...receipt.selection, prefix: "", suffix: "" } });
+		if (!doc) throw new Error("英文对应段落无法核对");
+		await this.plugin.openReadingEvidence(doc.files.en.path, undefined, undefined, receipt.english.start);
 	}
 
 	async openContextQuote(source: Pick<AnnotationSelection, "sourcePath" | "selectedText" | "bilingual">, paragraph: number, quote: string): Promise<void> {
@@ -948,7 +981,7 @@ export class AnnotationService {
 	async generateExplanation(
 		selection: ExplanationSelection,
 		registerCancel: (cancel: () => void) => void,
-		request: { profileId?: string; question?: string; depth?: "brief" | "context"; gpt?: GptChoices } = {},
+		request: { profileId?: string; question?: string; discussion?: string; depth?: "brief" | "context"; gpt?: GptChoices } = {},
 	): Promise<AnnotationExplanation> {
 		this.requireExplanationProof(selection);
 		const proof = selection.bilingual;
@@ -965,6 +998,18 @@ export class AnnotationService {
 		if (request.gpt?.model && !guided) throw new Error("请选择有效的 OpenAI GPT 配置");
 		const gpt = guided ? gptAnnotationRequest(model, request.depth, request.gpt) : undefined;
 		const expanded = request.depth === "context";
+		const discussion = request.discussion?.slice(-4000);
+		if (selection.pdfExcerpt) {
+			const current = selection as AnnotationSelection;
+			await verifyPdfSelection(this.app, current);
+			const question = request.question?.trim() || "如何理解选句？";
+			const result = await generateDirectExplanation({ profile: { ...profile, model }, provider: this.plugin.createLLMProvider({ ...profile, model }), gptAnnotation: gpt,
+				system: "用中文解释用户划选的 PDF 原句，结合本页所给上下文回答。对话历史只用于理解追问。",
+				user: JSON.stringify({ question, discussion, page: current.pdfExcerpt!.page, quote: current.selectedText, context: current.pdfExcerpt!.context }),
+				query: question, maxTokens: this.plugin.settings.annotationMaxTokens, timeoutMs: profile.timeoutSeconds * 1000, registerCancel });
+			await verifyPdfSelection(this.app, current);
+			return result;
+		}
 		const paperPath = verified?.files.en.path || selection.sourcePath;
 		const original = verified?.files.en.text ?? await this.sourceText(paperPath);
 		const selected = proof?.english?.text ?? selection.selectedText;
@@ -994,7 +1039,7 @@ export class AnnotationService {
 			const first: ReadingEvidence = { id: "annotation-" + index, kind: "paper", path: doc.source.path, start: localStart, end: Math.min(block.end,localStart+5000),
 				label: selection.section, text: original.slice(localStart, Math.min(block.end,localStart+5000)) };
 			const question = request.question?.trim() || (expanded ? "选句在本文论证中起什么作用？" : "如何理解选句？");
-			const selectionInfo = { selected: selection.selectedText, selectionLabel:quoteLabel(selection), question, section: selection.section,
+			const selectionInfo = { discussion, selected: selection.selectedText, selectionLabel:quoteLabel(selection), question, section: selection.section,
 				...(verified && proof ? { language: proof.language, pairedByStructure: true, currentParagraph: verified.files[proof.language].text.slice(Math.max(proof.block.start,proof.selection.start-500),Math.min(proof.block.end,proof.selection.end+500)) } : {}) };
 			const backend = this.plugin.createPaperBackend(id, {model, gpt: guided ? gptAnnotationRequest(model,request.depth,{...request.gpt,search:false}) : undefined});
 			const {evidence,images,trace} = await investigatePaper({document:doc,question, context:JSON.stringify(selectionInfo), initial:[first],
@@ -1045,6 +1090,7 @@ export class AnnotationService {
 	async getRecordExplanationContext(
 		record: AnnotationRecord,
 	): Promise<ExplanationSelection> {
+		if (record.pdfExcerpt) return pdfRecordSelection(record);
 		this.requireExplanationProof(record);
 		await verifyBilingual(this.app, record);
 		const file = this.app.vault.getAbstractFileByPath(record.sourcePath);
@@ -1106,7 +1152,9 @@ export class AnnotationService {
 			.replace(/-+/g, "-")
 			.replace(/^-|-$/g, "")
 			.slice(0, 90) || "note";
-		const candidate = normalizePath(`${ANNOTATION_FOLDER}/${safeBase}.md`);
+		let candidate = normalizePath(`${annotationDirectory(this.app)}/${safeBase}.md`);
+		const legacy = normalizePath("wiki/annotations/" + safeBase + ".md");
+		if (!this.app.vault.getAbstractFileByPath(candidate) && this.app.vault.getAbstractFileByPath(legacy)) candidate = legacy;
 		const existing = this.app.vault.getAbstractFileByPath(candidate);
 		if (!(existing instanceof TFile)) return candidate;
 		const content = await this.app.vault.read(existing);
@@ -1114,7 +1162,7 @@ export class AnnotationService {
 			return candidate;
 		}
 		const suffix = this.hashPath(sourceFile.path);
-		return normalizePath(`${ANNOTATION_FOLDER}/${safeBase}-${suffix}.md`);
+		return normalizePath(`${annotationDirectory(this.app)}/${safeBase}-${suffix}.md`);
 	}
 
 	private createAnnotationId(): string {
@@ -1173,6 +1221,8 @@ export class AnnotationService {
 
 	private renderRecord(record: AnnotationRecord): string {
 		const meta: AnnotationMeta = {
+			annotationMarkedAt: record.annotationMarkedAt,
+			excerptMarkedAt: record.excerptMarkedAt,
 			id: record.id,
 			...(record.color ? { color: record.color } : {}),
 			sourcePath: record.sourcePath,
