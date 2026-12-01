@@ -129,7 +129,7 @@ export class InlinePaperReading {
 			}
 			for (const source of externalPaths) {
 				if (this.signal.aborted || version !== revision) return;
-				const path = source + ".批注.md";
+				const path = await this.annotations.articleAnnotationPath(source);
 				const raw = await readAnnotationDocument(app, path);
 				if (raw !== null) add(raw, path);
 			}

@@ -87,7 +87,7 @@ export async function migrateLegacyExcerpts(app: App, service: MigrationService,
 				await resolveTrustedVaultPath(disk, item.from, { expectedType: "file" });
 				if (!batch) {
 					const trash = await ensureTrustedVaultDirectory(disk, ".agent-trash");
-					const directory = await mkdtemp(path.join(trash.realPath, "批注归集-"));
+					const directory = await mkdtemp(path.join(trash.realPath, "annotation-migration-"));
 					batch = ".agent-trash/" + path.basename(directory);
 				}
 				const backup = batch + "/" + item.from;

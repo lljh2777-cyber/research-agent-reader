@@ -3,13 +3,14 @@ import * as path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { FileSourceStorage } from "../sources/storage";
 import { parseAcquisitionInput } from "../fulltext/contracts";
+import { articleAnnotationNames } from "../runtime/library-directories";
 import type { LibrarySourceObject } from "./types";
 
 export const CLIPPER_PREFIX = "@paper-clipper/";
 const articleLimit = 16 * 1024 * 1024;
 const digest = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 export const isClipperPath = (name: string): boolean => /^@paper-clipper\/[a-f0-9]{64}\//.test(name);
-const annotationFilename = /^paper(?:\.zh-CN)?\.md\.批注\.md$/;
+const annotationFilenames = new Set(["paper.md", "paper.zh-CN.md"].flatMap(articleAnnotationNames));
 const annotationLimit = 16 * 1024 * 1024;
 export interface ClippedPaper { key: string; folder: string; title: string; doi: string; englishDigest: string; bilingual: boolean; }
 export interface ClipScan { papers: ClippedPaper[]; issues: string[]; }
@@ -94,7 +95,7 @@ export class ClipperDirectory {
 	}
 	async read(virtualPath: string, limit?: number): Promise<Uint8Array | null> {
 		const parts = virtualPath.split("/");
-		if (isClipperPath(virtualPath) && parts.length === 3 && annotationFilename.test(parts[2])) {
+		if (isClipperPath(virtualPath) && parts.length === 3 && annotationFilenames.has(parts[2])) {
 			const paper = this.entries.get(parts[1]) || await this.paper(parts[1]);
 			return this.storage.read(paper.folder + "/" + parts[2], limit ?? annotationLimit);
 		}
@@ -106,14 +107,22 @@ export class ClipperDirectory {
 		const paths: string[] = [];
 		for (const paper of papers ?? (await this.scan()).papers) {
 			const entries = await this.storage.list(paper.folder);
-			for (const entry of entries) if (!entry.directory && annotationFilename.test(entry.name))
+			for (const entry of entries) if (!entry.directory && annotationFilenames.has(entry.name))
 				paths.push(CLIPPER_PREFIX + paper.key + "/" + entry.name);
 		}
 		return paths;
 	}
+	async annotationPathForSource(source: string): Promise<string> {
+		const [, key, filename] = source.split("/");
+		if (!isClipperPath(source) || source.split("/").length !== 3 || !["paper.md", "paper.zh-CN.md"].includes(filename)) throw new Error("外部批注来源无效");
+		const paper = this.entries.get(key) || await this.paper(key);
+		const [preferred, legacy] = articleAnnotationNames(filename);
+		const useLegacy = await this.storage.exists(paper.folder + "/" + legacy) && !await this.storage.exists(paper.folder + "/" + preferred);
+		return CLIPPER_PREFIX + key + "/" + (useLegacy ? legacy : preferred);
+	}
 	async annotationFilename(virtualPath: string): Promise<string> {
 		const parts = virtualPath.split("/");
-		if (!isClipperPath(virtualPath) || parts.length !== 3 || !annotationFilename.test(parts[2])) throw new Error("外部批注路径无效");
+		if (!isClipperPath(virtualPath) || parts.length !== 3 || !annotationFilenames.has(parts[2])) throw new Error("外部批注路径无效");
 		const paper = await this.paper(parts[1]);
 		return path.join(this.root, paper.folder, parts[2]);
 	}

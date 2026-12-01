@@ -1,7 +1,7 @@
 import { TFile, type App } from "obsidian";
 import { clipperDirectory, isClipperPath, requireClipper } from "../library/clipper";
 import { clipperVaultFile } from "../reader/paper-files";
-import { isAnnotationFile } from "../runtime/library-directories";
+import { articleAnnotationNames, isAnnotationFile } from "../runtime/library-directories";
 import * as nodePath from "node:path";
 
 const limits = 16 * 1024 * 1024;
@@ -30,15 +30,19 @@ async function writeExternal(app: App, path: string, edit: (content: string | nu
 /** Prefer the actual Obsidian file when the configured Clipper folder is inside this vault. */
 export async function articleAnnotationPath(app: App, source: string): Promise<string> {
 	if (!/\.(pdf|md)$/i.test(source) || source.split("/").some(p => !p || p === "." || p === "..") || /[\\<>:"|?*\x00-\x1f]/.test(source) || isAnnotationFile(app, source)) throw new Error("原文路径无法用于保存批注");
-	if (!isClipperPath(source)) return source + ".批注.md";
+	const localPath = (file: string) => {
+		const [preferred, legacy] = articleAnnotationNames(file);
+		return app.vault.getAbstractFileByPath(legacy) && !app.vault.getAbstractFileByPath(preferred) ? legacy : preferred;
+	};
+	if (!isClipperPath(source)) return localPath(source);
 	if (!/^@paper-clipper\/[a-f0-9]{64}\/paper(?:\.zh-CN)?\.md$/.test(source)) throw new Error("外部批注来源无效");
 	const directory = requireClipper(app), vault = (app.vault.adapter as { getBasePath?: () => string } | undefined)?.getBasePath?.();
 	if (vault && (clipperVaultFile(vault, directory.root, "_", "paper.md") || nodePath.dirname(vault) === directory.root)) {
 		const paper = await directory.paper(source.split("/")[1]);
 		const local = clipperVaultFile(vault, directory.root, paper.folder, source.split("/")[2]);
-		if (local) return local + ".批注.md";
+		if (local) return localPath(local);
 	}
-	return source + ".批注.md";
+	return directory.annotationPathForSource(source);
 }
 
 export async function readAnnotationDocument(app: App, path: string): Promise<string | null> {

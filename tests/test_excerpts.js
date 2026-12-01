@@ -36,7 +36,7 @@ let n=0;const test=async(name,fn)=>{await fn();console.log("PASS excerpts: "+nam
   const f=fixture(),r=await f.service.createExcerpt(f.selection(),"personal memo"),raw=f.files.get(r.annotationPath).text;
   assert.equal(f.files.get(f.source).text,f.body);assert.equal(r.section,"Results");assert.equal(r.excerpt.context,f.body);assert.equal(r.aiText,"");
   const parsed=readAnnotationRecords(raw,r.annotationPath);assert.deepEqual(parsed.errors,[]);assert.deepEqual(parsed.records[0],r);
-  assert.equal((raw.match(/<!-- agent-dashboard:annotation-start /g)||[]).length,1);assert.ok(!raw.includes("[[Clippings/"));assert.ok(f.writes.every(p=>p===f.source+".批注.md"));
+  assert.equal((raw.match(/<!-- agent-dashboard:annotation-start /g)||[]).length,1);assert.ok(!raw.includes("[[Clippings/"));assert.ok(f.writes.every(p=>p===f.source+".annotations.md"));
  });
  await test("repeat/concurrent saves and fresh service recovery preserve the existing personal edit",async()=>{
   const f=fixture(),[a,b]=await Promise.all([f.service.createExcerpt(f.selection(),"first memo"),f.service.createExcerpt(f.selection(),"second memo")]);assert.equal(a.id,b.id);assert.equal(f.writes.length,1);
@@ -44,6 +44,17 @@ let n=0;const test=async(name,fn)=>{await fn();console.log("PASS excerpts: "+nam
   const reloaded=new AnnotationService(f.app,{}),found=await reloaded.findAnnotationForSelection(f.selection());assert.equal(found.id,a.id);assert.equal(found.manualText,"user edit");
   await reloaded.createExcerpt(f.selection(),"do not overwrite");assert.equal(f.files.get(a.annotationPath).text,saved);assert.equal(f.writes.length,1);
   const second=await reloaded.createExcerpt(f.selection("repeated sentence",f.body.lastIndexOf("repeated sentence")));assert.notEqual(second.id,a.id);
+ });
+ await test("an existing Chinese-suffix file continues to collect notes for its source", async () => {
+  const f = fixture(), previous = fixture();
+  const first = await previous.service.createExcerpt(previous.selection(), "existing memo");
+  const legacy = f.source + ".批注.md";
+  f.files.set(legacy, { file: new TFile(legacy), text: previous.files.get(first.annotationPath).text });
+  assert.equal((await f.service.findAnnotationForSelection(f.selection())).manualText, "existing memo");
+  const next = await f.service.createExcerpt(f.selection("Second"), "new memo");
+  assert.equal(next.annotationPath, legacy);
+  assert.equal(f.files.has(f.source + ".annotations.md"), false);
+  assert.deepEqual(readAnnotationRecords(f.files.get(legacy).text, legacy).records.map(r => r.manualText), ["existing memo", "new memo"]);
  });
  await test("changed text elsewhere, changed positions and missing originals cannot rebind a captured selection",async()=>{
   const f=fixture(),s=f.selection(),r=await f.service.createExcerpt(s);f.files.get(f.source).text=f.body+"changed";const writes=f.writes.length;

@@ -19,8 +19,11 @@ export function setLibraryDirectories(app: object, dirs?: LibraryDirectories): v
 }
 export function noteDirectory(app: object): string { return configured.get(app)?.notes || "wiki"; }
 export function annotationDirectory(app: object): string { return noteDirectory(app) + "/annotations"; }
+export function articleAnnotationNames(source: string): [string, string] {
+	return [source + ".annotations.md", source + ".批注.md"];
+}
 export function isArticleAnnotationPath(file: string): boolean {
-	return /\.(?:md|pdf)\.批注\.md$/i.test(file);
+	return /\.(?:md|pdf)\.(?:annotations|批注)\.md$/i.test(file);
 }
 export function isAnnotationFile(app: object, file: string): boolean {
 	return isArticleAnnotationPath(file) || file.startsWith(annotationDirectory(app) + "/") || file.startsWith("wiki/annotations/");

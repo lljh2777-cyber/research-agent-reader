@@ -37,7 +37,7 @@ let count=0;async function test(name,run){await run();count++;console.log("PASS 
   assert.deepEqual(f.bytes,before);assert.equal(r.section,"PDF 第 2 页（文件页码）");assert.equal(r.excerpt,undefined);assert.equal(r.aiText,"");
   assert.deepEqual(readAnnotationRecords(raw,r.annotationPath).records,[r]);assert.ok(raw.includes("&lt;script&gt;"));assert.ok(!raw.includes("<script>"));assert.ok(!raw.includes("[[papers/"));
   assert.equal((raw.match(/<!-- agent-dashboard:manual-end -->/g)||[]).length,1);assert.deepEqual(readLibraryAnnotations(raw,r.annotationPath,()=>({})).records[0].roles,["original_quote","personal_note"]);
-  assert.equal(f.loads,f.destroyed);assert.ok(f.writes.every(p=>p===f.source+".批注.md"));
+  assert.equal(f.loads,f.destroyed);assert.ok(f.writes.every(p=>p===f.source+".annotations.md"));
  });
  await test("same occurrence is create-only, including concurrent save, response loss and service reload",async()=>{
   const f=fixture(),[a,b]=await Promise.all([f.creator.createExcerpt(f.selection(),"keep"),f.creator.createExcerpt(f.selection(),"other")]);assert.equal(a.id,b.id);assert.equal(f.writes.length,1);

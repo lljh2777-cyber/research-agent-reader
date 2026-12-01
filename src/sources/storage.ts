@@ -22,6 +22,10 @@ export class FileSourceStorage implements SourceStorage {
 		if(await fs.realpath(cursor)!==path.join(await fs.realpath(root),...this.segments(relative)))throw new Error("原文路径解析变化");
 		return {file:cursor,nodes:nodes.join("/")};
 	}
+	async exists(relative: string): Promise<boolean> {
+		try { await this.resolve(relative); return true; }
+		catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+	}
 	async read(relative:string,limit=256*1024):Promise<Uint8Array|null> {
 		let resolved;try{resolved=await this.resolve(relative);}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return null;throw error;}
 		const handle=await fs.open(resolved.file,"r");

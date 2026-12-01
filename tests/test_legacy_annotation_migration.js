@@ -35,7 +35,7 @@ const sourcePath = "papers/example/paper.md", source = "one two three";
 const { id, receipt } = prepareExcerpt({
 	sourcePath, sourceRevision: excerptRevision(source), selectedText: "one", sourceStart: 0, sourceEnd: 3, prefix: "", suffix: " two three",
 }, source);
-const from = "wiki/annotations/" + id + ".md", to = sourcePath + ".批注.md";
+const from = "wiki/annotations/" + id + ".md", to = sourcePath + ".annotations.md";
 const block = new AnnotationService({}, {}).renderRecord({
 	sourcePath, id, annotationPath: from, selectedText: "one", section: "", sourceAnchor: { start: 0, end: 3, prefix: "", suffix: " two three" },
 	excerpt: receipt, manualText: "memo", aiText: "", createdAt: "2026-01-01", updatedAt: "2026-01-01",

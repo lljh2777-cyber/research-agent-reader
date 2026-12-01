@@ -39,7 +39,7 @@ let count = 0; async function check(name, fn) { await fn(); count++; console.log
 		assert.notEqual(zh.id, en.id); const parsed = api.readAnnotationRecords(f.files.get(zh.annotationPath).text, zh.annotationPath); assert.deepEqual(parsed.errors, []); assert.deepEqual(parsed.records[0].bilingual.files, f.doc.selectedFiles);
 		assert.deepEqual(api.readLibraryAnnotations(f.files.get(zh.annotationPath).text, zh.annotationPath, () => ({})).records[0].roles, ["translation_quote", "personal_note"]);
 		await f.service.createAnnotation(selection(f, "zh-CN"), { manualText: "detached annotation" });
-		assert.equal(f.files.get(f.enPath).text, f.en); assert.equal(f.files.get(f.zhPath).text, f.zh); assert.ok(f.writes.every(p => p === f.enPath + ".批注.md" || p === f.zhPath + ".批注.md"));
+		assert.equal(f.files.get(f.enPath).text, f.en); assert.equal(f.files.get(f.zhPath).text, f.zh); assert.ok(f.writes.every(p => p === f.enPath + ".annotations.md" || p === f.zhPath + ".annotations.md"));
 	});
 	await check("unmapped Chinese AI stops before provider; English uses its actual source and separate knowledge", async () => {
 		const f = await make(); await assert.rejects(f.service.generateExplanation(selection(f, "zh-CN"), () => {}), /尚未确认对应英文/); assert.equal(f.calls.length, 0);

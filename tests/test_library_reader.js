@@ -31,19 +31,21 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 	await check("a JATS annotation file can sit beside its article while other unregistered files still fail verification", async () => {
 		const root = articlePath.slice(0, articlePath.lastIndexOf("/"));
 		const extra = (name, directory = false) => ({ ...v, list: async dir => (await v.list(dir)).concat(dir === root ? [{ name, directory }] : []) });
-		assert.equal((await loadJatsSource(extra("article.md.批注.md"), m.packageKey)).manifest.digest, m.digest);
-		await assert.rejects(loadJatsSource(extra("article.md.批注.md", true), m.packageKey), /未登记/);
-		await assert.rejects(loadJatsSource(extra("other.md"), m.packageKey), /未登记/);
+		for (const name of ["article.md.annotations.md", "article.md.批注.md"]) {
+			assert.equal((await loadJatsSource(extra(name), m.packageKey)).manifest.digest, m.digest);
+			await assert.rejects(loadJatsSource(extra(name, true), m.packageKey), /未登记/);
+		}
+		await assert.rejects(loadJatsSource(extra("other.md.annotations.md"), m.packageKey), /未登记/);
 	});
 	await check("per-source annotation documents appear once as annotations across vault folders", async () => {
 		const st = f.storage(), ps = f.storage();
 		const files = ["Clippings/Example/paper.md", "文献/review.md", "文献/Example/paper.zh-CN.md", "笔记/sources/note.md", "Other/letter.md"];
+		const sidecars = files.map((file, i) => file + (i % 2 ? ".批注.md" : ".annotations.md"));
 		for (const [i, sourcePath] of files.entries()) {
 			put(st, sourcePath, "Text");
 			const block = id => `<!-- agent-dashboard:annotation-start ${id} -->\n<!-- agent-dashboard:annotation-meta ${JSON.stringify({ id, sourcePath, selectedText: "Text" })} -->\n<!-- agent-dashboard:annotation-end ${id} -->`;
-			put(st, sourcePath + ".批注.md", block("ann-" + i + "-1") + "\n\n" + block("ann-" + i + "-2"));
+			put(st, sidecars[i], block("ann-" + i + "-1") + "\n\n" + block("ann-" + i + "-2"));
 		}
-		const sidecars = files.map(file => file + ".批注.md");
 		const result = await readPaperLibrary(readonly(st), readonly(ps), { ...options, paperDirectory: "文献", noteDirectory: "笔记", articleAnnotationPaths: sidecars });
 		const objects = result.papers.flatMap(row => row.objects);
 		assert.deepEqual(objects.filter(o => sidecars.includes(o.id)), []);
@@ -51,7 +53,7 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 	});
 	await check("external article annotations use the Clipper directory and reuse the paper inventory", async () => {
 		const paper = { key: f.sha("external"), folder: "Example", title: "External", doi: "", englishDigest: f.sha("Quote"), bilingual: false };
-		const sourcePath = "@paper-clipper/" + paper.key + "/paper.md", sidecar = sourcePath + ".批注.md", id = "ann-outside";
+		const sourcePath = "@paper-clipper/" + paper.key + "/paper.md", sidecar = sourcePath + ".annotations.md", id = "ann-outside";
 		const raw = `<!-- agent-dashboard:annotation-start ${id} -->\n<!-- agent-dashboard:annotation-meta ${JSON.stringify({ id, sourcePath, selectedText: "Quote" })} -->\n<!-- agent-dashboard:annotation-end ${id} -->`;
 		let scans = 0;
 		const clipper = { root: path.resolve("external-directory"), scan: async () => { scans++; return { issues: [], papers: [paper] }; }, text: async () => "Quote",

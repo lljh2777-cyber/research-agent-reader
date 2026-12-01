@@ -46,7 +46,7 @@ orchestration, runtime process handles, and save queues are owned by focused
 services.
 
 Reading-view annotations are stored in a Markdown file named
-`<source filename>.批注.md` alongside each source. Legacy files under `wiki/annotations/` remain readable. Authored Wiki source text links to a stable annotation block ID, while
+`<source filename>.annotations.md` alongside each source. Legacy files under `wiki/annotations/` remain readable. Authored Wiki source text links to a stable annotation block ID, while
 the plugin intercepts normal, Ctrl/Cmd, and Shift clicks for the popover,
 archived knowledge targets, and the underlying annotation document.
 `papers/` 与 `Clippings/` 使用独立批注及原文选区定位，不改写来源文件；重新划选

@@ -7,6 +7,7 @@ import { assetFor } from "../jats/media";
 import { validateJatsProjection } from "../jats/validation";
 import { validateJatsConfirmation,type JatsConfirmation } from "../jats/confirmation";
 import type { SourceStorage } from "./storage";
+import { articleAnnotationNames } from "../runtime/library-directories";
 
 export interface JatsManifest {schemaVersion:1;packageKind:"jats-source";state:"committed";packageKey:string;paperId:string;citekey:string;snapshotId:string;requestId:string;createdAt:string;version:"version_of_record"|"accepted_manuscript";sourceVersionId:string;identity:ResolvedIdentity;projectionId:string;converter:string;capabilities:{pdf:false;body:true;figures:boolean};files:Array<{path:string;sha256:string;byteLength:number}>;digest:string;}
 export const jatsKey=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9][A-Za-z0-9._-]{0,179}$/.test(v)&&v.includes("--jats--");
@@ -30,8 +31,9 @@ async function readJatsFiles(storage:SourceStorage,key:string,expected?:JatsMani
 	if(expected&&manifest.digest!==expected.digest)throw new Error("JATS 原文版本已变化，请重新核对来源");
 	for(const f of manifest.files){const bytes=await storage.read(root+"/"+f.path,f.byteLength);if(!bytes||bytes.length!==f.byteLength||bytesDigest(bytes)!==f.sha256)throw new Error("JATS 原文文件缺失或已修改："+f.path);files.set(f.path,bytes);}
 	const dirs=["","_source","_source/original-assets","images"],allowed=new Set([...manifest.files.map(f=>f.path),"_source/manifest.json",...dirs.filter(Boolean)]);
+	const annotations = articleAnnotationNames("article.md");
 	for (const d of dirs) for (const entry of await storage.list(root + (d ? "/" + d : ""))) {
-		if (!d && !entry.directory && entry.name === "article.md.批注.md") continue;
+		if (!d && !entry.directory && annotations.includes(entry.name)) continue;
 		const p = (d ? d + "/" : "") + entry.name;
 		if (!allowed.has(p) || entry.directory !== dirs.includes(p)) throw new Error("JATS 包包含未登记资源");
 	}

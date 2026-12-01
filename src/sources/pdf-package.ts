@@ -3,6 +3,7 @@ import { decodePdfSourceSnapshot, isLocalPdfSnapshot, pdfSourceVersion, type Pdf
 import { bytesDigest, objectDigest, safeCitekey } from "../papers/identity";
 import { validateSourceConfirmation, type SourceConfirmation } from "../papers/confirmation";
 import type { SourceStorage } from "./storage";
+import { articleAnnotationNames } from "../runtime/library-directories";
 
 export const SOURCE_FILES = ["source.pdf","_source/transaction.json","_source/acquisition.json","_source/validation.json","_source/identity-page.png"] as const;
 export const LOCAL_SOURCE_FILES = ["source.pdf","_source/transaction.json","_source/local.json","_source/validation.json","_source/identity-page.png"] as const;
@@ -35,8 +36,9 @@ export async function loadPdfSource(storage:SourceStorage,key:string):Promise<Pd
 	const values=new Map<string,Uint8Array>();
 	for(const file of manifest.files){const bytes=await storage.read(root+"/"+file.path,file.byteLength);if(!bytes || bytes.length!==file.byteLength || bytesDigest(bytes)!==file.sha256)throw new Error("原文包文件缺失或已修改："+file.path);values.set(file.path,bytes);}
 	const expected=new Set(["source.pdf","_source"]);
+	const annotations = articleAnnotationNames("source.pdf");
 	for (const entry of await storage.list(root)) {
-		if (!entry.directory && entry.name === "source.pdf.批注.md") continue;
+		if (!entry.directory && annotations.includes(entry.name)) continue;
 		if (!expected.has(entry.name)) throw new Error("原文包包含未登记文件");
 	}
 	const inner=new Set(manifest.files.filter(f=>f.path.startsWith("_source/")).map(f=>f.path.slice(8)).concat("manifest.json"));for(const e of await storage.list(root+"/_source"))if(!inner.has(e.name)||e.directory)throw new Error("原文包包含未登记资源");

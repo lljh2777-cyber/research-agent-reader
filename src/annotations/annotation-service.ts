@@ -1472,7 +1472,7 @@ export class AnnotationService {
 		const source = this.app.vault.getAbstractFileByPath(record.sourcePath);
 		if (!isClipperPath(record.sourcePath) && !(source instanceof TFile)) throw new Error("原文已缺失，请先核对来源");
 		const path = await this.articleAnnotationPath(record.sourcePath);
-		if (isClipperPath(record.sourcePath)) await requireClipper(this.app).annotationFilename(record.sourcePath + ".批注.md");
+		if (isClipperPath(path)) await requireClipper(this.app).annotationFilename(path);
 		const current = await readAnnotationDocument(this.app, path);
 		if (current !== null) {
 			const target = { ...record, annotationPath: path };
