@@ -192,6 +192,7 @@ import { ExcerptCurationModal } from "./views/excerpt-curation";
 import { serializeActionRequest } from "./runtime/action-request";
 import type { DashboardActionOptions } from "./actions";
 import { AnnotationPopover } from "./annotations/annotation-popover";
+import { annotationDockTarget, type AnnotationDockTarget } from "./annotations/annotation-pane";
 import { ExcerptBrowser } from "./annotations/excerpt-browser";
 import { AnswerExcerptService } from "./learning/answer-excerpts";
 import { readAnswerExcerptPending } from "./learning/answer-excerpt-pending";
@@ -526,6 +527,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.getPersistence();
 		this.annotationService = new AnnotationService(this.app, this);
 		this.annotationHighlights = this.addChild(new AnnotationHighlights(this.app, path => this.annotationService!.sourceText(path), (record, rect, origin) => this.openAnnotationPopover({record, anchorRect: rect, origin})));
+		this.registerEditorExtension(this.annotationHighlights.editor.extension);
 		this.lastContextFile = this.app.workspace.getActiveFile();
 		const rawSessions = await this.loadSettings();
 		if (Array.isArray(rawSessions) && rawSessions.length) {
@@ -698,12 +700,12 @@ export default class AgentDashboardPlugin extends Plugin {
 	async openSelectionAnnotation(): Promise<void> {
 		if (!this.annotationService) return;
 		try {
-			const origin = this.selectionOrigin();
+			const dockTarget = annotationDockTarget(this.selectionOrigin());
 			const selection = await this.annotationService.captureSelection();
 			const [record, ...historical] = await this.annotationService.findAnnotationsForSelection(selection);
 			this.openAnnotationPopover({
 				anchorRect: selection.anchorRect,
-				selection, record, historical, origin,
+				selection, record, historical, dockTarget,
 			});
 		} catch (error) {
 			new Notice(error instanceof Error ? error.message : String(error));
@@ -733,7 +735,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				}
 			}
 			return { key, aliases };
-		}, (record,anchorRect)=>this.openAnnotationPopover({record,anchorRect}), { profiles:()=>this.getVerifiedProviderProfiles(), resolve:id=>this.paperProfileId(id) });
+		}, (record,anchorRect,origin)=>this.openAnnotationPopover({record,anchorRect,origin}), { profiles:()=>this.getVerifiedProviderProfiles(), resolve:id=>this.paperProfileId(id) });
 		this.inlineReaders.set(pane,pane.start().catch(e=>{ if(!reader.stale)new Notice(String(e)); }));
 		reader.options.signal.addEventListener("abort",()=>this.inlineReaders.delete(pane),{once:true});
 	}
@@ -903,6 +905,7 @@ export default class AgentDashboardPlugin extends Plugin {
 
 	private openAnnotationPopover(options: {
 		origin?: HTMLElement;
+		dockTarget?: AnnotationDockTarget;
 		anchorRect: DOMRect;
 		selection?: AnnotationSelection;
 		record?: AnnotationRecord;
@@ -913,6 +916,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			app: this.app,
 			service: this.annotationService,
 			...options,
+			dockTarget: options.dockTarget ?? annotationDockTarget(options.origin),
 			onArchive: (record) => this.archiveAnnotation(record),
 			onStudyTopic: (subject,origin,passage) => { void this.activateLearningSpace({kind:"topic",subject,origin,passage,materials:{mode:"selected",papers:["source:"+origin.replace(/paper\.zh-CN\.md$/, "paper.md")]}}); },
 			onOpenExcerpt: (record) => this.openExcerptBrowser(record),
@@ -974,8 +978,12 @@ export default class AgentDashboardPlugin extends Plugin {
 			await this.annotationService.openAnnotationDocument(record);
 			return;
 		}
+		const sourceRoot = target.closest<HTMLElement>("[data-agent-annotation-source]");
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		const linkInSource = sourceRoot ? sourceRoot.dataset.agentAnnotationSource === record.sourcePath
+			: view?.file?.path === record.sourcePath && view.contentEl.contains(target);
 		this.openAnnotationPopover({
-			anchorRect: target.getBoundingClientRect(), origin: target,
+			anchorRect: target.getBoundingClientRect(), origin: linkInSource ? target : undefined,
 			record,
 		});
 	}

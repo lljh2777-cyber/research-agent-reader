@@ -5,6 +5,7 @@ import { excerptRevision } from "./excerpt";
 import { pdfHighlightRanges } from "./native-pdf-excerpt";
 import { readAnnotationRecords } from "./annotation-service";
 import { renderedAnnotationRanges } from "./rendered-source-range";
+import { EditorAnnotationHighlights } from "./editor-highlights";
 import type { AnnotationRecord } from "./types";
 
 const SOURCE = "[data-agent-annotation-source]";
@@ -44,6 +45,7 @@ export class AnnotationHighlights extends Component {
 	private timer?: ReturnType<typeof setTimeout>;
 	private version = 0;
 	private stopped = false;
+	readonly editor = new EditorAnnotationHighlights(() => this.schedule(), (record, rect, origin) => this.open(record, rect, origin));
 	constructor(private readonly app: App, private readonly sourceText: (path: string) => Promise<string>,
 		private readonly open: (record: AnnotationRecord, rect: DOMRect, origin: HTMLElement) => void) { super(); }
 	onload(): void {
@@ -58,6 +60,7 @@ export class AnnotationHighlights extends Component {
 		this.registerEvent(this.app.vault.on("delete", changed));
 		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => { this.cache.delete(oldPath); changed(file); this.schedule(); }));
 		this.registerEvent(this.app.workspace.on("layout-change", () => this.schedule()));
+		this.registerEvent(this.app.workspace.on("file-open", () => this.schedule()));
 	}
 	observe(doc: Document): void {
 		if (this.stopped || this.documents.has(doc) || !doc.body) return;
@@ -150,6 +153,8 @@ export class AnnotationHighlights extends Component {
 		const bySource = new Map<string, AnnotationRecord[]>();
 		for (const records of this.cache.values()) for (const record of records) bySource.set(record.sourcePath, [...(bySource.get(record.sourcePath) || []), record]);
 		const texts = new Map<string, string>(), digests = new Map<string,string>();
+		await this.editor.refresh(bySource, this.sourceText, record => markLayers(record, []), () => !this.stopped && version === this.version);
+		if (this.stopped || version !== this.version) return;
 		for (const [doc, observer] of this.documents) {
 			const win = doc.defaultView as PaintWindow | null;
 			if (!win || win.closed) { observer.disconnect(); this.paints.get(doc)?.style.remove(); this.paints.get(doc)?.bands.remove(); this.paints.delete(doc); this.documents.delete(doc); continue; }

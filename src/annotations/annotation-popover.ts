@@ -1,4 +1,4 @@
-import { dockAnnotationPanel } from "./annotation-pane";
+import { dockAnnotationPanel, type AnnotationDockTarget } from "./annotation-pane";
 import { GPT_ANNOTATION_MODELS, gptOptions, supportsGptAnnotations, type GptChoices } from "./gpt-options";
 import type { TopicPassage } from "../learning/entry";
 import { EXPLANATION_DIVIDER } from "./argument-context";
@@ -24,7 +24,7 @@ import type {
 } from "./types";
 
 interface AnnotationPopoverOptions {
-	origin?: HTMLElement;
+	dockTarget?: AnnotationDockTarget;
 	app: App;
 	service: AnnotationService;
 	anchorRect: DOMRect;
@@ -46,7 +46,7 @@ export class AnnotationPopover extends Component {
 	private readonly service: AnnotationService;
 	private readonly anchorRect: DOMRect;
 	private readonly selection?: AnnotationSelection;
-	private readonly origin?: HTMLElement;
+	private readonly dockTarget?: AnnotationDockTarget;
 	private undock?: () => void;
 	private record?: AnnotationRecord;
 	private readonly historical: AnnotationRecord[];
@@ -72,7 +72,7 @@ export class AnnotationPopover extends Component {
 		this.app = options.app;
 		this.service = options.service;
 		this.anchorRect = options.anchorRect;
-		this.origin = options.origin;
+		this.dockTarget = options.dockTarget;
 		this.selection = options.selection;
 		this.record = options.record;
 		this.historical = [...(options.record ? [options.record] : []), ...(options.historical || [])];
@@ -167,27 +167,34 @@ export class AnnotationPopover extends Component {
 		const quote = pdf ? source.selectedText : annotationDisplayText(source.selectedText);
 		title.createEl("strong", { text: quote, attr: { title: quote } });
 		title.createSpan({ text: pdf ? `PDF · 第 ${source.pdfExcerpt!.page} 页` : quoteLabel(source) });
+		header.addEventListener("pointerdown", event => { if (!this.undock) this.startDragging(event); });
+		const target = this.dockTarget;
+		if (target) {
+			const modeLabel = () => this.undock ? "切换为浮窗" : "切换为侧栏";
+			const dock = header.createEl("button", { text: modeLabel(), attr: { type: "button" } });
+			dock.onclick = () => {
+				if (this.undock) {
+					this.undock();
+					this.undock = undefined;
+					this.position();
+				} else {
+					this.stopDragging();
+					this.undock = dockAnnotationPanel(element, target);
+					if (!this.undock) new Notice("原文阅读器已关闭，请从原文重新打开批注");
+				}
+				dock.setText(modeLabel());
+			};
+		}
 		const close = header.createEl("button", { cls: "clickable-icon", attr: { type: "button", "aria-label": "关闭" } });
 		setIcon(close, "x");
 		close.addEventListener("click", () => this.requestClose());
-		header.addEventListener("pointerdown", event => { if (!this.undock) this.startDragging(event); });
-		if (this.origin) {
-			const dock = header.createEl("button", { text: this.undock ? "收起讨论" : "展开讨论", attr: { type: "button" } });
-			dock.onclick = () => {
-				if (this.undock) { this.undock(); this.undock = undefined; this.position(); }
-				else {
-					this.undock = dockAnnotationPanel(element, this.origin!);
-					if (this.undock) element.querySelectorAll<HTMLDetailsElement>(".agent-annotation-ai-preview details").forEach(item => { item.open = true; });
-				}
-				dock.setText(this.undock ? "收起讨论" : "展开讨论");
-			};
-		}
-		if (this.selection?.linkSelectionExpanded) element.createDiv({ cls: "agent-annotation-caption", text: "已选取完整的链接或格式文字" });
+		const body = element.createDiv({ cls: "agent-annotation-body" });
+		if (this.selection?.linkSelectionExpanded) body.createDiv({ cls: "agent-annotation-caption", text: "已选取完整的链接或格式文字" });
 
 		const records = [baseline, ...this.historical].filter((r): r is AnnotationRecord => Boolean(r));
 		const distinct = records.filter((r, i) => records.findIndex(other => other.id === r.id && other.annotationPath === r.annotationPath) === i);
 		if (distinct.length > 1) {
-			const label = element.createEl("label", { cls: "agent-annotation-history" });
+			const label = body.createEl("label", { cls: "agent-annotation-history" });
 			label.createSpan({ text: "已有多条记录" });
 			const picker = label.createEl("select");
 			distinct.forEach((record, i) => {
@@ -203,13 +210,15 @@ export class AnnotationPopover extends Component {
 			});
 		}
 
-		const note = element.createEl("textarea", { cls: "agent-annotation-editor", attr: { rows: "2", placeholder: "写下个人批注…", "aria-label": "个人批注", maxlength: "10000" } });
+		const noteField = body.createEl("label", { cls: "agent-annotation-note" });
+		noteField.createSpan({ text: "个人批注" });
+		const note = noteField.createEl("textarea", { cls: "agent-annotation-editor", attr: { rows: "3", "aria-label": "个人批注", maxlength: "10000" } });
 		note.value = baseline?.manualText || "";
-		const actions = element.createDiv({ cls: "agent-annotation-actions" });
+		const actions = body.createDiv({ cls: "agent-annotation-actions" });
 		const excerpt = baseline ? listedExcerpt(baseline) : false;
 		const detail = actions.createEl("button", { text: "AI解释", attr: { type: "button", "aria-expanded": "false" } });
 
-		const explanationPanel = element.createDiv({ cls: "agent-annotation-explanation" });
+		const explanationPanel = body.createDiv({ cls: "agent-annotation-explanation" });
 		explanationPanel.hidden = !baseline?.aiText;
 		detail?.setAttribute("aria-expanded",String(!explanationPanel.hidden));
 		let ai: HTMLTextAreaElement | undefined, generate: HTMLButtonElement | undefined;
@@ -217,7 +226,6 @@ export class AnnotationPopover extends Component {
 		let preview: HTMLDivElement | undefined, editAI: HTMLButtonElement | undefined;
 		let editingAI = false, renderedAI = "", showContext = false;
 		{
-			question = explanationPanel.createEl("input",{type:"text",placeholder:"对这段话有什么疑问？",attr:{"aria-label":"批注提问",maxlength:"1200"}});
 			ai = explanationPanel.createEl("textarea", { cls: "agent-annotation-editor", attr: { rows: "4", maxlength: "24000", "aria-label": "AI 解释", placeholder: "生成后可在此修改解释" } });
 			ai.value = baseline?.aiText || "";
 			ai.hidden = true;
@@ -225,13 +233,15 @@ export class AnnotationPopover extends Component {
 			const aiActions = explanationPanel.createDiv({ cls: "agent-annotation-actions" });
 			editAI = aiActions.createEl("button", { text: "编辑解释", attr: { type: "button" } });
 			expand = aiActions.createEl("button",{text:"展开上下文解释",attr:{type:"button"}});
-			generate = aiActions.createEl("button", { text: ai.value ? "重新生成" : "生成解释", attr: { type: "button" } });
+			const followup = explanationPanel.createDiv({ cls: "agent-annotation-followup" });
+			question = followup.createEl("input", { type: "text", placeholder: "对这段话有什么疑问？", attr: { "aria-label": "批注提问", maxlength: "1200" } });
+			generate = followup.createEl("button", { text: ai.value ? "继续追问" : "生成解释", attr: { type: "button" } });
 		}
-		const info = element.createDiv({ cls: "agent-annotation-caption", attr: { role: "status" } });
+		const info = body.createDiv({ cls: "agent-annotation-caption", attr: { role: "status" } });
 		info.hidden = true;
 		const showMessage = (message: string) => { info.hidden = !message; info.setText(message); this.position(); };
 		if (baseline || source.bilingual || this.onStudyTopic) {
-			const details = element.createEl("details", { cls: "agent-annotation-details" });
+			const details = body.createEl("details", { cls: "agent-annotation-details" });
 			details.createEl("summary", { text: source.bilingual ? "来源与原文" : "更多" });
 			if (this.onStudyTopic && !pdf) {
 				const learn = details.createEl("button", { text: "以选句开始主题学习", attr: { type: "button" } });
@@ -365,13 +375,13 @@ export class AnnotationPopover extends Component {
 				if (isCurrent()) { generating = false; this.cancelGeneration = null; refresh(); }
 			}
 		};
-		const gptPanel = explanationPanel.createDiv({ cls: "agent-annotation-gpt-options" });
-		const advanced = explanationPanel.createEl("details");
-		advanced.createEl("summary", {text: "更多模型设置"});
+		const advanced = explanationPanel.createEl("details", { cls: "agent-annotation-details agent-annotation-model-settings" });
+		advanced.createEl("summary", { text: "本次模型设置" });
 		const retryProfile = advanced.createEl("select", { attr: { "aria-label": "本次批注使用的模型" } });
 		retryProfile?.createEl("option", { value: "", text: "使用批注默认模型" });
 		const profiles = this.service.explanationProfiles?.() || [];
 		for (const profile of profiles) retryProfile?.createEl("option", { value: profile.id, text: profile.name + " · " + profile.model });
+		const gptPanel = advanced.createDiv({ cls: "agent-annotation-gpt-options" });
 		const tuning = advanced.createDiv({ cls: "agent-annotation-gpt-options" });
 		const selectField = (label: string, parent = tuning) => {
 			const field = parent.createEl("label");
@@ -380,7 +390,7 @@ export class AnnotationPopover extends Component {
 		};
 		const model = selectField("GPT 模型", gptPanel), speed = selectField("处理速度");
 		const brief = selectField("简短释义思考强度"), expanded = selectField("展开解释思考强度");
-		const searchLabel = gptPanel.createEl("label");
+		const searchLabel = gptPanel.createEl("label", { cls: "agent-annotation-search-option" });
 		const search = searchLabel.createEl("input", { type: "checkbox" });
 		searchLabel.createSpan({ text: "本次允许 OpenAI 联网搜索" });
 		const fill = (select: HTMLSelectElement, values: readonly string[], preferred: string, labels: Record<string,string> = {}) => {
@@ -541,8 +551,6 @@ export class AnnotationPopover extends Component {
 			if (this.undock || !this.element) return;
 			const margin = 12;
 			const gap = 10;
-			const width = Math.min(352, window.innerWidth - margin * 2);
-			this.element.style.width = `${Math.max(0, width)}px`;
 			const box = this.element.getBoundingClientRect();
 			if (this.manualPosition) {
 				const next = this.clampPosition(

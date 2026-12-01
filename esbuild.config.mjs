@@ -5,7 +5,7 @@ const watch = process.argv.includes("--watch");
 const buildOptions = {
 	entryPoints: ["src/main.ts"],
 	bundle: true,
-	external: ["obsidian", "electron"],
+	external: ["obsidian", "electron", "@codemirror/state", "@codemirror/view"],
 	format: "cjs",
 	platform: "node",
 	target: "es2020",

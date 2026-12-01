@@ -47,7 +47,7 @@ export class InlinePaperReading {
 	private renderer = new Component();
 	constructor(readonly reader: BilingualReader, toolbar: HTMLElement, private annotations: AnnotationService,
 		private workspace: ReadingWorkspaceService, private canonical: () => Promise<{ key: string; aliases: string[] }>,
-		private edit: (record: AnnotationRecord, rect: DOMRect) => void,
+		private edit: (record: AnnotationRecord, rect: DOMRect, origin: HTMLElement) => void,
 		private models: { profiles(): {id:string;name:string;model:string}[]; resolve(id?:string):string }) {
 		this.profileSelect = toolbar.createEl("select",{attr:{"aria-label":"本篇论文的阅读模型",title:"本篇论文后续回答使用的 API"}});
 		this.profileSelect.createEl("option",{value:"",text:"选择阅读模型"});
@@ -341,7 +341,7 @@ export class InlinePaperReading {
 		}
 		for(const r of this.notes) {
 			const place=this.notePlace(r);if(!place || indexed.has(r.id) && !r.manualText && !r.aiText)continue;
-			const b=button(this.mount(place),"批注 · "+annotationDisplayText(r.selectedText).slice(0,22),()=>this.edit(r,b.getBoundingClientRect()),"rar-note-chip");
+			const b=button(this.mount(place),"批注 · "+annotationDisplayText(r.selectedText).slice(0,22),()=>this.edit(r,b.getBoundingClientRect(),place.element),"rar-note-chip");
 		}
 		if(this.composer)this.renderForm(this.mount(this.composer.place),this.composer);
 	}

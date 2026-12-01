@@ -1,18 +1,32 @@
-/** Keep both readers mounted so temporary discussion never recreates their document state. */
-export function dockAnnotationPanel(panel: HTMLElement, origin: HTMLElement): (() => void) | undefined {
+export interface AnnotationDockTarget {
+	content: HTMLElement;
+	other?: HTMLElement | null;
+	scroller: HTMLElement | null;
+	visibleRange?: Range;
+}
+
+/** Capture the reading surface before Markdown reflow or PDF virtualization replaces the selected text node. */
+export function annotationDockTarget(origin?: HTMLElement): AnnotationDockTarget | undefined {
+	if (!origin) return;
 	const content = origin.closest<HTMLElement>(".view-content");
 	if (!content) return;
 	const workspace = origin.closest<HTMLElement>(".agent-bilingual-workspace, .agent-dashboard-mineru-workspace");
 	const other = workspace && [...workspace.children].find((child): child is HTMLElement =>
 		child instanceof HTMLElement && child.tagName === "SECTION" && !child.contains(origin));
-	const container = content.parentElement;
-	if (!container) return;
-	// Narrowing a native Markdown page can wrap everything above the selected sentence.
 	const scroller = origin.closest<HTMLElement>(".cm-scroller, .markdown-preview-view, .agent-bilingual-scroll, .agent-dashboard-mineru-markdown-scroll");
 	const selected = origin.ownerDocument.getSelection();
 	const range = selected?.rangeCount && !selected.isCollapsed ? selected.getRangeAt(0).cloneRange() : undefined;
 	const visibleRange = range && origin.contains(range.commonAncestorContainer) ? range : undefined;
-	const top = visibleRange?.getBoundingClientRect().top;
+	return { content, other, scroller, visibleRange };
+}
+
+/** Keep both readers mounted so temporary discussion never recreates their document state. */
+export function dockAnnotationPanel(panel: HTMLElement, target: AnnotationDockTarget): (() => void) | undefined {
+	const { content, other, scroller, visibleRange } = target;
+	const container = content.parentElement;
+	if (!container || !content.isConnected || (other && !content.contains(other))) return;
+	const top = visibleRange && !visibleRange.collapsed && content.contains(visibleRange.commonAncestorContainer)
+		? visibleRange.getBoundingClientRect().top : undefined;
 	const scrolls = other ? [other, ...other.querySelectorAll<HTMLElement>(".agent-bilingual-scroll, .agent-dashboard-mineru-markdown-scroll, .agent-dashboard-mineru-reference-body")].filter(el => el.scrollHeight > el.clientHeight).map(el => [el, el.scrollTop] as const) : [];
 	if (other) other.classList.add("rar-annotation-covered");
 	else content.classList.add("rar-annotation-document-half");
@@ -31,20 +45,22 @@ export function dockAnnotationPanel(panel: HTMLElement, origin: HTMLElement): ((
 	resize.observe(other || content);
 	window.addEventListener("resize", position);
 	position();
+	let scrollFrame: number | undefined;
 	if (!other && scroller && visibleRange && top !== undefined) {
-		requestAnimationFrame(() => {
-			if (panel.isConnected && content.classList.contains("rar-annotation-document-half") && visibleRange.startContainer.isConnected) {
+		scrollFrame = requestAnimationFrame(() => {
+			if (panel.isConnected && !visibleRange.collapsed && scroller.contains(visibleRange.commonAncestorContainer)) {
 				scroller.scrollTop += visibleRange.getBoundingClientRect().top - top;
 			}
 		});
 	}
 	return () => {
+		if (scrollFrame !== undefined) cancelAnimationFrame(scrollFrame);
 		resize.disconnect();
 		window.removeEventListener("resize", position);
 		other?.classList.remove("rar-annotation-covered");
 		content.classList.remove("rar-annotation-document-half");
 		for (const [el, top] of scrolls) el.scrollTop = top;
 		panel.classList.remove("rar-annotation-docked");
-		panel.style.removeProperty("height");
+		for (const key of ["left", "top", "width", "height"]) panel.style.removeProperty(key);
 	};
 }

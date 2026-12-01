@@ -154,6 +154,35 @@ let count = 0; const check = async (name, fn) => { await fn(); count++; console.
   assert.equal(annotationHighlightRanges([d.block], "prefix " + raw + "\n" + raw,r).length,0);
   assert.equal(annotationHighlightRanges([d.block],raw,{...r, sourcePath:"x", color: undefined}).length,0);
  });
+ await check("editor reading marks use saved source offsets, combine colors and disappear for changed text", async () => {
+  const { markLayers } = loadReading("annotations/annotation-highlights.ts", { obsidian: { ...mocks.obsidian, Component: class {} } });
+  const { editorDecorations } = loadReading("annotations/editor-highlights.ts", mocks);
+  const source = "Title\r\n\r\nUse [UMAP](https://example.invalid) here.", selectedText = "UMAP", start = source.indexOf(selectedText);
+  const r = { id: "test-ai", selectedText, aiText: "explanation", annotationMarkedAt: "2026-11-27", excerpt: excerptRevision(source),
+   color: "green", excerptMarkedAt: "2026-11-28", sourceAnchor: { start, end: start + 4, prefix: source.slice(0,start), suffix: source.slice(start + 4) } };
+  const editor = source.replace(/\r\n/g, "\n"), render = (text, doc, records) => editorDecorations(text, doc, records, record => markLayers(record, []));
+  const path = "Clippings/crlf.md", f = memory(source, path);
+  globalThis.window = { getSelection: () => null };
+  f.app.workspace = { getActiveViewOfType: () => ({ file: f.files.get(path).file, editor: {
+   getValue: () => editor, getSelection: () => selectedText,
+   listSelections: () => [{ anchor: { line: 2, ch: 5 }, head: { line: 2, ch: 9 } }],
+   posToOffset: p => editor.indexOf("Use") + p.ch
+  } }) };
+  const selection = await f.service.captureSelection();
+  assert.equal(selection.sourceStart, source.indexOf("[UMAP]"));
+  const saved = await f.service.saveSelectionAnnotation(selection, { manualText: "note", mark: "annotation" });
+  const savedMark = render(source, editor, [saved]).iter();
+  assert.equal(editor.slice(savedMark.from,savedMark.to), saved.selectedText);
+  const result = render(source, editor, [r]).iter();
+  assert.deepEqual([result.from,result.to],[editor.indexOf(selectedText),editor.indexOf(selectedText)+4]);
+  assert.ok(result.value.spec.class.includes("rar-editor-personal"));
+  assert.ok(result.value.spec.attributes.style.includes("--rar-mark-green"));
+  assert.equal(result.value.spec.attributes["data-rar-mark-id"],"test-ai");
+  const aiOnly = render(source, editor, [{ ...r, color: undefined }]).iter().value;
+  assert.ok(aiOnly.spec.attributes.style.includes("--rar-mark-personal"));
+  assert.equal(render(source, editor+"!", [r]).size, 0);
+  assert.equal(render(source+"!", editor+"!", [r]).size, 0);
+ });
  await check("paragraph across links, footnotes, Unicode and soft line breaks keeps exact source and round trips", async () => {
   const raw = "😀 Before [linked **words**](https://example.invalid/a_(b)) and [[wiki/methods/item|方法]]\nwith evidence[^author-key].";
   const content = "# Article\n\n" + raw + "\n\n[^author-key]: Reference\n", d = dom(["😀 Before ", "linked ", "words", " and ", "方法", "\nwith evidence", { foot: "[7]" }, "."]), f = memory(content);
