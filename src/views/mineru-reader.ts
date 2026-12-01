@@ -194,6 +194,7 @@ export class MineruReaderView extends ItemView {
 	private refreshTabTitle(): void {
 		(this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
 	}
+	hasReadingContent(): boolean { return !!this.readerPackage; }
 
 	getIcon(): string {
 		return "book-open-text";

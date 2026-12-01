@@ -66,6 +66,7 @@ export class ReadingWorkspaceView extends ItemView {
 	constructor(leaf: WorkspaceLeaf, private readonly plugin: AgentDashboardPlugin) { super(leaf); }
 	getViewType(): string { return READING_VIEW_TYPE; }
 	getReadingDomain(): ReadingDomain { return this.domain; }
+	hasReadingContent(): boolean { return !!this.session && this.session.source.kind !== "code" && readingCategory(this.session) === "reading"; }
 	getDisplayText(): string { return (this.domain === "code" ? "代码分析" : "论文深读") + (this.session ? " · " + readingTitle(this.session) : ""); }
 	getIcon(): string { return this.domain === "code" ? "code-xml" : "book-open"; }
 	getState(): Record<string, unknown> { return { sessionId: this.sessionId, domain: this.domain }; }

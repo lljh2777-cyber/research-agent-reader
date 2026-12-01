@@ -13,6 +13,8 @@ import { recentReading, readingTitle } from "../reading/catalog";
 import type { ReadingWorkspaceService } from "../reading/workspace";
 import { dashboardTaskTitle } from "../services/dashboard-presentation";
 import { renderIngestProgress } from "./ingest-progress";
+import { ReadingHeatmap } from "./reading-heatmap";
+import { readingLanguageHint } from "../reader/reading-file-tree";
 
 interface DashboardHost extends PluginHost {
 	subscribeTaskRuns?(listener: (progressOnly?: boolean) => void): () => void;
@@ -47,6 +49,7 @@ interface DashboardHost extends PluginHost {
 
 interface ResumeEntry {
 	title: string;
+	position: string;
 	time: number;
 	open(): Promise<unknown>;
 }
@@ -58,6 +61,11 @@ export class DashboardView extends ItemView {
 	private readonly stoppingRunIds = new Set<string>();
 	private resume?: HTMLButtonElement;
 	private resumeTitle?: HTMLElement;
+	private resumePosition?: HTMLElement;
+	private heatmap?: ReadingHeatmap;
+	private failure?: HTMLElement;
+	private openedAt = 0;
+	private seenFailure = "";
 	private progress?: HTMLElement;
 	private history?: HTMLDetailsElement;
 	private historyRows?: HTMLElement;
@@ -69,6 +77,7 @@ export class DashboardView extends ItemView {
 	getIcon(): string { return "layout-dashboard"; }
 
 	async onOpen(): Promise<void> {
+		this.openedAt = Date.now();
 		this.renderDashboard();
 		this.unsubscribeTasks = this.plugin.subscribeTaskRuns?.(progressOnly => {
 			if (progressOnly) this.refreshIngestProgress();
@@ -97,6 +106,9 @@ export class DashboardView extends ItemView {
 		this.reading = undefined;
 		this.resume = undefined;
 		this.resumeTitle = undefined;
+		this.resumePosition = undefined;
+		this.heatmap = undefined;
+		this.failure = undefined;
 		this.progress = undefined;
 		this.history = undefined;
 		this.historyRows = undefined;
@@ -113,10 +125,14 @@ export class DashboardView extends ItemView {
 		header.createSpan({ cls: "agent-dashboard-vault-chip", text: this.app.vault.getName() });
 
 		const main = shell.createEl("main", { cls: "agent-dashboard-home" });
+		this.resume = main.createEl("button", { cls: "agent-dashboard-resume", attr: { type: "button" } });
+		this.resume.createSpan({ cls: "agent-dashboard-resume-label", text: "继续阅读" });
+		this.resumeTitle = this.resume.createSpan("agent-dashboard-resume-title");
+		this.resumePosition = this.resume.createSpan("rar-resume-position");
+		this.refreshResume();
 		const actions = main.createEl("nav", { cls: "agent-dashboard-primary-actions", attr: { "aria-label": "工作台入口" } });
 		for (const [id, label, icon, open] of [
 			["paper-library", "文献库", "library-big", () => this.plugin.activatePaperLibrary()],
-			["learning-space", "阅读空间", "book-open", () => this.plugin.activateLearningSpace({ kind: "document" })],
 			["topic-learning", "主题学习", "git-branch", () => this.plugin.activateLearningSpace({ kind: "topic" })],
 		] as const) {
 			const button = actions.createEl("button", { cls: "agent-dashboard-action-button is-primary", attr: { type: "button", "data-action-id": id } });
@@ -125,17 +141,19 @@ export class DashboardView extends ItemView {
 			button.onclick = () => { void this.navigate(button, open); };
 		}
 
-		this.resume = main.createEl("button", { cls: "agent-dashboard-resume", attr: { type: "button" } });
-		this.resume.createSpan({ cls: "agent-dashboard-resume-label", text: "继续阅读" });
-		this.resumeTitle = this.resume.createSpan("agent-dashboard-resume-title");
-		this.refreshResume();
-
+		this.heatmap = new ReadingHeatmap(main);
+		this.refreshReadingTime();
 		this.progress = main.createDiv("ingest-progress");
+		this.failure = main.createDiv("rar-task-failure");
 		this.history = main.createEl("details", { cls: "agent-dashboard-history" });
 		this.history.createEl("summary", { text: "任务记录" });
 		this.historyRows = this.history.createDiv("agent-dashboard-table-list");
 		this.history.ontoggle = () => this.refreshHistory();
 		this.refreshTasks();
+	}
+
+	refreshReadingTime(): void {
+		if (this.plugin.settings.readingTime) this.heatmap?.refresh(this.plugin.settings.readingTime);
 	}
 
 	private async navigate(button: HTMLButtonElement, open: () => Promise<unknown>): Promise<void> {
@@ -153,32 +171,50 @@ export class DashboardView extends ItemView {
 		for (const [key, progress] of Object.entries(this.plugin.settings.clipperProgress || {})) {
 			const time = Date.parse(progress?.date);
 			if (progress?.title && time > (latest?.time || 0)) {
-				latest = { title: progress.title, time, open: () => this.plugin.openClippedPaper(key) };
+				const layout = progress.layout === "bilingual" || (!progress.layout && progress.position) ? "中英对照"
+					: progress.layout === "zh-CN" ? "中文 MD" : progress.layout === "en" ? "英文 MD" : "";
+				const position = [layout, progress.section === "正文" ? "" : progress.section].filter(Boolean).join(" · ");
+				latest = { title: progress.title, position, time, open: () => this.plugin.openClippedPaper(key) };
 			}
 		}
 		for (const [path, place] of Object.entries(this.plugin.settings.paperReadingPlaces || {})) {
 			if (!(place?.updated > (latest?.time || 0))) continue;
 			const file = this.app.vault.getFileByPath(path);
 			if (!file) continue;
-			const metadataTitle = this.app.metadataCache.getFileCache(file)?.frontmatter?.title;
+			const cache = this.app.metadataCache.getFileCache(file);
+			const metadataTitle = cache?.frontmatter?.title;
 			const folder = file.parent?.name === "_extraction" ? file.parent.parent : file.parent;
 			const fallback = /^(paper(?:\.zh-CN)?|article|source)$/i.test(file.basename) ? folder?.name || file.basename : file.basename;
 			const title = typeof metadataTitle === "string" && metadataTitle.trim() || fallback;
-			latest = { title, time: place.updated, open: () => this.plugin.openSavedPaperFile(path) };
+			let position: string;
+			if (place.split) position = place.split.mode === "bilingual" ? "中英对照" : "MD 与 PDF 对照 · PDF 第 " + place.split.pdfPage + " 页";
+			else if (place.reference) position = place.reference.bilingual ? "中英对照" : place.reference.mode === "visuals" ? "正文与配图" : "正文与 PDF 对照";
+			else if (/\.pdf$/i.test(path)) position = place.page ? "PDF · 第 " + place.page + " 页" : "PDF";
+			else {
+				const lang = readingLanguageHint(path);
+				const format = lang === "zh-CN" ? "中文 MD" : lang === "en" || path.endsWith("/paper.md") ? "英文 MD" : "Markdown";
+				const line = place.line;
+				const heading = typeof line === "number" && cache?.headings?.filter(h => h.position.start.line <= line).pop();
+				position = heading ? format + " · " + heading.heading : format;
+			}
+			latest = { title, position, time: place.updated, open: () => this.plugin.openSavedPaperFile(path) };
 		}
 		if (this.reading) {
 			for (const session of recentReading(this.reading.repository.sessions.values(), "reading", false, "paper")) {
 				const time = Date.parse(session.lastOpenedAt || session.updatedAt);
 				if (time > (latest?.time || 0)) latest = {
 					title: readingTitle(session), time,
+					position: ["论文带读", session.nodes.find(node => node.id === session.ui.selectedId)?.title].filter(Boolean).join(" · "),
 					open: () => this.plugin.activateLearningSpace({ kind: "document", reading: { sessionId: session.id } }),
 				};
 			}
 		}
 		button.hidden = !latest;
+		button.parentElement?.classList.toggle("has-resume", Boolean(latest));
 		const entry = latest;
 		if (entry) {
 			this.resumeTitle.setText(entry.title);
+			if (this.resumePosition) { this.resumePosition.setText(entry.position); this.resumePosition.hidden = !entry.position; }
 			button.title = entry.title;
 		}
 		button.onclick = entry ? () => { void this.navigate(button, entry.open); } : null;
@@ -189,8 +225,22 @@ export class DashboardView extends ItemView {
 		const run = this.plugin.getRunningTaskRun("paper-ingest");
 		renderIngestProgress(this.progress, run, {
 			stop: () => { if (run) this.requestStopRun(run); },
+			review: () => { if (run) this.focusIntakeConfirmation(run.id); },
 			stopping: Boolean(run && this.stoppingRunIds.has(run.id)),
 		});
+	}
+
+	private focusIntakeConfirmation(id: string): void {
+		const docs = new Set<Document>([this.contentEl.ownerDocument, document]);
+		this.app.workspace.iterateAllLeaves(leaf => docs.add(leaf.view.containerEl.ownerDocument));
+		for (const doc of docs) {
+			const panel = Array.from(doc.querySelectorAll<HTMLElement>("[data-ingest-confirmation]")).find(el => el.dataset.ingestConfirmation === id);
+			if (!panel) continue;
+			doc.defaultView?.focus();
+			panel.querySelector<HTMLElement>("input, select, button:not(:disabled)")?.focus();
+			return;
+		}
+		new Notice("正在准备文献核对窗口，就绪后会自动打开");
 	}
 
 	private refreshTasks(): void {
@@ -201,6 +251,20 @@ export class DashboardView extends ItemView {
 		}
 		this.refreshIngestProgress();
 		const runs = this.plugin.getTaskRuns();
+		const intake = runs.find(run => run.actionId === "paper-ingest");
+		if (this.failure) {
+			const box = this.failure;
+			box.empty();
+			box.hidden = !intake || intake.status !== "failed" || !(Date.parse(intake.finishedAt) >= this.openedAt) || intake.id === this.seenFailure;
+			if (!box.hidden && intake) {
+				box.createSpan({ text: "入库失败", attr: { role: "status" } });
+				box.createEl("button", { text: "查看原因", attr: { type: "button" } }).onclick = () => {
+					this.seenFailure = intake.id;
+					box.hidden = true;
+					this.openTaskResult(intake);
+				};
+			}
+		}
 		this.history.hidden = runs.length === 0;
 		this.refreshHistory(runs);
 	}

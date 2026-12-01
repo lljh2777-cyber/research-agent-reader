@@ -1,5 +1,5 @@
 import { LibraryAttentionList, type PendingCenterHost } from "./pending-center";
-import { FuzzySuggestModal, ItemView, type TFile, type WorkspaceLeaf } from "obsidian";
+import { FuzzySuggestModal, ItemView, Modal, type TFile, type WorkspaceLeaf } from "obsidian";
 import { associationLabel, filterLibrary, LibraryBrowserController, libraryRowContext, paperStateLabel, sourceFormatLabel, type LibraryFilter } from "../library/browser";
 import type { LibraryReadResult } from "../library/reader";
 import type { LibraryObjectSummary, LibraryPaper } from "../library/types";
@@ -11,6 +11,7 @@ import { renderBibliography } from "./bibliography";
 import { renderManualBibliography } from "./manual-bibliography";
 import { continuationBlockReason } from "../library/paper-continuation";
 import { paperReadingFiles } from "../reader/paper-files";
+import { clipperDirectory } from "../library/clipper";
 
 export const PAPER_LIBRARY_VIEW_TYPE = "research-paper-library";
 export interface PaperLibraryHost extends ReadingStateHost, PendingCenterHost {
@@ -219,34 +220,56 @@ export class PaperLibraryView extends ItemView {
 		detail.createEl("h2", { text: paper.title });
 		detail.createEl("p", { text: `${libraryRowContext(paper)} · ${associationLabel(paper)} · ${paperStateLabel(paper.readingState)}`, cls: "rar-library-muted" });
 		const files = paperReadingFiles(paper), busy = this.browser.busy || Boolean(this.action) || this.editingRecord;
-		if (files.length) {
+		const reason = continuationBlockReason(paper, data);
+		const manual = paper.objects.find(item => item.kind === "record" && item.manualBibliography);
+		const metadataOnly = !files.length && paper.objects.some(item => item.kind === "record") && !paper.objects.some(item => item.source);
+		const notReady = busy || this.browser.state.phase !== "ready";
+		if (files.length || metadataOnly) {
 			const links = detail.createDiv("rar-library-actions");
-			this.button(links, "阅读", () => { void this.run(signal => this.host.openLibraryPaper(paper, signal)); }).disabled = busy;
-			for (const file of files) {
-				const button = this.button(links, file.label, () => { void this.run(signal => this.host.openLibraryPaper(paper, signal, file.path)); });
-				button.title = file.path; button.disabled = busy;
+			const primary = files.length
+				? this.button(links, "阅读", () => { void this.run(signal => this.host.openLibraryPaper(paper, signal)); })
+				: this.button(links, "获取全文", () => { void this.run(signal => manual ? this.host.queryManualPaper(manual, signal) : this.host.continuePaperIntake(paper, "fulltext", signal)); });
+			primary.addClass("mod-cta");
+			const blocked = metadataOnly && (manual ? paper.association === "conflict" : Boolean(reason));
+			primary.disabled = notReady || blocked;
+			if (metadataOnly && manual) primary.title = "先核对书目信息，再获取全文";
+			if (blocked && reason) {
+				primary.title = reason;
+				detail.createEl("p", { text: reason, cls: "rar-library-warning" });
+			}
+			if (files.length && files.every(file => file.item.source?.format === "pdf") && paper.association !== "conflict") {
+				const clip = this.button(links, "获取 Markdown", () => this.openClipperHandoff(paper));
+				clip.title = "使用 Paper Clipper 保存论文网页";
+				clip.disabled = notReady;
+			}
+			const formats = [...new Set(files.map(file => file.label))];
+			if (formats.length > 1) {
+				for (const label of formats) {
+					const file = files.find(item => item.label === label)!;
+					const button = this.button(links, label, () => { void this.run(signal => this.host.openLibraryPaper(paper, signal, file.path)); });
+					button.title = file.path; button.disabled = notReady;
+				}
 			}
 		}
 		const identifiers = [...Object.entries(paper.identifiers).map(([key, value]) => `${key.toUpperCase()}：${value}`), ...(paper.citekey ? [`citekey：${paper.citekey}`] : [])];
 		if (identifiers.length) detail.createEl("p", { text: identifiers.join(" · "), cls: "rar-library-identifiers" });
 		const bibliography = paper.objects.find(item => item.kind === "record" && item.bibliography)?.bibliography;
 		if (bibliography) renderBibliography(detail, bibliography);
-		const manual = paper.objects.find(item => item.kind === "record" && item.manualBibliography);
 		if (manual?.manualBibliography) {
 			renderManualBibliography(detail, manual.manualBibliography);
 			const query = this.button(detail, "重新查询书目信息", () => { void this.run(signal => this.host.queryManualPaper(manual, signal)); });
 			query.disabled = this.browser.busy || Boolean(this.action) || this.editingRecord || this.browser.state.phase !== "ready" || paper.association === "conflict";
 		}
 		for (const diagnostic of data.diagnostics.filter(item => paper.diagnosticIds.includes(item.id))) detail.createEl("p", { text: diagnostic.message, cls: "rar-library-warning" });
-		const intake = detail.createEl("section", { cls: "rar-library-section", attr: { "aria-label": "补充原文与继续处理" } });
-		intake.createEl("h3", { text: "补充原文与继续处理" });
-		const reason = continuationBlockReason(paper, data);
+		const intake = detail.createEl("details", { cls: "rar-library-section", attr: { "aria-label": "补充原文与继续处理" } });
+		intake.createEl("summary", { text: "补充原文与继续处理" });
 		intake.createEl("p", { text: reason || "沿用已保存的书目信息。可添加原文，或在下一窗口继续此文献的获取、核对与登记。", cls: "rar-library-muted" });
 		const actions = intake.createDiv("rar-library-actions");
 		if (paper.paperId && paper.association !== "conflict" && paper.objects.some(item => item.kind === "record")) {
 			this.button(actions, "原位关联库内 PDF", () => this.pickPdf(paper)).disabled = busy;
 		}
 		for (const [kind, label] of [["fulltext", "查找全文 / 继续获取"], ["local", "添加本地 PDF / 恢复登记"]] as const) {
+			if (metadataOnly && kind === "fulltext") continue;
 			const button = this.button(actions, label, () => { void this.run(signal => this.host.continuePaperIntake(paper, kind, signal)); });
 			button.disabled = Boolean(reason) || this.browser.busy || Boolean(this.action) || this.editingRecord || this.browser.state.phase !== "ready";
 		}
@@ -259,6 +282,24 @@ export class PaperLibraryView extends ItemView {
 			for (const item of objects) this.renderObject(section, item, paper);
 		}
 		if (paper.objects.every(item => item.kind === "record")) detail.createEl("p", { text: manual ? "已保存人工条目，尚无已核验的书目信息或关联原文。" : "已保存书目信息，尚无关联原文、阅读会话或笔记。" });
+	}
+	private openClipperHandoff(paper: LibraryPaper): void {
+		const { doi, pmid, pmcid } = paper.identifiers;
+		const url = doi ? "https://doi.org/" + doi.split("/").map(encodeURIComponent).join("/")
+			: pmcid ? "https://pmc.ncbi.nlm.nih.gov/articles/" + encodeURIComponent(pmcid) + "/"
+			: pmid ? "https://pubmed.ncbi.nlm.nih.gov/" + encodeURIComponent(pmid) + "/"
+			: "https://search.crossref.org/?q=" + encodeURIComponent(paper.title);
+		const modal = new Modal(this.app);
+		modal.setTitle("用 Paper Clipper 获取 Markdown");
+		modal.contentEl.createEl("p", { text: paper.title });
+		modal.contentEl.createEl("a", { cls: "external-link", text: doi || pmid || pmcid ? "打开论文网页" : "按题名查找论文网页", attr: { href: url, target: "_blank", rel: "noopener noreferrer" } });
+		modal.contentEl.createEl("p", { text: "在论文全文网页中打开 Paper Clipper，选择「保存 Markdown 与图片到本地文件夹」。" });
+		const root = clipperDirectory(this.app)?.root;
+		if (root) {
+			modal.contentEl.createEl("small", { text: "Reader 读取的剪藏目录" });
+			modal.contentEl.createEl("div", { cls: "rar-library-path", text: root });
+		}
+		modal.open();
 	}
 	private pickPdf(paper: LibraryPaper): void {
 		if (!paper.paperId) return;

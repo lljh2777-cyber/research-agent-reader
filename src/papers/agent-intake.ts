@@ -17,7 +17,7 @@ export interface DeterministicIntake {identity:PaperIngestIdentity;sourcePath:st
 export function conversionOptions(options:PaperIngestFlowOptions) {
 	return {mode:"precision-extract",formats:["md","json"],model:options.mineruModel,language:options.mineruLanguage,ocr:options.mineruOcr,formula:options.mineruFormula,table:options.mineruTable,pages:normalizePagesValue(options.mineruPages)||null,include_source_pdf:options.mineruIncludeSourcePdf};
 }
-export async function catalogIntake(app:App,catalog:SourceCatalog,acquisition:AcquisitionService|undefined,options:PaperIngestFlowOptions,authorized:AuthorizedPdfSnapshot,signal:AbortSignal,vaultRoot=""):Promise<DeterministicIntake> {
+export async function catalogIntake(app:App,catalog:SourceCatalog,acquisition:AcquisitionService|undefined,options:PaperIngestFlowOptions,authorized:AuthorizedPdfSnapshot,signal:AbortSignal,vaultRoot="",ingestRunId?:string):Promise<DeterministicIntake> {
 	if(!options.acquisitionSource && !options.savedPdfSource || options.acquisitionSource && options.savedPdfSource)throw new Error("v2 入库需要唯一来源快照");
 	const {snapshot,bytes}=options.savedPdfSource ? await readSavedPdf(catalog,vaultRoot,options.savedPdfSource,signal) : await acquisition!.preview(options.acquisitionSource!.jobId);
 	if(authorized.sha256!==snapshot.artifact.sha256 || authorized.size!==snapshot.artifact.byteLength || options.acquisitionSource && snapshot.id!==options.acquisitionSource.snapshotId)throw new Error("v2 身份与授权 PDF 不一致");
@@ -31,7 +31,7 @@ export async function catalogIntake(app:App,catalog:SourceCatalog,acquisition:Ac
 		const m=JSON.parse(Buffer.from(raw).toString("utf8"));if(m.source?.sha256!==authorized.sha256 || m.source?.size!==authorized.size || objectDigest(m.options||{})!==objectDigest(projectionOptions))continue;
 		await new MineruPackageLoader(app).load(root+"/article.md");sourcePath=root+"/article.md";break;
 	}
-	signal.throwIfAborted();const requestId="r-"+randomUUID(),confirmation=await confirmSourceIdentity(app,requestId,snapshot,signal,page=>renderAuthorizedPdfIdentityPage(authorized,page,{signal,bytes}));
+	signal.throwIfAborted();const requestId="r-"+randomUUID(),confirmation=await confirmSourceIdentity(app,requestId,snapshot,signal,page=>renderAuthorizedPdfIdentityPage(authorized,page,{signal,bytes}),ingestRunId);
 	if(!confirmation)throw new Error("原文身份确认已停止");validateSourceConfirmation(confirmation,requestId,snapshot);signal.throwIfAborted();
 	const fresh=await catalog.prepare(snapshot);if(fresh.citekey!==plan.citekey || objectDigest(fresh.legacy)!==objectDigest(plan.legacy) || objectDigest(fresh.packages)!==objectDigest(plan.packages))throw new Error("确认期间文献目录发生变化，请重新核对");
 	const duplicates=[...plan.packages.map(p=>`papers/${p.packageKey}/${p.packageKind==="pdf-source"?"source.pdf":"article.md"}`),...plan.legacy.map(p=>p.path)];

@@ -162,6 +162,7 @@ export interface DashboardSettings {
 	topicAnswerLayout?: "side" | "inline";
 	clipperProgress: Record<string, import("../views/clipper-reader").ClipProgress>;
 	paperReadingPlaces: Record<string, import("../reader/paper-files").PaperReadingPlace>;
+	readingTime?: import("../reader/reading-time").ReadingTimeLog;
 	readerMarkdownFolders: string[];
 	obsidianCliExecutable: string;
 	codexExecutable: string;

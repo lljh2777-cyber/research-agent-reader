@@ -34,6 +34,7 @@ export class HumanIdentityConfirmationModal extends Modal {
 
 	onOpen(): void {
 		this.modalEl.addClass("agent-dashboard-identity-confirmation-modal");
+		this.modalEl.dataset.ingestConfirmation = this.request.taskId;
 		this.titleEl.setText("确认 PDF 文献身份");
 		this.contentEl.empty();
 		this.contentEl.createEl("p", {

@@ -59,6 +59,7 @@ export class ClipperReaderView extends ItemView {
 	private layout?: ClipLayout;
 	constructor(leaf: WorkspaceLeaf, private readonly plugin: Host) { super(leaf); }
 	getViewType(): string { return CLIPPER_READER; }
+	hasReadingContent(): boolean { return !!(this.mono?.dataset.agentAnnotationSource || this.bilingual?.panes.size); }
 	getDisplayText(): string { return this.heading; }
 	getIcon(): string { return "book-open"; }
 	getState(): Record<string, unknown> { return { key: this.key, layout: this.layout }; }

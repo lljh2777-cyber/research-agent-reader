@@ -161,6 +161,8 @@ import { libraryDirectories, setLibraryDirectories, isAnnotationFile, noteDirect
 import { LibraryManagementModal, ensureLibraryFolder } from "./views/library-management";
 import { CLIPPER_READER, ClipperReaderView, type ClipLayout } from "./views/clipper-reader";
 import { DashboardView } from "./views/dashboard";
+import { normalizeReadingTime } from "./reader/reading-time";
+import { trackForegroundReading } from "./reader/foreground-reading";
 import { MineruReaderView } from "./views/mineru-reader";
 import { QueryWikiView } from "./views/query-wiki";
 import { QueryTaskService } from "./query/query-task-service";
@@ -378,7 +380,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		getVaultRoot: () => this.getActiveVaultRoot(),
 		runMineruCommand: (request) => this.runMineruProcess(request),
 		confirmPaperIdentity: (request) => requestHumanIdentityConfirmation(this.app, request),
-		prepareSourceIntake:(options,authorized,signal)=>catalogIntake(this.app,this.getSourceCatalog(),options.acquisitionSource?this.getAcquisitionService():undefined,options,authorized,signal,this.getActiveVaultRoot()),
+		prepareSourceIntake:(options,authorized,signal)=>catalogIntake(this.app,this.getSourceCatalog(),options.acquisitionSource?this.getAcquisitionService():undefined,options,authorized,signal,this.getActiveVaultRoot(),this.getRunningTaskRun("paper-ingest")?.id),
 		verifySavedSource:(options,signal)=>this.validateSavedPdfIntake(options,signal),
 		legacySourceAssociation:identity=>legacyCatalogAssociation(this.getSourceCatalog(),identity),
 	});
@@ -559,6 +561,12 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => { this.curationService?.noteChange(oldPath); this.curationService?.noteChange(file.path); }));
 		this.registerView(MINERU_READER_VIEW_TYPE, (leaf) => new MineruReaderView(leaf, this));
 		this.registerView(MANUAL_SPLIT_VIEW_TYPE, leaf => new ManualSplitReaderView(leaf, this));
+		this.stopReadingClock = trackForegroundReading(this.app, this.settings.readingTime!, leaf => this.isTimedReadingLeaf(leaf),
+			() => this.saveSettings(), () => {
+				for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE)) {
+					if (leaf.view instanceof DashboardView) leaf.view.refreshReadingTime();
+				}
+			});
 		this.registerDomEvent(document, "scroll", event => this.captureNativePaperPosition(event), { capture: true, passive: true });
 		this.registerView(SPLIT_OUTLINE_VIEW_TYPE, leaf => new SplitOutlineView(leaf));
 		this.app.workspace.onLayoutReady(() => {
@@ -646,6 +654,7 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 
 	async onunload(): Promise<void> {
+		this.stopReadingClock?.();
 		const readingWorkspace = this.readingWorkspace;
 		this.readingWorkspace = null;
 		readingWorkspace?.close();
@@ -1092,6 +1101,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.settings.clipperProgress = storedSettings.clipperProgress && typeof storedSettings.clipperProgress === "object" && !Array.isArray(storedSettings.clipperProgress) ? storedSettings.clipperProgress as DashboardSettings["clipperProgress"] : {};
 		this.settings.paperReadingPlaces = storedSettings.paperReadingPlaces && typeof storedSettings.paperReadingPlaces === "object" && !Array.isArray(storedSettings.paperReadingPlaces)
 			? storedSettings.paperReadingPlaces as DashboardSettings["paperReadingPlaces"] : {};
+		this.settings.readingTime = normalizeReadingTime(storedSettings.readingTime);
 		try { this.settings.libraryDirectories = libraryDirectories(storedSettings.libraryDirectories); }
 		catch { this.settings.libraryDirectories = undefined; }
 		setLibraryDirectories(this.app, this.settings.libraryDirectories);
@@ -1147,7 +1157,8 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (!this.settings.toolkitRoot) {
 			this.settings.toolkitRoot = this.inferToolkitRoot();
 		}
-		let changed = migratedLegacyKeys || typeof previousAnnotation === "string";
+		let changed = migratedLegacyKeys || typeof previousAnnotation === "string"
+			|| asRecord(storedSettings.readingTime).since !== this.settings.readingTime.since;
 		// Resume only explicitly journaled cleanup. A canonical sidecar without a
 		// matching marker remains recovery data and is never swept merely because
 		// data.json is temporarily incomplete or restored from an older copy.
@@ -3050,6 +3061,20 @@ export default class AgentDashboardPlugin extends Plugin {
 		const profile = this.getVerifiedProviderProfiles().find(p => p.id === profileId);
 		if (!profile) throw new Error("请选择已通过连接测试的 Direct API 模型");
 		return this.createReadingBackend({ backend: profile.id, model: profile.model }, false);
+	}
+	private stopReadingClock?: () => void;
+	private isTimedReadingLeaf(leaf: WorkspaceLeaf): boolean {
+		const view = leaf.view;
+		if (view instanceof ClipperReaderView || view instanceof ManualSplitReaderView ||
+			view instanceof MineruReaderView || view instanceof ReadingWorkspaceView) return view.hasReadingContent();
+		const file = (view as { file?: TFile }).file;
+		if (!file) return false;
+		if (view.getViewType() === "pdf") return file.extension.toLowerCase() === "pdf";
+		if (!(view instanceof MarkdownView) || view.getMode() !== "preview") return false;
+		const root = this.settings.libraryDirectories?.papers;
+		return Boolean(this.settings.paperReadingPlaces[file.path]
+			|| /^papers\/[^/]+\/article\.md$/i.test(file.path) || /(?:^|\/)paper(?:\.zh-CN)?\.md$/i.test(file.path)
+			|| (root && file.path.startsWith(root + "/") && file.basename !== "index") || this.isConfiguredReaderMarkdownFile(file));
 	}
 	private rememberPaperPlace(file: string, place: Omit<PaperReadingPlace, "updated">): void {
 		const places = this.settings.paperReadingPlaces;

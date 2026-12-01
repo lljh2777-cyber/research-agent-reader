@@ -39,6 +39,7 @@ export class ManualSplitReaderView extends ItemView {
 	private applyPdfLayout?: () => void;
 	constructor(leaf: WorkspaceLeaf, private readonly host: SplitHost) { super(leaf); this.navigation = true; }
 	getViewType(): string { return MANUAL_SPLIT_VIEW_TYPE; }
+	hasReadingContent(): boolean { return !this.invalidated && !!(this.bilingual?.panes.size || this.markdown?.isConnected && this.pdf); }
 	getIcon(): string { return "columns-2"; }
 	getDisplayText(): string { return this.state ? (this.state.reversed ? [this.state.right, this.state.left] : [this.state.left, this.state.right]).map(p => p.split("/").pop()).join(" ⇄ ") : "双栏阅读"; }
 	getState(): Record<string, unknown> { this.capture(); return this.state ? { ...this.state, ...(this.bilingual ? { bilingualState: this.bilingual.snapshot() } : {}) } : {}; }
