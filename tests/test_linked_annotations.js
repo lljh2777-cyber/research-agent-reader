@@ -183,6 +183,27 @@ let count = 0; const check = async (name, fn) => { await fn(); count++; console.
   assert.equal(render(source, editor+"!", [r]).size, 0);
   assert.equal(render(source+"!", editor+"!", [r]).size, 0);
  });
+ await check("editor refresh detects appended, removed, moved and recolored marks", () => {
+  const { editorDecorations, sameEditorMarks } = loadReading("annotations/editor-highlights.ts", mocks);
+  const { markLayers } = loadReading("annotations/annotation-highlights.ts", { obsidian: { ...mocks.obsidian, Component: class {} } });
+  const source = "Alpha Beta Gamma Delta Delta";
+  const records = ["Alpha", "Beta", "Gamma", "Delta"].map(selectedText => {
+   const start = source.indexOf(selectedText);
+   return { id: selectedText, selectedText, annotationMarkedAt: "2026-12-01",
+    sourceAnchor: { start, end: start + selectedText.length, prefix: "", suffix: "" } };
+  });
+  const render = records => editorDecorations(source, source, records, record => markLayers(record, []));
+  const firstThree = records.slice(0, 3), last = records[3], three = render(firstThree), four = render(records);
+  assert.equal(three.size, 3);
+  assert.equal(four.size, 4);
+  assert.equal(sameEditorMarks(three, four), false);
+  assert.equal(sameEditorMarks(four, three), false);
+  assert.equal(sameEditorMarks(four, render(records)), true);
+  const moved = { ...last, sourceAnchor: { ...last.sourceAnchor, start: source.lastIndexOf("Delta"), end: source.length } };
+  assert.equal(sameEditorMarks(four, render([...firstThree, moved])), false);
+  const recolored = { ...last, color: "green", excerptMarkedAt: "2026-12-02" };
+  assert.equal(sameEditorMarks(four, render([...firstThree, recolored])), false);
+ });
  await check("paragraph across links, footnotes, Unicode and soft line breaks keeps exact source and round trips", async () => {
   const raw = "😀 Before [linked **words**](https://example.invalid/a_(b)) and [[wiki/methods/item|方法]]\nwith evidence[^author-key].";
   const content = "# Article\n\n" + raw + "\n\n[^author-key]: Reference\n", d = dom(["😀 Before ", "linked ", "words", " and ", "方法", "\nwith evidence", { foot: "[7]" }, "."]), f = memory(content);

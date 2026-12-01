@@ -1,4 +1,4 @@
-import { RangeSet, StateEffect, StateField } from "@codemirror/state";
+import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
 import { editorInfoField } from "obsidian";
 import { findSourceAnchorOffset } from "./annotation-service";
@@ -51,6 +51,19 @@ export function editorDecorations(content: string, editorText: string, records: 
 	return Decoration.set(ranges);
 }
 
+/** Compare every saved mark, including the last non-point range in the editor. */
+export function sameEditorMarks(previous: DecorationSet, next: DecorationSet): boolean {
+	if (previous === next) return true;
+	if (previous.size !== next.size) return false;
+	const left = previous.iter(), right = next.iter();
+	while (left.value && right.value) {
+		if (left.from !== right.from || left.to !== right.to || !left.value.eq(right.value)) return false;
+		left.next();
+		right.next();
+	}
+	return true;
+}
+
 export class EditorAnnotationHighlights {
 	private readonly editors = new Set<EditorView>();
 	private bySource = new Map<string, AnnotationRecord[]>();
@@ -92,7 +105,7 @@ export class EditorAnnotationHighlights {
 			if (!current()) return;
 			if (!this.editors.has(view) || view.state.doc !== doc || view.state.field(editorInfoField, false)?.file?.path !== path) continue;
 			const previous = view.state.field(marks, false);
-			if (previous && !RangeSet.eq([previous], [next])) view.dispatch({ effects: setMarks.of(next) });
+			if (previous && !sameEditorMarks(previous, next)) view.dispatch({ effects: setMarks.of(next) });
 		}
 	}
 }
