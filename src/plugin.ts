@@ -158,7 +158,7 @@ import { clipperDirectory, isClipperPath, setClipperDirectory } from "./library/
 import { searchTopicMaterials } from "./topic-learning/vault-materials";
 import { paperRefs, type TopicCitation, type TopicMaterials } from "./topic-learning/materials";
 import { readPdfBytes } from "./annotations/native-pdf-excerpt";
-import { libraryDirectories, setLibraryDirectories, isAnnotationFile, noteDirectory, type LibraryDirectories } from "./runtime/library-directories";
+import { libraryDirectories, setLibraryDirectories, isAnnotationFile, isArticleAnnotationPath, noteDirectory, type LibraryDirectories } from "./runtime/library-directories";
 import { LibraryManagementModal, ensureLibraryFolder } from "./views/library-management";
 import { CLIPPER_READER, ClipperReaderView, type ClipLayout } from "./views/clipper-reader";
 import { DashboardView } from "./views/dashboard";
@@ -208,6 +208,8 @@ import { readPendingCenter, pendingDestination, type PendingItem } from "./servi
 import { readLocalPdfHistory } from "./papers/local-pdf-intake";
 import type { SavedCurationPending } from "./services/dashboard-curation";
 import { AnnotationService } from "./annotations/annotation-service";
+import { openAnnotationDocument, readAnnotationDocument } from "./annotations/document-store";
+import { LegacyAnnotationMigrationModal } from "./annotations/legacy-annotation-migration-modal";
 import { AnnotationCliDiscoveryService, type AnnotationCliBackend, type AnnotationCliDiscovery } from "./runtime/annotation-cli-discovery";
 import type { AnnotationRecord, AnnotationSelection } from "./annotations/types";
 import {
@@ -547,6 +549,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.addCommand({ id: "open-topic-planning", name: "打开主题学习", callback: () => { void this.activateLearningSpace({ kind: "topic" }).catch(error => new Notice(String(error))); } });
 		this.addCommand({ id: "open-paper-library", name: "打开文献库", callback: () => { void this.activatePaperLibrary().catch(error => new Notice(String(error))); } });
 		this.addCommand({ id: "open-excerpts", name: "打开摘录（原句与个人备注）", callback: () => this.openExcerptBrowser() });
+		this.addCommand({ id: "group-legacy-annotations", name: "归集旧批注到文章目录", callback: () => { if (this.annotationService) new LegacyAnnotationMigrationModal(this.app, this.annotationService).open(); } });
 		this.addCommand({ id: "open-answer-excerpts", name: "打开学习回答摘录（AI 内容）", callback: () => this.openAnswerExcerptBrowser() });
 		this.addCommand({ id: "add-paper-metadata", name: "添加文献信息（无需模型）", callback: () => this.openMetadataIntake() });
 		this.addCommand({ id: "add-paper", name: "添加文献（书目信息、全文与本地 PDF）", callback: () => this.openPaperIntake() });
@@ -601,10 +604,10 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.registerDomEvent(document, "mouseover", (event) => {
 			const link = event.target instanceof Element
 				? event.target.closest<HTMLAnchorElement>(
-					'a.internal-link[data-href*="/annotations/"][data-href*="#^ann-"]',
+					'a.internal-link[data-href*="#^ann-"]',
 				)
 				: null;
-			if (link && isAnnotationFile(this.app, link.dataset.href || "")) event.stopPropagation();
+			if (link && isAnnotationFile(this.app, (link.dataset.href || "").split("#^")[0].replace(/\.md$/i, "") + ".md")) event.stopPropagation();
 		}, { capture: true });
 		this.registerDomEvent(document, "mouseup", (event) => {
 			if (event.target instanceof Element && (this.annotationChip?.contains(event.target) || event.target.closest(".agent-annotation-popover"))) return;
@@ -2912,6 +2915,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			clipper: clipperDirectory(this.app),
 			paperDirectory: this.settings.libraryDirectories?.papers,
 			noteDirectory: this.settings.libraryDirectories?.notes,
+			articleAnnotationPaths: this.app.vault.getMarkdownFiles().map(file => file.path).filter(isArticleAnnotationPath),
 			vaultRoot: this.getActiveVaultRoot(), parseYaml, signal,
 			...(verifyMineruPath !== undefined ? { verifyMineruPath, verifyMineru: libraryMineruVerifier(this.app, signal) } : {}),
 		});
@@ -3081,6 +3085,16 @@ export default class AgentDashboardPlugin extends Plugin {
 			if (readingHash(bytes) !== c.digest) throw new Error("PDF 版本已变化，请重新检索");
 			await this.app.workspace.openLinkText(c.source + "#page=" + c.page, "", true); return;
 		}
+		if (isClipperPath(c.source) && isArticleAnnotationPath(c.source)) {
+			const raw = await readAnnotationDocument(this.app, c.source);
+			if (raw === null || readingHash(raw) !== c.digest) throw new Error("引用来源已变化，请重新检索");
+			const id = /^<!-- agent-dashboard:annotation-start ([\w-]+) -->/.exec(raw.slice(c.at))?.[1];
+			const record = id && await this.annotationService?.loadAnnotation(c.source, id);
+			if (!record) throw new Error("批注位置已变化，请重新检索");
+			if (c.kind === "个人批注") await openAnnotationDocument(this.app, c.source, record.id, true);
+			else { const view = await this.openClippedPaper(record.sourcePath.split("/")[1]); await view.reveal(record); }
+			return;
+		}
 		if (isClipperPath(c.source)) { await this.openFinderCitation({source:c.source,at:String(c.at),digest:c.digest}); return; }
 		const file = this.app.vault.getFileByPath(c.source);
 		if (!file || file.extension !== "md" || c.source.split("/").some(seg=>!seg || seg.startsWith("."))) throw new Error("来源已移动或缺失");
@@ -3124,7 +3138,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (view instanceof ClipperReaderView || view instanceof ManualSplitReaderView ||
 			view instanceof MineruReaderView || view instanceof ReadingWorkspaceView) return view.hasReadingContent();
 		const file = (view as { file?: TFile }).file;
-		if (!file) return false;
+		if (!file || isArticleAnnotationPath(file.path)) return false;
 		if (view.getViewType() === "pdf") return file.extension.toLowerCase() === "pdf";
 		if (!(view instanceof MarkdownView) || view.getMode() !== "preview") return false;
 		const root = this.settings.libraryDirectories?.papers;
@@ -3237,6 +3251,10 @@ export default class AgentDashboardPlugin extends Plugin {
 		signal.throwIfAborted();
 		const fresh = await this.inspectPaperLibrary(signal, item.source?.format === "mineru" ? item.source.path : undefined);
 		const target = libraryNavigation(item, fresh, read); signal.throwIfAborted();
+		if (target.kind === "note" && item.kind === "annotation" && isArticleAnnotationPath(target.path)) {
+			await openAnnotationDocument(this.app, target.path, item.id.slice(item.id.lastIndexOf("#") + 1), true);
+			return;
+		}
 		if (target.kind === "session") {
 			const service = this.getReadingWorkspace(); await service.ready(); signal.throwIfAborted();
 			const source = service.repository.get(target.sessionId).source, expected = item.reading!.source;

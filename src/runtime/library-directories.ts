@@ -19,6 +19,9 @@ export function setLibraryDirectories(app: object, dirs?: LibraryDirectories): v
 }
 export function noteDirectory(app: object): string { return configured.get(app)?.notes || "wiki"; }
 export function annotationDirectory(app: object): string { return noteDirectory(app) + "/annotations"; }
+export function isArticleAnnotationPath(file: string): boolean {
+	return /\.(?:md|pdf)\.批注\.md$/i.test(file);
+}
 export function isAnnotationFile(app: object, file: string): boolean {
-	return file.startsWith(annotationDirectory(app) + "/") || file.startsWith("wiki/annotations/");
+	return isArticleAnnotationPath(file) || file.startsWith(annotationDirectory(app) + "/") || file.startsWith("wiki/annotations/");
 }

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { FileSystemAdapter, TFile, TFolder, type App } from "obsidian";
-import type { LibraryDirectories } from "../runtime/library-directories";
+import { isArticleAnnotationPath, type LibraryDirectories } from "../runtime/library-directories";
 import { ensureTrustedVaultDirectory, resolveTrustedVaultPath } from "../runtime/trusted-vault-fs";
 
 function adapter(app: App): FileSystemAdapter {
@@ -28,7 +28,7 @@ export function previewLibraryMoves(app: App, dirs: LibraryDirectories): Library
 	}
 	for (const pkg of packages) add(pkg, "剪藏包", dirs.papers);
 	for (const f of files) {
-		if (inside(f.path, dirs.notes) || inside(f.path, dirs.papers) || inside(f.path, "wiki") || managed(f.path)) continue;
+		if (inside(f.path, dirs.notes) || inside(f.path, dirs.papers) || inside(f.path, "wiki") || managed(f.path) || isArticleAnnotationPath(f.path)) continue;
 		let parent = f.parent, packaged = false;
 		while (parent && !parent.isRoot()) { if (packages.has(parent.path)) { packaged = true; break; } parent = parent.parent; }
 		if (packaged || (!f.path.includes("/") && /^(?:.*索引|字段补全检查|AGENTS|README|index)\.md$/i.test(f.name))) continue;
@@ -54,7 +54,7 @@ export async function libraryDiagnostics(app: App, dirs: LibraryDirectories): Pr
 	for (const [file, missing] of Object.entries(app.metadataCache.unresolvedLinks)) {
 		if (inside(file, dirs.papers) || inside(file, dirs.notes)) for (const ref of Object.keys(missing)) result.push("断链　" + file + " → " + ref);
 	}
-	for (const file of app.vault.getFiles()) if (inside(file.path, dirs.papers) && ["pdf", "md"].includes(file.extension.toLowerCase())) {
+	for (const file of app.vault.getFiles()) if (inside(file.path, dirs.papers) && !isArticleAnnotationPath(file.path) && ["pdf", "md"].includes(file.extension.toLowerCase())) {
 		const group = sizes.get(file.stat.size) || []; group.push(file); sizes.set(file.stat.size, group);
 	}
 	for (const group of sizes.values()) {

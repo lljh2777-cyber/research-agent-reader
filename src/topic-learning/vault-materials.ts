@@ -2,6 +2,7 @@ import { loadPdfJs, type App } from "obsidian";
 import { readPdfBytes } from "../annotations/native-pdf-excerpt";
 import { PDF_EXCERPT_MAX_PAGES } from "../annotations/pdf-excerpt";
 import { readAnnotationRecords } from "../annotations/annotation-service";
+import { readAnnotationDocument } from "../annotations/document-store";
 import { clipperDirectory, isClipperPath } from "../library/clipper";
 import type { LibraryPaper } from "../library/types";
 import { MineruPackageLoader } from "../mineru/package-loader";
@@ -15,6 +16,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	if (scope.mode === "free") return [];
 	const selected = scope.mode === "selected", refs = new Set(scope.papers);
 	const mineru = new Set<string>();
+	const externalAnnotations = new Set<string>();
 	const sources = new Map<string, string>(), notes = new Map<string, string>();
 	const terms = tokenizeForLexicalRetrieval(question, 32), query = question.toLowerCase().trim();
 	const best = new Map<string, { score: number; row: TopicCitation }[]>();
@@ -29,6 +31,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	for (const p of papers) {
 		if (selected && !paperRefs(p).some(id => refs.has(id))) continue;
 		for (const o of p.objects) {
+			if (!selected && o.annotationPath && isClipperPath(o.annotationPath)) externalAnnotations.add(o.annotationPath);
 			if (o.source?.format === "mineru" && o.source.verification.state === "unverified") {
 				mineru.add(o.source.path); sources.set(o.source.path, p.title);
 			} else if (o.source?.verification.state === "verified") {
@@ -42,17 +45,25 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		}
 	}
 	const dir = clipperDirectory(app);
+	function annotationCitations(path: string, raw: string) {
+		const digest = hash(raw);
+		for (const r of readAnnotationRecords(raw, path).records) {
+			const at = raw.indexOf("<!-- agent-dashboard:annotation-start " + r.id + " -->");
+			if (at < 0) continue;
+			const ref = { source: path, title: (r.section || r.sourcePath).slice(0,500), digest, at };
+			if ((r.excerpt || r.pdfExcerpt) && r.excerptListed !== false) offer({ ...ref, kind: "原句摘录", text: r.selectedText.slice(0,1200) });
+			if (r.manualText.trim()) offer({ ...ref, kind: "个人批注", text: r.manualText.slice(0,1200) });
+		}
+	}
+	for (const path of externalAnnotations) {
+		signal.throwIfAborted();
+		const raw = await readAnnotationDocument(app, path);
+		if (raw !== null) annotationCitations(path, raw);
+	}
 	for (const f of app.vault.getMarkdownFiles()) {
 		if (isAnnotationFile(app, f.path)) {
 			if (selected) continue;
-			const raw = await app.vault.cachedRead(f), digest = hash(raw);
-			for (const r of readAnnotationRecords(raw, f.path).records) {
-				const at = raw.indexOf("<!-- agent-dashboard:annotation-start " + r.id + " -->");
-				if (at < 0) continue;
-				const ref = { source: f.path, title: (r.section || r.sourcePath).slice(0,500), digest, at };
-				if ((r.excerpt || r.pdfExcerpt) && r.excerptListed !== false) offer({ ...ref, kind: "原句摘录", text: r.selectedText.slice(0,1200) });
-				if (r.manualText.trim()) offer({ ...ref, kind: "个人批注", text: r.manualText.slice(0,1200) });
-			}
+			annotationCitations(f.path, await app.vault.cachedRead(f));
 		} else if (!selected && (f.path.startsWith(noteDirectory(app) + "/") || f.path.startsWith("wiki/")) && !sources.has(f.path)) notes.set(f.path, f.basename);
 		signal.throwIfAborted();
 	}

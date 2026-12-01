@@ -39,7 +39,7 @@ let count = 0; async function check(name, fn) { await fn(); count++; console.log
 		assert.notEqual(zh.id, en.id); const parsed = api.readAnnotationRecords(f.files.get(zh.annotationPath).text, zh.annotationPath); assert.deepEqual(parsed.errors, []); assert.deepEqual(parsed.records[0].bilingual.files, f.doc.selectedFiles);
 		assert.deepEqual(api.readLibraryAnnotations(f.files.get(zh.annotationPath).text, zh.annotationPath, () => ({})).records[0].roles, ["translation_quote", "personal_note"]);
 		await f.service.createAnnotation(selection(f, "zh-CN"), { manualText: "detached annotation" });
-		assert.equal(f.files.get(f.enPath).text, f.en); assert.equal(f.files.get(f.zhPath).text, f.zh); assert.ok(f.writes.every(p => p.startsWith("wiki/annotations/")));
+		assert.equal(f.files.get(f.enPath).text, f.en); assert.equal(f.files.get(f.zhPath).text, f.zh); assert.ok(f.writes.every(p => p === f.enPath + ".批注.md" || p === f.zhPath + ".批注.md"));
 	});
 	await check("unmapped Chinese AI stops before provider; English uses its actual source and separate knowledge", async () => {
 		const f = await make(); await assert.rejects(f.service.generateExplanation(selection(f, "zh-CN"), () => {}), /尚未确认对应英文/); assert.equal(f.calls.length, 0);
@@ -53,7 +53,7 @@ let count = 0; async function check(name, fn) { await fn(); count++; console.log
 	await check("library reads chosen paths outside catalog roots without promoting paper verification", async () => {
 		const f = await make(), r = await f.service.createExcerpt(selection(f, "zh-CN"));
 		const io = { read: async p => f.files.get(p)?.text === undefined ? null : Buffer.from(f.files.get(p).text), list: async root => { const entries = new Map(); for (const p of f.files.keys()) { if (!p.startsWith(root + "/")) continue; const rest = p.slice(root.length + 1), name = rest.split("/")[0]; entries.set(name, { name, directory: rest.includes("/") || f.files.get(p)?.text === undefined }); } return [...entries.values()]; } };
-		const scan = () => api.readPaperLibrary(io, { read: async () => null, list: async () => [] }, { vaultRoot: path.resolve("manual-memory"), parseYaml: () => ({}) });
+		const scan = () => api.readPaperLibrary(io, { read: async () => null, list: async () => [] }, { vaultRoot: path.resolve("manual-memory"), articleAnnotationPaths: [r.annotationPath], parseYaml: () => ({}) });
 		const before = (await scan()).papers.flatMap(p => p.objects).find(o => o.kind === "annotation" && o.annotationPath === r.annotationPath); assert.ok(before); assert.equal(before.binding.state, "unresolved"); assert.match(before.binding.reason, /手动配对/);
 		f.files.get(f.zhPath).text += "\nchanged"; const after = (await scan()).papers.flatMap(p => p.objects).find(o => o.kind === "annotation" && o.annotationPath === r.annotationPath); assert.equal(after.binding.state, "changed");
 	});

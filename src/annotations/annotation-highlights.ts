@@ -2,6 +2,8 @@ import { Component, type App } from "obsidian";
 import { hasPersonalAnnotation, type AnnotationColor } from "./colors";
 import { coloredSpans, type ColorSpan } from "./color-ranges";
 import { isAnnotationFile } from "../runtime/library-directories";
+import { articleAnnotationPath, onExternalAnnotationChange, readAnnotationDocument } from "./document-store";
+import { isClipperPath } from "../library/clipper";
 import { excerptRevision } from "./excerpt";
 import { pdfHighlightRanges } from "./native-pdf-excerpt";
 import { readAnnotationRecords } from "./annotation-service";
@@ -72,6 +74,7 @@ export class AnnotationHighlights extends Component {
 			this.schedule(true);
 		};
 		this.registerEvent(this.app.vault.on("modify", changed));
+		this.register(onExternalAnnotationChange(this.app, path => changed({ path })));
 		this.registerEvent(this.app.vault.on("create", changed));
 		this.registerEvent(this.app.vault.on("delete", changed));
 		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => { this.cache.delete(oldPath); changed(file); this.schedule(); }));
@@ -153,15 +156,24 @@ export class AnnotationHighlights extends Component {
 	async refresh(): Promise<void> {
 		if (this.stopped) return;
 		const version = this.version;
-		const files = this.app.vault.getMarkdownFiles().filter(file => isAnnotationFile(this.app, file.path));
-		const existing = new Set(files.map(f => f.path));
+		const existing = new Set(this.app.vault.getMarkdownFiles().filter(file => isAnnotationFile(this.app, file.path)).map(file => file.path));
+		// Only open external papers need paint. Avoid scanning the Clipper library on a DOM refresh.
+		const visible = new Set<string>();
+		for (const doc of this.documents.keys()) for (const root of doc.querySelectorAll<HTMLElement>(SOURCE)) {
+			const source = root.dataset.agentAnnotationSource;
+			if (source && isClipperPath(source)) visible.add(source);
+		}
+		for (const source of visible) {
+			try { existing.add(await articleAnnotationPath(this.app, source)); } catch { /* Original moved. */ }
+		}
+		if (this.stopped || version !== this.version) return;
 		for (const key of this.cache.keys()) if (!existing.has(key)) this.cache.delete(key);
-		for (const file of files) if (!this.cache.has(file.path)) {
+		for (const path of existing) if (!this.cache.has(path)) {
 			let records: AnnotationRecord[] = [];
-			try { records = readAnnotationRecords(await this.app.vault.read(file), file.path).records.filter(r => markLayers(r, []).length); }
+			try { records = readAnnotationRecords(await readAnnotationDocument(this.app, path) ?? "", path).records.filter(r => markLayers(r, []).length); }
 			catch { /* A damaged/unreadable annotation file must not suppress other marks. */ }
 			if (this.stopped || version !== this.version) return;
-			this.cache.set(file.path, records);
+			this.cache.set(path, records);
 		}
 		const bySource = new Map<string, AnnotationRecord[]>();
 		for (const records of this.cache.values()) for (const record of records) bySource.set(record.sourcePath, [...(bySource.get(record.sourcePath) || []), record]);

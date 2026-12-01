@@ -73,7 +73,7 @@ async function main() {
 		const record = await service.createAnnotation(selection, { manualText: "Independent note" });
 		assert.equal(state.entries.get(sourcePath).text, source);
 		assert.equal(createHash("sha256").update(state.entries.get(sourcePath).text).digest("hex"), beforeHash);
-		assert.ok(state.writes.every((name) => name.startsWith("wiki/annotations/")));
+		assert.ok(state.writes.every((name) => name === sourcePath + ".批注.md"));
 		assert.doesNotMatch(state.entries.get(record.annotationPath).text, /\[\[(?:papers|Clippings)\//i);
 		assert.doesNotMatch(state.entries.get(record.annotationPath).text, /<!-- note -->/);
 		assert.equal((state.entries.get(record.annotationPath).text.match(/<!-- agent-dashboard:annotation-start /g) || []).length, 1);
@@ -102,7 +102,7 @@ async function main() {
 	const state = memoryVault(sourcePath, source);
 	const service = new AnnotationService(state.app, {});
 	const record = await service.createAnnotation(select(sourcePath, source, "selected passage"), {});
-	assert.match(state.entries.get(sourcePath).text, /\[\[wiki\/annotations\/example#\^ann-[^|]+\|selected passage\]\]/);
+	assert.ok(state.entries.get(sourcePath).text.includes("[[wiki/concepts/example.md.批注#^" + record.id + "|selected passage]]"));
 	assert.equal(record.sourceAnchor, undefined);
 	console.log("ANNOTATION_SOURCE_INTEGRITY_TEST_OK");
 }

@@ -1,10 +1,11 @@
 import { learningBlockRanges } from "../learning/curated-block";
 import { createHash } from "node:crypto";
 import { tokenizeForLexicalRetrieval } from "../query/lexical-retrieval";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 import { EMBEDDING_MODEL, KNOWLEDGE_PREFIXES, type EvidenceRole, type KnowledgeChunk, type KnowledgeDocument } from "./types";
 
 export const contentHash = (text: string): string => createHash("sha256").update(text).digest("hex");
-export const inKnowledgeScope = (file: string): boolean => KNOWLEDGE_PREFIXES.some((prefix) => file.startsWith(prefix)) && file.endsWith(".md") && !file.split("/").some((part) => part.startsWith("."));
+export const inKnowledgeScope = (file: string): boolean => KNOWLEDGE_PREFIXES.some((prefix) => file.startsWith(prefix)) && file.endsWith(".md") && !isArticleAnnotationPath(file) && !file.split("/").some((part) => part.startsWith("."));
 const STOP = new Set("a an the of in on at to for with and or is are was were be been can could should would do does did what which how why when where this that these those it its by from as than into about all entire".split(" "));
 export function retrievalTerms(text: string): string[] { return tokenizeForLexicalRetrieval(text, 100).filter((term) => !STOP.has(term)).slice(0, 40); }
 export function evidenceRole(document: KnowledgeDocument, heading: string): EvidenceRole {

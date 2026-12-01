@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { createHash } from "node:crypto";
 
 import { tokenizeForLexicalRetrieval } from "../query/lexical-retrieval";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 import type { AgentTool, AgentToolCallReceipt } from "./types";
 import type { LocalPdfIdentityEvidence } from "./pdf-identity";
 export {
@@ -896,7 +897,7 @@ export interface TrustedExactDuplicateRecord {
 
 function trustedPathRecord(pathValue: string, evidence: "doi" | "title"): TrustedExactDuplicateRecord | null {
 	const pathValueNormalized = String(pathValue || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-	if (!pathValueNormalized || pathValueNormalized.split("/").some((segment) => !segment || segment === "." || segment === "..")) return null;
+	if (!pathValueNormalized || isArticleAnnotationPath(pathValueNormalized) || pathValueNormalized.split("/").some((segment) => !segment || segment === "." || segment === "..")) return null;
 	const comparison = pathValueNormalized.toLowerCase();
 	if (/^papers\/[^/]+\/article\.md$/i.test(pathValueNormalized)) {
 		const citekey = pathValueNormalized.split("/")[1] || "";

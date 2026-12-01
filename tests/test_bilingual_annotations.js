@@ -22,8 +22,11 @@ let count=0; async function check(name,fn){fixture=make();await fn(fixture);coun
  await check("separate language/occurrence IDs, literal source offsets and create-only reuse",async f=>{
   const zh=await f.service.createExcerpt(selection(f),"Personal note"),en=await f.service.createExcerpt(selection(f,"en")),other=await f.service.createExcerpt(selection(f,"zh-CN",1));
   assert.equal(api.quoteLabel(zh),"中文译文摘录");assert.equal(api.quoteLabel(en),"英文来源摘录");assert.notEqual(zh.id,en.id);assert.notEqual(zh.id,other.id);assert.ok(zh.sourceAnchor.start>f.zh.indexOf("所选文字"));
-  assert.equal((await f.service.createExcerpt(selection(f),"must not overwrite")).manualText,"Personal note");assert.ok(f.writes.every(p=>p.startsWith("wiki/annotations/")));
+  assert.equal((await f.service.createExcerpt(selection(f),"must not overwrite")).manualText,"Personal note");assert.ok(f.writes.every(p=>p.endsWith(".md.批注.md")));
+  assert.equal(zh.annotationPath, f.root + "/paper.zh-CN.md.批注.md");
+  assert.equal(en.annotationPath, f.root + "/paper.md.批注.md");
   const parsed=api.readAnnotationRecords(f.files.get(zh.annotationPath).text,zh.annotationPath);assert.deepEqual(parsed.errors,[]);assert.equal(parsed.records[0].bilingual.english.text,"Repeated selected words.\n");
+  assert.deepEqual(parsed.records.map(record => record.id), [other.id, zh.id]);
  });
  await check("manual/AI records preserve provenance and library roles",async f=>{
   const r=await f.service.createAnnotation(selection(f),{manualText:"my observation",aiText:"model background",aiProvider:"mock",aiModel:"mock"});
@@ -89,7 +92,7 @@ let count=0; async function check(name,fn){fixture=make();await fn(fixture);coun
   assert.match(preview, /译文摘录（配对未确认）/);
   assert.ok(!api.maskLearningBlocks(preview).includes(selected));
   assert.equal(zh.text, f.zh);
-  assert.ok(f.writes.every(p => p.startsWith("wiki/annotations/")));
+  assert.ok(f.writes.every(p => p.endsWith(".md.批注.md")));
   metadata.text = "{invalid";
   assert.equal((await f.service.captureSelection()).bilingual, undefined);
  });

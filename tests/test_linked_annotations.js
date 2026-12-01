@@ -246,7 +246,7 @@ let count = 0; const check = async (name, fn) => { await fn(); count++; console.
   live(d.range()); const s = await f.service.captureSelection();
   assert.equal(s.selectedText, raw); assert.equal(content.slice(s.sourceStart, s.sourceEnd), raw); assert.ok(s.detached);
   const r = await f.service.createAnnotation(s, { manualText: "manual", aiText: "mock explanation", aiProvider: "mock" });
-  assert.equal(f.files.get(s.sourcePath).text, content); assert.ok(f.writes.every(p => p.startsWith("wiki/annotations/")));
+  assert.equal(f.files.get(s.sourcePath).text, content); assert.ok(f.writes.every(p => p === s.sourcePath + ".批注.md"));
   assert.deepEqual(readAnnotationRecords(f.files.get(r.annotationPath).text, r.annotationPath).records[0], JSON.parse(JSON.stringify(r)));
   assert.doesNotMatch(f.files.get(r.annotationPath).text, /<pre>[^<]*\[\[wiki\/methods/);
   assert.equal((await new AnnotationService(f.app, {}).findAnnotationForSelection(s)).id, r.id);

@@ -1,4 +1,5 @@
 import { splitFilePath } from "./manual-split";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 
 export type ReadingFileNode = { kind: "file"; path: string; name: string } | { kind: "folder"; path: string; name: string; children: ReadingFileNode[] };
 export type ReadingLanguage = "en" | "zh-CN";
@@ -7,7 +8,7 @@ export function readingFileTree(paths: string[], extension: "md" | "pdf", exclud
 	const roots: ReadingFileNode[] = [], folders = new Map<string, Extract<ReadingFileNode, { kind: "folder" }>>();
 	const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
 	for (const path of new Set(paths)) {
-		if (path === exclude || !splitFilePath(path, extension) || !terms.every(term => path.toLocaleLowerCase().includes(term))) continue;
+		if (path === exclude || isArticleAnnotationPath(path) || !splitFilePath(path, extension) || !terms.every(term => path.toLocaleLowerCase().includes(term))) continue;
 		const parts = path.split("/"); let children = roots;
 		for (let i = 0; i < parts.length - 1; i++) {
 			const folderPath = parts.slice(0, i + 1).join("/");

@@ -2,6 +2,7 @@ import { maskLearningBlocks } from "../learning/curated-block";
 import { TFile, type App } from "obsidian";
 import { isTopicExportPath } from "../topic-learning/export-path";
 import { isAnswerExcerptPath } from "../learning/answer-excerpt-path";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 
 const MAX_INDEX_FILES = 5000;
 const MAX_INDEX_BODY_CHARS = 24_000;
@@ -210,6 +211,7 @@ export class LexicalVaultRetriever {
 	): Promise<{ documents: Map<string, LexicalDocument>; complete: boolean; totalFiles: number }> {
 		const files = this.sortByFreshness(this.eligibleMarkdownFiles().filter((file) => {
 			const filePath = String(file.path || "").replace(/\\/g, "/");
+			if (isArticleAnnotationPath(filePath)) return false;
 			return allowedPrefixes.some((prefix) => (
 				filePath === prefix || filePath.startsWith(`${prefix}/`)
 			));

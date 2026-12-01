@@ -5,6 +5,7 @@ import { validateCurationRevision } from "../curation/writer";
 import type { CurationReview, CurationRevision } from "../curation/types";
 import type { ExcerptRef } from "./excerpt-library";
 import { validExcerptRef } from "./excerpt";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 
 export interface ExcerptHistoryEntry {
 	id: string; kind: "review" | "revision"; revision: string; path: string; updated: string;
@@ -16,7 +17,14 @@ export interface ExcerptHistoryHost {
 	open(ref: ExcerptRef, entry: ExcerptHistoryEntry, signal: AbortSignal): Promise<void>;
 }
 const ID = /^c-[a-f0-9-]{36}$/;
-const matches = (review: CurationReview, ref: ExcerptRef): boolean => review.context.excerpt?.snapshot.record.id === ref.id && review.context.excerpt.snapshot.record.annotationPath === ref.annotationPath;
+const matches = (review: CurationReview, ref: ExcerptRef): boolean => {
+	const record = review.context.excerpt?.snapshot.record;
+	if (!record || record.id !== ref.id) return false;
+	if (record.annotationPath === ref.annotationPath) return true;
+	return isArticleAnnotationPath(ref.annotationPath) && record.id.startsWith("ann-excerpt-")
+		&& record.annotationPath.endsWith("/" + record.id + ".md")
+		&& (ref.annotationPath === record.sourcePath + ".批注.md" || ("sourcePath" in ref && ref.sourcePath === record.sourcePath));
+};
 
 /** Inspect immutable saved payloads only; no stores, services or recovery are initialized. */
 export async function readExcerptHistory(io: Pick<SourceStorage, "read" | "list">, ref: ExcerptRef, signal?: AbortSignal): Promise<ExcerptHistory> {

@@ -1,6 +1,6 @@
 import { parseYaml, type App } from "obsidian";
 import { ExcerptLibraryService, type ExcerptRef } from "../annotations/excerpt-library";
-import { excerptMatches, prepareExcerpt, supportsExcerpt, validExcerptRef } from "../annotations/excerpt";
+import { excerptMatches, excerptReference, prepareExcerpt, supportsExcerpt, validExcerptRef } from "../annotations/excerpt";
 import { contentHash } from "../retrieval/chunks";
 import { objectDigest } from "../papers/identity";
 import { noteIdentifiers } from "../papers/note-identity";
@@ -12,6 +12,7 @@ import type { CurationContext, CurationSuggestion } from "./types";
 import { PDF_EXCERPT_RULE, readPdfExcerptSource, validatePdfExcerptContext, pdfExcerptTargetCompatible } from "./pdf-excerpt";
 import { bilingualDescription, isTranslationPath, quoteLabel, validBilingualReceipt, verifyBilingual } from "../annotations/bilingual";
 import { literalLearningBlock } from "../learning/curated-block";
+import { isClipperPath, requireClipper } from "../library/clipper";
 
 const RULE = "excerpt-curation-v1";
 const meta = (text: string): Record<string, unknown> => parseYaml(protectedPrefix(text).replace(/^\uFEFF?---\r?\n|\r?\n---(?:\r?\n|$)/g, "")) || {};
@@ -22,7 +23,7 @@ export function excerptAddition(context: CurationContext): string {
 	const input = context.excerpt!, r = input.snapshot.record;
 	const quote = (value: string) => value.split(/\r?\n/).map(line => "> " + literal(line)).join("\n");
 	if (r.bilingual || isTranslationPath(r.sourcePath)) return literalLearningBlock(quoteLabel(r) + "（双语阅读材料，待核对，不作正式论文证据）：\n\n" + r.selectedText
-		+ "\n\n来源：" + readingPathCode(r.sourcePath) + `；字符 ${r.sourceAnchor!.start}–${r.sourceAnchor!.end}；摘录 ` + readingPathCode(r.annotationPath)
+		+ "\n\n来源：" + readingPathCode(r.sourcePath) + `；字符 ${r.sourceAnchor!.start}–${r.sourceAnchor!.end}；摘录 ` + readingPathCode(excerptReference(r))
 		+ (r.bilingual ? "\n\n" + bilingualDescription(r.bilingual) : "")
 		+ (r.bilingual?.english ? "\n\n英文对应段落（结构对应，语义待核对）：\n\n" + r.bilingual.english.text : "\n\n英文对应段落未确认。")
 		+ (input.includeManual ? "\n\n个人备注（用户记录，未作论文证据核验）：\n\n" + r.manualText : ""));
@@ -30,13 +31,13 @@ export function excerptAddition(context: CurationContext): string {
 		const receipt = r.pdfExcerpt, proof = input.pdfSource!;
 		return "PDF 原文摘录（文字记录，未作图表核验）：\n\n" + quote(r.selectedText)
 			+ "\n\n来源：" + readingPathCode(r.sourcePath) + `；PDF 第 ${receipt.page} / ${receipt.pageCount} 页（文件页码）；页内字符 ${r.sourceAnchor!.start}–${r.sourceAnchor!.end}`
-			+ "；文件版本 " + readingPathCode(receipt.digest) + "；摘录 " + readingPathCode(r.annotationPath)
+			+ "；文件版本 " + readingPathCode(receipt.digest) + "；摘录 " + readingPathCode(excerptReference(r))
 			+ (proof.kind === "managed" ? "\n\n原文包：" + readingPathCode(proof.manifest.packageKey) + "；来源版本 " + readingPathCode(proof.manifest.sourceVersionId) + "；清单 " + readingPathCode(proof.manifest.digest) : "\n\n来源身份：独立 PDF 文件，尚未关联已核验的论文原文包。")
 			+ (input.includeManual ? "\n\n个人备注（用户记录，未作论文证据核验）：\n\n" + quote(r.manualText) : "");
 	}
 	return (r.sourcePath.startsWith("Clippings/") ? "剪藏原句（外部资料）：" : "原文摘录（文字记录）：") + "\n\n" + quote(r.selectedText)
 		+ "\n\n来源：" + readingPathCode(r.sourcePath) + "；字符 " + r.sourceAnchor!.start + "–" + r.sourceAnchor!.end
-		+ "；文本版本 " + readingPathCode(r.excerpt!.digest) + "；摘录 " + readingPathCode(r.annotationPath)
+		+ "；文本版本 " + readingPathCode(r.excerpt!.digest) + "；摘录 " + readingPathCode(excerptReference(r))
 		+ (input.includeManual ? "\n\n个人备注（用户记录，未作论文证据核验）：\n\n" + quote(r.manualText) : "");
 }
 export function excerptSuggestion(context: CurationContext): CurationSuggestion {
@@ -77,7 +78,7 @@ async function read(app: App, path: string, limit: number): Promise<string> {
 }
 async function source(app: App, sourcePath: string, signal?: AbortSignal): Promise<{ mode: NonNullable<CurationContext["excerpt"]>["sourceMode"]; source: CurationContext["source"]; text: string }> {
 	if (!supportsExcerpt(sourcePath)) throw new Error("摘录来源不在支持范围");
-	const text = await read(app, sourcePath, 32 * 1024 * 1024); signal?.throwIfAborted();
+	const text = isClipperPath(sourcePath) ? await requireClipper(app).text(sourcePath) : await read(app, sourcePath, 32 * 1024 * 1024); signal?.throwIfAborted();
 	if (/^papers\/[^/]+\/article\.md$/.test(sourcePath)) {
 		const mode = app.vault.getAbstractFileByPath(sourcePath.replace(/article\.md$/, "_source/manifest.json")) ? "structured" : "article";
 		const adapter = app.vault.adapter as { getBasePath?: () => string }; if (!adapter?.getBasePath) throw new Error("原文包核验需要桌面本地知识库");
@@ -94,7 +95,7 @@ function compatible(context: CurationContext, sourceText: string, targetText: st
 	if ([metadata.depth, metadata.reading_depth, metadata.status].includes("metadata-only")) throw new Error("目标仅有元数据，请先准备有依据的来源笔记");
 	if (context.source.kind === "pdf") { pdfExcerptTargetCompatible(context, metadata); return; }
 	if (isTranslationPath(context.source.path) && !context.excerpt?.snapshot.record.bilingual) throw new Error("配对未确认的译文摘录可整理到概念、方法或综合笔记");
-	if (context.source.path.startsWith("Clippings/")) throw new Error("剪藏摘录可整理到概念、方法或综合笔记；不能据此补写论文来源笔记");
+	if (context.source.path.startsWith("Clippings/") || isClipperPath(context.source.path)) throw new Error("剪藏摘录可整理到概念、方法或综合笔记；不能据此补写论文来源笔记");
 	if (context.source.kind === "structured") { if (!structuredTargetCompatible(context.source, context.target.path, metadata)) throw new Error("JATS 原文与目标论文或版本不一致"); return; }
 	const sourceIds = noteIdentifiers(meta(sourceText)), targetIds = noteIdentifiers(metadata);
 	const conflict = (["doi", "pmid", "pmcid"] as const).some(k => sourceIds[k] && targetIds[k] && sourceIds[k] !== targetIds[k]);
@@ -108,7 +109,9 @@ export async function prepareExcerptCuration(app: App, ref: ExcerptRef, targetPa
 	const pdf = snapshot.record.pdfExcerpt ? await readPdfExcerptSource(app, snapshot.record, signal) : undefined;
 	const original = pdf ? { mode: "pdf" as const, source: pdf.source, text: "" } : await source(app, snapshot.record.sourcePath, signal);
 	const text = await read(app, targetPath, 160000); signal?.throwIfAborted();
-	if (text.includes(readingPathCode(snapshot.record.annotationPath))) throw new Error("目标笔记已有这条摘录的来源记录，请先查看已有内容或修订历史，避免重复补充");
+	const refText = excerptReference(snapshot.record);
+	const oldOccurrence = snapshot.record.id.startsWith("ann-excerpt-") && text.includes("/annotations/" + snapshot.record.id + ".md `");
+	if (text.includes(readingPathCode(refText)) || oldOccurrence) throw new Error("目标笔记已有这条摘录的来源记录，请先查看已有内容或修订历史，避免重复补充");
 	const context: CurationContext = { excerpt: { version: 1, snapshot, paragraphId, includeManual, sourceMode: original.mode, ...(pdf ? { pdfSource: pdf.proof } : {}) }, ruleVersion: pdf ? PDF_EXCERPT_RULE : RULE, key: "", sessionId: "", nodeIds: [], learningHash: snapshot.digest,
 		title: "摘录 · " + snapshot.record.selectedText.slice(0, 100), source: original.source, target: { path: targetPath, title: String(meta(text).title || targetPath), text, hash: contentHash(text), paragraphs: curationParagraphs(text) },
 		evidence: [], backendId: "none", backendName: "本地摘录", model: "", prompt: "", estimate: 0, sourceCompatible: true, warnings: ["仅保存原句与用户备注；未核验图像或升级科学阅读深度。"] };

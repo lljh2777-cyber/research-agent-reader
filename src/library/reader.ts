@@ -7,6 +7,7 @@ import { noteIdentifiers } from "../papers/note-identity";
 import { loadSourcePackage } from "../sources/package";
 import type { SourceStorage } from "../sources/storage";
 import { readLibraryAnnotations } from "./annotation-reader";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 import { isTranslationPath } from "../annotations/bilingual";
 import { validateReadingSession } from "../reading/session";
 import { structuredFingerprint } from "../reading/structured-source";
@@ -32,6 +33,7 @@ export interface LibraryReaderOptions {
 	clipper?: ClipperDirectory;
 	paperDirectory?: string;
 	noteDirectory?: string;
+	articleAnnotationPaths?: string[];
 	vaultRoot: string;
 	parseYaml(text: string): unknown;
 	/** Trusted verifier must use the supplied storage so all file bytes share the scan budget. */
@@ -90,6 +92,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		if (raw.citekey !== undefined && !safeCitekey(raw.citekey)) throw new Error("文献 citekey 无效");
 		return { identifiers, ...(typeof raw.title === "string" ? { title: raw.title } : {}), ...(raw.citekey ? { citekey: raw.citekey as string } : {}) };
 	};
+	const annotationFiles = new Set((options.articleAnnotationPaths || []).filter(name => safeVaultFile(name) && isArticleAnnotationPath(name)));
 	const walk = async (root: string, area: LibraryReadIssue["area"], visit: (name: string) => Promise<void>, nested = true): Promise<void> => {
 		const queue = [root];
 		while (queue.length) {
@@ -99,6 +102,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 					if (entry.name.startsWith(".") || entry.name === "_translations") continue;
 					const name = dir + "/" + entry.name;
 					if (entry.directory) { if (nested) queue.push(name); }
+					else if (isArticleAnnotationPath(name)) annotationFiles.add(name);
 					else if (/\.md$/i.test(name)) { try { await visit(name); } catch (error) { issue(area, name, error); } }
 				}
 			} catch (error) { issue(area, dir, error); }
@@ -169,21 +173,26 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	};
 	await walk("Clippings", "sources", async name => { await readMarkdown(name); });
 	const clippedFolders = new Map<string, LibrarySourceObject>();
-	if (options.clipper) {
+	const clipper = options.clipper;
+	if (clipper) {
 		try {
-			const scan = await options.clipper.scan(options.signal);
+			const scan = await clipper.scan(options.signal);
 			for (const error of scan.issues) issue("sources", "Paper Clipper", error);
+			const outside = [];
 			for (const paper of scan.papers) {
 				const source = clipSource(paper);
 				addSource(source);
-				const folder = options.clipper.root && canonicalPath(path.join(options.clipper.root, paper.folder));
+				const folder = clipper.root && canonicalPath(path.join(clipper.root, paper.folder));
 				if (folder) {
 					clippedFolders.set(folder, source);
 					for (const file of ["paper.md", "paper.zh-CN.md"]) {
 						const local = sources.get(folder + "/" + file);
 						if (local) local.companionOf = source.id;
 					}
-				}
+				} else outside.push(paper);
+			}
+			if (outside.length) {
+				for (const name of await clipper.annotationPaths(outside)) annotationFiles.add(name);
 			}
 		} catch (error) { options.signal?.throwIfAborted(); issue("sources", "Paper Clipper", error); }
 	}
@@ -200,11 +209,13 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 				if (entry.name.startsWith(".")) continue;
 				try {
 					if (!entry.directory) {
-						if (/\.pdf$/i.test(name)) await readPdf(name);
+						if (isArticleAnnotationPath(name)) annotationFiles.add(name);
+						else if (/\.pdf$/i.test(name)) await readPdf(name);
 						else if (/\.md$/i.test(name) && entry.name !== "index.md") await readMarkdown(name);
 						continue;
 					}
 					const files = await v.list(name);
+					for (const file of files) if (!file.directory && isArticleAnnotationPath(file.name)) annotationFiles.add(name + "/" + file.name);
 					if (files.some(f => f.directory && (f.name === "_source" || f.name === "_extraction"))) continue;
 					const hasOriginal = files.some(f => !f.directory && f.name === "paper.md");
 					const original = clippedFolders.get(name) || (hasOriginal ? await readMarkdown(name + "/paper.md") : undefined);
@@ -241,8 +252,11 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		try { meta = metadata(text); } catch (error) { issue("notes", name, error); }
 		objects.push({ kind: "note", id: name, title: meta.title || fileName(name), ...meta, contentHash: bytesDigest(bytes) });
 	}, false);
+	const externalAnnotations = clipper && meter({ read: (name, max) => clipper.read(name, max), list: v.list });
 	const readAnnotations = async (name: string) => {
-		const bytes = await v.read(name, 2 * 1024 * 1024); if (!bytes) throw new Error("批注文件已不存在");
+		const storage = isClipperPath(name) && externalAnnotations ? externalAnnotations : v;
+		const bytes = await storage.read(name, (isArticleAnnotationPath(name) ? 16 : 2) * 1024 * 1024);
+		if (!bytes) throw new Error("批注文件已不存在");
 		const parsed = readLibraryAnnotations(decode(bytes), name, options.parseYaml);
 		for (const error of parsed.errors) issue("annotations", name, error);
 		for (const record of parsed.records) {
@@ -334,6 +348,9 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		} catch (error) { issue("sources", name, error, false); }
 	}
 	for (const root of noteRoots) await walk(root + "/annotations", "annotations", readAnnotations);
+	for (const name of [...annotationFiles].sort()) {
+		try { await readAnnotations(name); } catch (error) { issue("annotations", name, error); }
+	}
 	const sessionIds = new Set<string>();
 	for (const directory of ["reading-sessions", "reading-test-sessions", "code-reading-sessions"]) {
 		try {

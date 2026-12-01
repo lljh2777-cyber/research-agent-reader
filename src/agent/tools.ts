@@ -10,6 +10,7 @@ import {
 import type { AgentTool, AgentToolContext } from "./types";
 import { createTrustedVaultTextFile, readTrustedVaultFile } from "../runtime/trusted-vault-fs";
 import { validateModelNoteBodyMarkdown } from "../security/safe-markdown";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 
 /** Max characters of one vault file handed to the model per read. */
 const VAULT_READ_CHAR_LIMIT = 16000;
@@ -307,7 +308,7 @@ export function createBoundArticleReadTool(deps: VaultToolDeps, articleVaultPath
 	const path = normalizeVaultRelative(articleVaultPath);
 	const sourcePath = /^papers\/[^/]+\/article\.md$/i.test(path)
 		|| /^Clippings\/.+\.md$/i.test(path);
-	if (pathEscapesScope(path) || !sourcePath) {
+	if (pathEscapesScope(path) || !sourcePath || isArticleAnnotationPath(path)) {
 		throw new Error(`原文回执路径不合法：${articleVaultPath}`);
 	}
 	return {
@@ -382,7 +383,7 @@ export function createVaultListTool(deps: VaultToolDeps, allowedPrefixes: readon
 				: deps.app.vault.getFiles();
 			const paths = source
 				.map((file) => String(file.path || ""))
-				.filter((path) => withinPrefixes(path, allowedPrefixes))
+				.filter((path) => withinPrefixes(path, allowedPrefixes) && !isArticleAnnotationPath(path))
 				.filter((path) => (folder ? path === folder || path.startsWith(`${folder}/`) : true))
 				.filter((path) => path.toLowerCase().endsWith(`.${extension}`))
 				.sort()
@@ -419,7 +420,7 @@ export function createVaultDoiSearchTool(
 			const sourceNotes = deps.app.vault.getMarkdownFiles()
 				.filter((file) => {
 					const filePath = String(file.path || "").replace(/\\/g, "/");
-					return withinPrefixes(filePath, allowedPrefixes);
+					return withinPrefixes(filePath, allowedPrefixes) && !isArticleAnnotationPath(filePath);
 				})
 				.sort((a, b) => String(a.path).localeCompare(String(b.path)));
 			if (sourceNotes.length > VAULT_DOI_SCAN_FILE_LIMIT) {

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { contentHash } from "../retrieval/chunks";
 import { readingPathCode } from "../reading/export";
+import { excerptReference } from "../annotations/excerpt";
 import { curationParagraphs, curationTarget, protectedPrefix, validateSuggestion } from "./policy";
 import type { CurationService } from "./service";
 import type { CurationReview, CurationRevision, CurationSuggestion, RevisionWrite } from "./types";
@@ -12,7 +13,7 @@ const link = (file: string): string => "[[" + file.replace(/\.md$/, "") + "]]";
 function revisionLog(revision: Pick<CurationRevision, "id" | "created" | "undoOf" | "suggestionIds">, review: CurationReview, indexed: boolean): string {
 	if (revision.undoOf) return "\n- " + revision.created + " 撤销整理修订 " + readingPathCode(revision.undoOf) + "；恢复 " + link(review.context.target.path) + " 的前一内容；新修订 " + readingPathCode(revision.id) + "。索引入口保留。\n";
 	if (review.context.answerExcerpt) return "\n- " + revision.created + " 保存学习背景至 " + link(review.context.target.path) + "；修订 " + readingPathCode(revision.id) + "；学习摘录 " + readingPathCode(review.context.answerExcerpt.snapshot.path) + "；内容角色分别保留，未作论文证据核验。" + (indexed ? "已补充索引入口。" : "索引入口已存在或对应索引文件缺失，未改动索引。") + "\n";
-	if (review.context.excerpt) return "\n- " + revision.created + " 整理摘录至 " + link(review.context.target.path) + "；修订 " + readingPathCode(revision.id) + "；摘录 " + readingPathCode(review.context.excerpt.snapshot.record.annotationPath) + "；原句与个人备注分别保留，未调用模型。" + (indexed ? "已补充索引入口。" : "索引入口已存在或对应索引文件缺失，未改动索引。") + "\n";
+	if (review.context.excerpt) return "\n- " + revision.created + " 整理摘录至 " + link(review.context.target.path) + "；修订 " + readingPathCode(revision.id) + "；摘录 " + readingPathCode(excerptReference(review.context.excerpt.snapshot.record)) + "；原句与个人备注分别保留，未调用模型。" + (indexed ? "已补充索引入口。" : "索引入口已存在或对应索引文件缺失，未改动索引。") + "\n";
 	return "\n- " + revision.created + " 整理学习内容至 " + link(review.context.target.path) + "；修订 " + readingPathCode(revision.id) + "；会话 " + readingPathCode(review.context.sessionId) + "；采用 " + revision.suggestionIds.length + " 条建议。" + (indexed ? "已补充索引入口。" : "索引入口已存在或对应索引文件缺失，未改动索引。") + "\n";
 }
 export function curationNoteText(review: CurationReview, selectedIds: string[]): string {

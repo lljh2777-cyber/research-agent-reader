@@ -34,7 +34,11 @@ export async function loadPdfSource(storage:SourceStorage,key:string):Promise<Pd
 	const manifest=decodeSourceManifest(JSON.parse(Buffer.from(raw).toString("utf8")));if(manifest.packageKey!==key)throw new Error("原文包目录绑定不一致");
 	const values=new Map<string,Uint8Array>();
 	for(const file of manifest.files){const bytes=await storage.read(root+"/"+file.path,file.byteLength);if(!bytes || bytes.length!==file.byteLength || bytesDigest(bytes)!==file.sha256)throw new Error("原文包文件缺失或已修改："+file.path);values.set(file.path,bytes);}
-	const expected=new Set(["source.pdf","_source"]);for(const e of await storage.list(root))if(!expected.has(e.name))throw new Error("原文包包含未登记文件");
+	const expected=new Set(["source.pdf","_source"]);
+	for (const entry of await storage.list(root)) {
+		if (!entry.directory && entry.name === "source.pdf.批注.md") continue;
+		if (!expected.has(entry.name)) throw new Error("原文包包含未登记文件");
+	}
 	const inner=new Set(manifest.files.filter(f=>f.path.startsWith("_source/")).map(f=>f.path.slice(8)).concat("manifest.json"));for(const e of await storage.list(root+"/_source"))if(!inner.has(e.name)||e.directory)throw new Error("原文包包含未登记资源");
 	const json=(name:string)=>JSON.parse(Buffer.from(values.get(name)!).toString("utf8"));
 	const snapshot=decodePdfSourceSnapshot(json(manifest.schemaVersion===2?"_source/local.json":"_source/acquisition.json")),validation=json("_source/validation.json"),transaction=json("_source/transaction.json");

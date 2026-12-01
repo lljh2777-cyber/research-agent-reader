@@ -3,6 +3,7 @@ import { normalizePath, type App, type TFile } from "obsidian";
 import { ACTIONS } from "../actions";
 import type { PluginHost, VaultRecord } from "../types/contracts";
 import { isExcludedVaultHealthPath, isVaultHealthScopePath } from "./vault-lint";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 import { dashboardPaperDepth, dashboardRunPriority, dashboardTaskTitle } from "./dashboard-presentation";
 
 export interface DashboardVaultChange {
@@ -194,7 +195,7 @@ export class DashboardDataService {
 	}
 
 	isExcludedMaintenancePath(value: string): boolean {
-		return isExcludedVaultHealthPath(value);
+		return isExcludedVaultHealthPath(value) || isArticleAnnotationPath(value);
 	}
 
 	async readRecord(file: TFile): Promise<VaultRecord> {

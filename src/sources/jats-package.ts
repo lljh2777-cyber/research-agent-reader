@@ -30,7 +30,11 @@ async function readJatsFiles(storage:SourceStorage,key:string,expected?:JatsMani
 	if(expected&&manifest.digest!==expected.digest)throw new Error("JATS 原文版本已变化，请重新核对来源");
 	for(const f of manifest.files){const bytes=await storage.read(root+"/"+f.path,f.byteLength);if(!bytes||bytes.length!==f.byteLength||bytesDigest(bytes)!==f.sha256)throw new Error("JATS 原文文件缺失或已修改："+f.path);files.set(f.path,bytes);}
 	const dirs=["","_source","_source/original-assets","images"],allowed=new Set([...manifest.files.map(f=>f.path),"_source/manifest.json",...dirs.filter(Boolean)]);
-	for(const d of dirs)for(const e of await storage.list(root+(d?"/"+d:""))){const p=(d?d+"/":"")+e.name;if(!allowed.has(p)||e.directory!==dirs.includes(p))throw new Error("JATS 包包含未登记资源");}
+	for (const d of dirs) for (const entry of await storage.list(root + (d ? "/" + d : ""))) {
+		if (!d && !entry.directory && entry.name === "article.md.批注.md") continue;
+		const p = (d ? d + "/" : "") + entry.name;
+		if (!allowed.has(p) || entry.directory !== dirs.includes(p)) throw new Error("JATS 包包含未登记资源");
+	}
 	return {manifest,files};
 }
 /** Only for a package already fully loaded and validated. Recheck every byte and directory;

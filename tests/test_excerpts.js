@@ -36,7 +36,7 @@ let n=0;const test=async(name,fn)=>{await fn();console.log("PASS excerpts: "+nam
   const f=fixture(),r=await f.service.createExcerpt(f.selection(),"personal memo"),raw=f.files.get(r.annotationPath).text;
   assert.equal(f.files.get(f.source).text,f.body);assert.equal(r.section,"Results");assert.equal(r.excerpt.context,f.body);assert.equal(r.aiText,"");
   const parsed=readAnnotationRecords(raw,r.annotationPath);assert.deepEqual(parsed.errors,[]);assert.deepEqual(parsed.records[0],r);
-  assert.equal((raw.match(/<!-- agent-dashboard:annotation-start /g)||[]).length,1);assert.ok(!raw.includes("[[Clippings/"));assert.ok(f.writes.every(p=>p.startsWith("wiki/annotations/")));
+  assert.equal((raw.match(/<!-- agent-dashboard:annotation-start /g)||[]).length,1);assert.ok(!raw.includes("[[Clippings/"));assert.ok(f.writes.every(p=>p===f.source+".批注.md"));
  });
  await test("repeat/concurrent saves and fresh service recovery preserve the existing personal edit",async()=>{
   const f=fixture(),[a,b]=await Promise.all([f.service.createExcerpt(f.selection(),"first memo"),f.service.createExcerpt(f.selection(),"second memo")]);assert.equal(a.id,b.id);assert.equal(f.writes.length,1);

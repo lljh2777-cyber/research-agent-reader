@@ -37,7 +37,7 @@ let count=0;async function test(name,run){await run();count++;console.log("PASS 
   assert.deepEqual(f.bytes,before);assert.equal(r.section,"PDF 第 2 页（文件页码）");assert.equal(r.excerpt,undefined);assert.equal(r.aiText,"");
   assert.deepEqual(readAnnotationRecords(raw,r.annotationPath).records,[r]);assert.ok(raw.includes("&lt;script&gt;"));assert.ok(!raw.includes("<script>"));assert.ok(!raw.includes("[[papers/"));
   assert.equal((raw.match(/<!-- agent-dashboard:manual-end -->/g)||[]).length,1);assert.deepEqual(readLibraryAnnotations(raw,r.annotationPath,()=>({})).records[0].roles,["original_quote","personal_note"]);
-  assert.equal(f.loads,f.destroyed);assert.ok(f.writes.every(p=>p.startsWith("wiki/annotations/")));
+  assert.equal(f.loads,f.destroyed);assert.ok(f.writes.every(p=>p===f.source+".批注.md"));
  });
  await test("same occurrence is create-only, including concurrent save, response loss and service reload",async()=>{
   const f=fixture(),[a,b]=await Promise.all([f.creator.createExcerpt(f.selection(),"keep"),f.creator.createExcerpt(f.selection(),"other")]);assert.equal(a.id,b.id);assert.equal(f.writes.length,1);
@@ -94,8 +94,8 @@ let count=0;async function test(name,run){await run();count++;console.log("PASS 
  });
  await test("uncatalogued PDF excerpts stay independent and do not imply package or scientific verification",async()=>{
   const f=fixture(),r=await f.creator.createExcerpt(f.selection()),empty={read:async()=>null,list:async()=>[]};
-  const io={read:async p=>f.files.get(p)?.text?Buffer.from(f.files.get(p).text):null,list:async dir=>dir==="wiki/annotations"?[{name:r.id+".md",directory:false}]:[]};
-  const result=await readPaperLibrary(io,empty,{vaultRoot:path.resolve("memory-pdf"),parseYaml:()=>({})});const item=result.papers.flatMap(p=>p.objects).find(o=>o.kind==="annotation");assert.equal(item.binding.state,"unresolved");assert.match(item.binding.reason,/独立文件/);assert.equal(item.annotationProvenance.format,"dashboard-pdf-excerpt-1");
+  const io={read:async p=>f.files.get(p)?.text?Buffer.from(f.files.get(p).text):null,list:async()=>[]};
+  const result=await readPaperLibrary(io,empty,{vaultRoot:path.resolve("memory-pdf"),articleAnnotationPaths:[r.annotationPath],parseYaml:()=>({})});const item=result.papers.flatMap(p=>p.objects).find(o=>o.kind==="annotation");assert.equal(item.binding.state,"unresolved");assert.match(item.binding.reason,/独立文件/);assert.equal(item.annotationProvenance.format,"dashboard-pdf-excerpt-1");
  });
  await test("native non-first-page navigation waits for page views and selects the exact repeated occurrence",async()=>{
   const f=fixture(),r=await f.creator.createExcerpt(f.selection()),calls=[],nodes=f.items.map((item,i)=>({dataset:{idx:String(i)},textContent:item.str,firstChild:{textContent:item.str,nodeType:3,parentElement:{scrollIntoView:()=>calls.push('scroll')}}}));
@@ -122,8 +122,8 @@ let count=0;async function test(name,run){await run();count++;console.log("PASS 
   try {
    const plan=await intake.prepare(source.snapshot.jobId),shown=await intake.present(plan.requestId),saved=await intake.save(plan.requestId,shown.digest);assert.equal(saved.phase,'saved',saved.error);
    const sourcePath='papers/'+saved.packageKey+'/source.pdf',entry=f.files.get(f.source);entry.file.path=sourcePath;f.files.set(sourcePath,entry);
-   const r=await f.creator.createExcerpt({...f.selection(),sourcePath});storage.dirs.add('wiki');storage.dirs.add('wiki/annotations');storage.files.set(r.annotationPath,Buffer.from(f.files.get(r.annotationPath).text));
-   const read=()=>readPaperLibrary(storage,journal,{vaultRoot:path.resolve('memory-pdf-catalog'),parseYaml:()=>({})});
+   const r=await f.creator.createExcerpt({...f.selection(),sourcePath});storage.files.set(r.annotationPath,Buffer.from(f.files.get(r.annotationPath).text));
+   const read=()=>readPaperLibrary(storage,journal,{vaultRoot:path.resolve('memory-pdf-catalog'),paperDirectory:'papers',parseYaml:()=>({})});
    const writes=storage.writes.length,result=await read(),paper=result.papers.find(p=>p.objects.some(o=>o.id===sourcePath)),ann=paper.objects.find(o=>o.kind==='annotation');assert.equal(ann.binding.state,'matched');assert.equal(ann.annotationProvenance.format,'dashboard-pdf-excerpt-1');assert.equal(storage.writes.length,writes);
    f.bytes=Buffer.concat([source.bytes,Buffer.from('\nprevious file version')]);const historical=await f.creator.createExcerpt({...f.selection(),sourcePath});storage.files.set(historical.annotationPath,Buffer.from(f.files.get(historical.annotationPath).text));
    const changed=(await read()).papers.flatMap(p=>p.objects).find(o=>o.id===historical.annotationPath+'#'+historical.id);assert.equal(changed.binding.state,'changed');assert.equal(storage.writes.length,writes);

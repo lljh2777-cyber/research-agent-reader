@@ -4,6 +4,8 @@ import { ItemView, MarkdownView, Notice, type WorkspaceLeaf } from "obsidian";
 import { CLIPPER_PREFIX, clipperDirectory, isClipperPath } from "../library/clipper";
 import { parseBilingualMarkdown, type BilingualLanguage } from "../reader/bilingual-document";
 import { readAnnotationRecords } from "../annotations/annotation-service";
+import { readAnnotationDocument } from "../annotations/document-store";
+import { clipperVaultFile } from "../reader/paper-files";
 import { bytesDigest } from "../papers/identity";
 import type AgentDashboardPlugin from "../plugin";
 
@@ -96,12 +98,31 @@ export class KnowledgeFinder extends ItemView {
 			hits.push({title,topic,path,text,personal,paper,score,open,citation});
 		};
 		const directory=clipperDirectory(this.app);
+		const addAnnotations = (raw: string, path: string) => {
+			for (const r of readAnnotationRecords(raw, path).records) {
+				add(r.section || r.sourcePath, "批注 · 原句、备注与提问", r.sourcePath, [r.selectedText, r.manualText, r.aiText].filter(Boolean).join("\n"), true, false, async () => {
+					if (isClipperPath(r.sourcePath)) { const view = await this.plugin.openClippedPaper(r.sourcePath.split("/")[1]); await view.reveal(r); }
+					else if (r.excerpt || r.pdfExcerpt) this.plugin.openExcerptBrowser(r);
+					else this.plugin.openVaultFile(r.annotationPath);
+				});
+			}
+		};
 		if(directory){
 			const scan = await directory.scan(signal).catch((error: unknown) => {
 				signal.throwIfAborted();
 				return { papers: [], issues: [String(error)] };
 			});
 			if (scan.issues.length) warnings.push("部分外部文献未能检索：" + scan.issues.join("；"));
+			const outside = scan.papers.filter(p => !clipperVaultFile(this.plugin.getActiveVaultRoot(), directory.root, p.folder, "paper.md"));
+			if (outside.length) {
+				try {
+					for (const path of await directory.annotationPaths(outside)) {
+						signal.throwIfAborted();
+						const raw = await readAnnotationDocument(this.app, path);
+						if (raw !== null) addAnnotations(raw, path);
+					}
+				} catch (error) { signal.throwIfAborted(); warnings.push("部分外部批注未能检索：" + String(error)); }
+			}
 			for(const p of scan.papers)for(const lang of (p.bilingual?["en","zh-CN"]:["en"]) as BilingualLanguage[]){
 				signal.throwIfAborted();const source=CLIPPER_PREFIX+p.key+(lang==="en"?"/paper.md":"/paper.zh-CN.md");
 				let raw: string;
@@ -125,15 +146,12 @@ export class KnowledgeFinder extends ItemView {
 			}
 		}
 		for(const f of this.app.vault.getMarkdownFiles()){
-			signal.throwIfAborted();if((!f.path.startsWith(noteDirectory(this.app) + "/") && !/^(?:wiki\/|Clippings\/|papers\/[^/]+\/article\.md$)/.test(f.path))||/^wiki\/(?:log|index)\.md$/.test(f.path))continue;
+			signal.throwIfAborted();
+			const annotation = isAnnotationFile(this.app, f.path);
+			if (!annotation && ((!f.path.startsWith(noteDirectory(this.app) + "/") && !/^(?:wiki\/|Clippings\/|papers\/[^/]+\/article\.md$)/.test(f.path)) || /^wiki\/(?:log|index)\.md$/.test(f.path))) continue;
 			const raw=await this.app.vault.cachedRead(f);
-			if(isAnnotationFile(this.app,f.path)){
-				for(const r of readAnnotationRecords(raw,f.path).records){
-					add(r.section || r.sourcePath,"批注 · 原句、备注与提问",r.sourcePath,[r.selectedText,r.manualText,r.aiText].filter(Boolean).join("\n"),true,false,async()=>{
-						if(isClipperPath(r.sourcePath)){const v=await this.plugin.openClippedPaper(r.sourcePath.split("/")[1]);await v.reveal(r);}
-						else if(r.excerpt || r.pdfExcerpt) this.plugin.openExcerptBrowser(r); else this.plugin.openVaultFile(r.annotationPath);
-					});
-				}
+			if(annotation){
+				addAnnotations(raw, f.path);
 				continue;
 			}
 			const paper=/^papers\/|^Clippings\/.*\/paper\.md$|^wiki\/sources\//.test(f.path),title=f.basename;

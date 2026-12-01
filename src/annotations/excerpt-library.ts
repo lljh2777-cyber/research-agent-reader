@@ -1,4 +1,5 @@
-import { isClipperPath } from "../library/clipper";
+import { isClipperPath, requireClipper } from "../library/clipper";
+import { listAnnotationPaths, processAnnotationDocument, readAnnotationDocument } from "./document-store";
 import { App, MarkdownView, TFile, type WorkspaceLeaf } from "obsidian";
 import { renderedAnnotationRanges } from "./rendered-source-range";
 import { readAnnotationRecords } from "./annotation-service";
@@ -6,19 +7,30 @@ import { excerptMatches, excerptRevision, listedExcerpt, prepareExcerpt, validEx
 import { openPdfExcerpt, pdfExcerptStatus } from "./native-pdf-excerpt";
 import type { AnnotationRecord } from "./types";
 import { verifyBilingual } from "./bilingual";
+import { isAnnotationFile, isArticleAnnotationPath } from "../runtime/library-directories";
 
 export interface ExcerptRef { annotationPath: string; id: string; }
 export interface ExcerptSnapshot { record: AnnotationRecord; digest: string; }
 export interface ExcerptList { entries: ExcerptSnapshot[]; issues: string[]; }
-import { isAnnotationFile } from "../runtime/library-directories";
-const MAX_FILE = 128 * 1024;
+const excerptDocumentLimit = (path: string): number => isArticleAnnotationPath(path) ? 16 * 1024 * 1024 : 128 * 1024;
+export async function readExcerptDocument(app: App, path: string): Promise<string> {
+	if (!isAnnotationFile(app, path)) throw new Error("摘录路径不符合读取范围");
+	const file = isClipperPath(path) ? null : app.vault.getAbstractFileByPath(path);
+	const max = excerptDocumentLimit(path);
+	if (file instanceof TFile && file.stat?.size > max) throw new Error("摘录文档超过读取上限，请直接打开检查");
+	const text = await readAnnotationDocument(app, path);
+	if (text === null) throw new Error("摘录文档已缺失，请刷新列表");
+	if (file && (file.path !== path || app.vault.getAbstractFileByPath(path) !== file)) throw new Error("摘录文档在读取时已移动或替换，请刷新列表");
+	if (text.length > max) throw new Error("摘录文档超过读取上限，请直接打开检查");
+	return text;
+}
 const MANUAL_START = "<!-- agent-dashboard:manual-start -->", MANUAL_END = "<!-- agent-dashboard:manual-end -->";
 const META = /<!-- agent-dashboard:annotation-meta (\{[^\r\n]*\}) -->/g;
 const digest = (text: string): string => excerptRevision(text).digest;
 export const excerptOrganizationLabel = (record: AnnotationRecord): string => ({ none: "待整理", completed: "整理完成", pending: "归档处理中", failed: "归档失败" })[record.archiveStatus];
 export const canOrganizeExcerpt = (record: AnnotationRecord): boolean => ["none", "completed"].includes(record.archiveStatus) && !record.archiveRunId && !record.archiveTargets.length && !record.archiveError;
 
-function excerptBlock(content: string, ref: ExcerptRef): { start: number; end: number; text: string } {
+export function excerptBlock(content: string, ref: ExcerptRef): { start: number; end: number; text: string } {
 	const opening = `<!-- agent-dashboard:annotation-start ${ref.id} -->`;
 	const closing = `<!-- agent-dashboard:annotation-end ${ref.id} -->`;
 	const start = content.indexOf(opening), close = content.indexOf(closing, start + opening.length);
@@ -27,12 +39,8 @@ function excerptBlock(content: string, ref: ExcerptRef): { start: number; end: n
 	return { start, end, text: content.slice(start, end) };
 }
 
-/** Validate the target block and keep a whole-file revision for concurrent edits. */
-export function readExcerptSnapshot(content: string, ref: ExcerptRef): ExcerptSnapshot {
-	if (!validExcerptRef(ref) || content.length > MAX_FILE) throw new Error("摘录路径或文件大小不符合读取范围");
-	const parsed = readAnnotationRecords(content, ref.annotationPath), record = parsed.records.find(r => r.id === ref.id);
-	if (!record || (ref.id.startsWith("ann-excerpt-") && (parsed.errors.length || parsed.records.length !== 1)) || !(record.excerpt || record.pdfExcerpt) || !record.sourceAnchor) throw new Error("摘录凭据损坏或存在重复记录，请打开文档检查");
-	const block = ref.id.startsWith("ann-excerpt-") ? content : excerptBlock(content, ref).text;
+function verifyExcerptBlock(block: string, record: AnnotationRecord): void {
+	if (!validExcerptRef(record) || !(record.excerpt || record.pdfExcerpt) || !record.sourceAnchor) throw new Error("摘录凭据损坏，请打开文档检查");
 	const markers = ["annotation-start " + record.id + " -->", "annotation-meta ", "manual-start -->", "manual-end -->", "ai-start -->", "ai-end -->", "annotation-end " + record.id + " -->"];
 	let previous = -1;
 	for (const marker of markers) {
@@ -41,6 +49,16 @@ export function readExcerptSnapshot(content: string, ref: ExcerptRef): ExcerptSn
 		previous = at;
 	}
 	if ([...block.matchAll(META)].length !== 1) throw new Error("摘录元数据无法唯一识别");
+}
+
+/** Validate the target block and keep a whole-file revision for concurrent edits. */
+export function readExcerptSnapshot(content: string, ref: ExcerptRef): ExcerptSnapshot {
+	if (!validExcerptRef(ref) || content.length > excerptDocumentLimit(ref.annotationPath)) throw new Error("摘录路径或文件大小不符合读取范围");
+	const parsed = readAnnotationRecords(content, ref.annotationPath), record = parsed.records.find(r => r.id === ref.id);
+	const dedicated = ref.annotationPath.split("/").pop() === ref.id + ".md";
+	if (!record || (dedicated && (parsed.errors.length || parsed.records.length !== 1))) throw new Error("摘录凭据损坏或存在重复记录，请打开文档检查");
+	const single = content.indexOf("<!-- agent-dashboard:annotation-start ") === content.lastIndexOf("<!-- agent-dashboard:annotation-start ");
+	verifyExcerptBlock(dedicated || single ? content : excerptBlock(content, ref).text, record);
 	return { record, digest: digest(content) };
 }
 
@@ -106,33 +124,38 @@ export class ExcerptLibraryService {
 		const stable = { annotationPath: ref.annotationPath, id: ref.id };
 		signal?.throwIfAborted();
 		if (!isAnnotationFile(this.app, stable.annotationPath) || !validExcerptRef(stable)) throw new Error("摘录路径不符合读取范围");
-		const file = this.app.vault.getAbstractFileByPath(stable.annotationPath);
-		if (!(file instanceof TFile)) throw new Error("摘录文档已缺失，请刷新列表");
-		if (file.stat?.size > MAX_FILE) throw new Error("摘录文档超过读取上限，请直接打开检查");
-		const content = await this.app.vault.read(file); signal?.throwIfAborted();
-		if (file.path !== stable.annotationPath || this.app.vault.getAbstractFileByPath(stable.annotationPath) !== file) throw new Error("摘录文档在读取时已移动或替换，请刷新列表");
+		const content = await readExcerptDocument(this.app, stable.annotationPath); signal?.throwIfAborted();
 		return readExcerptSnapshot(content, stable);
 	}
 	async list(signal?: AbortSignal): Promise<ExcerptList> {
 		const entries: ExcerptSnapshot[] = [], issues: string[] = [];
-		const files = this.app.vault.getMarkdownFiles().filter(file => isAnnotationFile(this.app, file.path)).sort((a, b) => a.path.localeCompare(b.path));
-		if (files.length > 2000) issues.push("批注文档超过 2000 份，本次仅读取前 2000 份。");
-		for (const file of files.slice(0, 2000)) {
+		const paths = (await listAnnotationPaths(this.app, message => issues.push(message))).sort((a, b) => a.localeCompare(b));
+		if (paths.length > 2000) issues.push("批注文档超过 2000 份，本次仅读取前 2000 份。");
+		for (const path of paths.slice(0, 2000)) {
 			signal?.throwIfAborted();
-			const dedicated = file.path.split("/").pop()!.startsWith("ann-excerpt-");
+			const article = isArticleAnnotationPath(path), basename = path.split("/").pop()!;
+			const dedicated = !article && basename.startsWith("ann-excerpt-");
 			try {
 				if (dedicated) {
-					const snapshot = await this.load({ annotationPath: file.path, id: file.basename }, signal);
+					const snapshot = await this.load({ annotationPath: path, id: basename.slice(0, -3) }, signal);
 					if (listedExcerpt(snapshot.record)) entries.push(snapshot);
 					continue;
 				}
-				if (file.stat?.size > MAX_FILE) continue;
-				const text = await this.app.vault.read(file); signal?.throwIfAborted();
-				if (!/"excerptListed"\s*:\s*true/.test(text)) continue;
-				for (const record of readAnnotationRecords(text, file.path).records) {
-					if (listedExcerpt(record)) entries.push(readExcerptSnapshot(text, record));
+				const text = await readExcerptDocument(this.app, path); signal?.throwIfAborted();
+				if (!article && !/"excerptListed"\s*:\s*true/.test(text)) continue;
+				const parsed = readAnnotationRecords(text, path);
+				const listed = new Map(parsed.records.filter(listedExcerpt).map(record => [record.id, record]));
+				if (article) for (const error of parsed.errors) issues.push(path + "：" + error);
+				if (!listed.size) continue;
+				const revision = digest(text);
+				for (const part of text.split(/(?=<!-- agent-dashboard:annotation-start )/)) {
+					const id = /^<!-- agent-dashboard:annotation-start ([\w-]+) -->/.exec(part)?.[1];
+					const record = id && listed.get(id);
+					if (!record) continue;
+					verifyExcerptBlock(part, record);
+					entries.push({ record, digest: revision });
 				}
-			} catch (error) { signal?.throwIfAborted(); issues.push(file.path + "：" + (error instanceof Error ? error.message : String(error))); }
+			} catch (error) { signal?.throwIfAborted(); issues.push(path + "：" + (error instanceof Error ? error.message : String(error))); }
 		}
 		entries.sort((a, b) => b.record.createdAt.localeCompare(a.record.createdAt) || a.record.id.localeCompare(b.record.id));
 		return { entries, issues };
@@ -140,9 +163,15 @@ export class ExcerptLibraryService {
 	async status(snapshot: ExcerptSnapshot, signal?: AbortSignal): Promise<string> {
 		const latest = await this.load(snapshot.record, signal);
 		if (latest.digest !== snapshot.digest) return "摘录文档已变化，请重新读取后核对来源与最新备注";
-		const record = latest.record;
+		return this.sourceStatus(latest.record, signal);
+	}
+	async sourceStatus(record: AnnotationRecord, signal?: AbortSignal): Promise<string> {
 		if (record.pdfExcerpt) return pdfExcerptStatus(this.app, record, signal);
 		try { await verifyBilingual(this.app, record, signal); } catch (error) { signal?.throwIfAborted(); return String(error instanceof Error ? error.message : error); }
+		if (isClipperPath(record.sourcePath)) {
+			const text = await requireClipper(this.app).text(record.sourcePath); signal?.throwIfAborted();
+			return excerptMatches(record, text) ? "外部原文与保存版本一致" : "外部原文版本已变化，保留历史摘录";
+		}
 		const file = this.app.vault.getAbstractFileByPath(record.sourcePath);
 		if (!(file instanceof TFile)) return "原文已缺失；保留历史摘录，需复查";
 		if (file.stat?.size > 32 * 1024 * 1024) return "原文超过核对上限，保留历史摘录，需复查";
@@ -159,6 +188,13 @@ export class ExcerptLibraryService {
 		// Capture primitive inputs before the first asynchronous boundary.
 		const expected = structuredClone(snapshot);
 		await this.load(expected.record, signal);
+		if (isClipperPath(expected.record.annotationPath)) {
+			const saved = await processAnnotationDocument(this.app, expected.record.annotationPath, content => {
+				signal?.throwIfAborted();
+				return patch(content, expected);
+			});
+			return readExcerptSnapshot(saved, expected.record);
+		}
 		const file = this.app.vault.getAbstractFileByPath(expected.record.annotationPath);
 		if (!(file instanceof TFile)) throw new Error("摘录文档已缺失");
 		let intended: string | undefined;

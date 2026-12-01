@@ -4,6 +4,8 @@ import { supportsGptAnnotations, gptAnnotationRequest, type GptChoices } from ".
 import { parseBilingualMarkdown } from "../reader/bilingual-document";
 import { annotationEvidence, attachContextQuotes, contextSentences, quoteOffset } from "./argument-context";
 import { isClipperPath, requireClipper } from "../library/clipper";
+import { articleAnnotationPath, createAnnotationDocument, openAnnotationDocument, processAnnotationDocument, readAnnotationDocument } from "./document-store";
+import { readLegacyExcerptForMigration } from "./legacy-annotation-migration";
 import {
 	App,
 	MarkdownView,
@@ -24,6 +26,8 @@ import { supportsPdfExcerpt, validPdfExcerpt, pdfExcerptId, pdfRecordSelection }
 import { captureNativePdfSelection, hasNativePdfSelection, verifyPdfSelection, pdfExcerptStatus } from "./native-pdf-excerpt";
 import { ANNOTATION_COLORS, annotationColor, hasPersonalAnnotation, isAnnotationColor } from "./colors";
 import { subtractExcerptColor, validColorRanges } from "./color-ranges";
+import { countOccurrences, findSourceAnchorOffset, sourceAnnotationOrder } from "./source-order";
+export { findSourceAnchorOffset } from "./source-order";
 import type {
 	AnnotationDraft,
 	AnnotationExplanation,
@@ -31,7 +35,7 @@ import type {
 	AnnotationSelection,
 } from "./types";
 
-import { annotationDirectory, isAnnotationFile } from "../runtime/library-directories";
+import { annotationDirectory, isAnnotationFile, isArticleAnnotationPath } from "../runtime/library-directories";
 const BLOCK_START = "<!-- agent-dashboard:annotation-start ";
 const BLOCK_END = "<!-- agent-dashboard:annotation-end ";
 const META_PREFIX = "<!-- agent-dashboard:annotation-meta ";
@@ -203,27 +207,6 @@ function patchArchiveDisplay(block: string, latest: AnnotationRecord, updates: A
 			line => message ? "- 说明：" + message + (line.endsWith("\r\n") ? "\r\n" : "\n") : "");
 	}
 	return block.slice(0, start) + tail;
-}
-
-function countOccurrences(content: string, value: string): number[] {
-	const offsets: number[] = [];
-	let cursor = 0;
-	while (cursor <= content.length - value.length) {
-		const index = content.indexOf(value, cursor);
-		if (index === -1) break;
-		offsets.push(index);
-		cursor = index + Math.max(1, value.length);
-	}
-	return offsets;
-}
-
-export function findSourceAnchorOffset(content: string, text: string, anchor: NonNullable<AnnotationRecord["sourceAnchor"]>): number | null {
-	const matches = (offset: number): boolean => content.slice(offset, offset + text.length) === text
-		&& content.slice(Math.max(0, offset - anchor.prefix.length), offset) === anchor.prefix
-		&& content.slice(offset + text.length, offset + text.length + anchor.suffix.length) === anchor.suffix;
-	if (anchor.end === anchor.start + text.length && matches(anchor.start)) return anchor.start;
-	const offsets = countOccurrences(content, text).filter(matches);
-	return offsets.length === 1 ? offsets[0] : null;
 }
 
 function commonSuffixLength(left: string, right: string): number {
@@ -624,19 +607,16 @@ export class AnnotationService {
 		const content = selection.pdfExcerpt ? "" : await this.sourceText(selection.sourcePath);
 		if (!selection.pdfExcerpt) await this.verifySelection(selection, signal);
 		const prepared = selection.pdfExcerpt ? await verifyPdfSelection(this.app, selection, signal) : prepareExcerpt(selection, content);
-		const annotationPath = `${annotationDirectory(this.app)}/${prepared.id}.md`;
-		const reuse = async (): Promise<AnnotationRecord | null> => {
-			if (!this.app.vault.getAbstractFileByPath(annotationPath)) return null;
-			const file = this.app.vault.getAbstractFileByPath(annotationPath);
-			if (!(file instanceof TFile)) throw new Error("摘录目标已被其他内容占用");
-			const parsed = readAnnotationRecords(await this.app.vault.read(file), annotationPath), record = parsed.records[0];
-			if (parsed.errors.length || parsed.records.length !== 1 || record.id !== prepared.id || record.sourcePath !== selection.sourcePath
+		const annotationPath = await this.articleAnnotationPath(selection.sourcePath);
+		const reuse = (record: AnnotationRecord): AnnotationRecord => {
+			if (record.id !== prepared.id || record.sourcePath !== selection.sourcePath
 				|| record.selectedText !== selection.selectedText || record.sourceAnchor?.start !== selection.sourceStart || record.sourceAnchor?.end !== selection.sourceEnd
 				|| objectDigest(record.pdfExcerpt || record.excerpt || null) !== objectDigest(prepared.receipt) || objectDigest(record.bilingual || null) !== objectDigest(selection.bilingual || null)) throw new Error("已有摘录凭据冲突，原文件保持不变");
 			return record;
 		};
-		const existing = await reuse(); signal?.throwIfAborted(); if (existing) return existing;
-		await this.ensureFolder(annotationDirectory(this.app)); signal?.throwIfAborted();
+		const existing = await this.findSavedOccurrence(prepared.id, annotationPath);
+		signal?.throwIfAborted(); if (existing) return reuse(existing);
+		await this.ensureParent(annotationPath); signal?.throwIfAborted();
 		if (selection.pdfExcerpt) await verifyPdfSelection(this.app, selection, signal);
 		else { prepareExcerpt(selection, await this.sourceText(selection.sourcePath)); await this.verifySelection(selection, signal); }
 		signal?.throwIfAborted();
@@ -650,10 +630,7 @@ export class AnnotationService {
 			archiveStatus: "none", archiveTargets: [], archiveRunId: "", archiveError: "",
 		};
 		const record = draft ? this.applyDraft(base, draft, now) : base;
-		try { await this.app.vault.create(annotationPath, this.renderNewDocument(record)); }
-		catch (error) { const winner = await reuse(); if (winner) return winner; throw error; }
-		// Confirm the complete written record; a committed write may survive a caller closing its view.
-		const saved = await reuse(); if (!saved) throw new Error("摘录写入后无法确认，请重新选择同段文字重试"); return saved;
+		return reuse(await this.insertRecord(record, content));
 	}
 
 	async getExcerptStatus(record: AnnotationRecord): Promise<string> {
@@ -680,8 +657,8 @@ export class AnnotationService {
 		const content = await this.app.vault.read(sourceFile);
 		if (selection.bilingual || isTranslationPath(selection.sourcePath)) prepareExcerpt(selection, content);
 		const location = this.relocateSelection(content, selection);
-		await this.ensureFolder(annotationDirectory(this.app));
-		const annotationPath = await this.resolveAnnotationPath(sourceFile);
+		const annotationPath = await this.articleAnnotationPath(sourceFile.path);
+		await this.ensureParent(annotationPath);
 		const now = new Date().toISOString();
 		const record: AnnotationRecord = {
 			id: this.createAnnotationId(),
@@ -711,7 +688,8 @@ export class AnnotationService {
 			archiveError: "",
 		};
 		await this.verifySelection(selection);
-		await this.writeRecord(record);
+		const saved = await this.insertRecord(record, content, location.start);
+		if (objectDigest(saved) !== objectDigest(record)) throw new Error("批注标识冲突，请重新选择后保存");
 		if (detached) return record;
 		try {
 			await this.app.vault.process(sourceFile, (content) => {
@@ -722,8 +700,7 @@ export class AnnotationService {
 				return `${content.slice(0, location.start)}${link}${content.slice(location.end)}`;
 			});
 		} catch (error) {
-			record.archiveError = "批注内容已保存，但原文链接写入失败";
-			await this.writeRecord(record);
+			await this.updateArchiveState(record, { archiveError: "批注内容已保存，但原文链接写入失败" });
 			throw error;
 		}
 		return record;
@@ -739,7 +716,7 @@ export class AnnotationService {
 		const source = this.app.vault.getAbstractFileByPath(selection.sourcePath);
 		const content = await this.sourceText(selection.sourcePath);
 		const { id, receipt } = prepareExcerpt({ ...selection, bilingual: undefined }, content);
-		const annotationPath = `${annotationDirectory(this.app)}/${id}.md`;
+		const annotationPath = await this.articleAnnotationPath(selection.sourcePath);
 		const now = new Date().toISOString();
 		const record = this.applyDraft({
 			id, annotationPath, sourcePath: selection.sourcePath, selectedText: selection.selectedText, section: selection.section,
@@ -748,16 +725,11 @@ export class AnnotationService {
 			manualText: "", aiText: "", aiProvider: "", aiModel: "", createdAt: now, updatedAt: now,
 			archiveStatus: "none", archiveTargets: [], archiveRunId: "", archiveError: "",
 		}, draft, now);
-		await this.ensureFolder(annotationDirectory(this.app));
+		await this.ensureParent(annotationPath);
 		await this.verifySelection(selection);
 		if (this.app.vault.getAbstractFileByPath(selection.sourcePath) !== source || await this.sourceText(selection.sourcePath) !== content) throw new Error("批注来源在保存前已变化，请重新选择");
-		try { await this.app.vault.create(annotationPath, this.renderNewDocument(record)); }
-		catch (error) {
-			const saved = await this.loadAnnotation(annotationPath, id);
-			if (saved && objectDigest(saved) === objectDigest(record)) return saved;
-			if (this.app.vault.getAbstractFileByPath(annotationPath)) throw new Error("此选区已有批注，请重新打开后继续修改");
-			throw error;
-		}
+		const saved = await this.insertRecord(record, content);
+		if (objectDigest(saved) !== objectDigest(record)) throw new Error("此选区已有批注，请重新打开后继续修改");
 		return record;
 	}
 
@@ -772,9 +744,12 @@ export class AnnotationService {
 	/** Remove only excerpt color in the selected source interval, including overlapping excerpts. */
 	async clearExcerptColor(selection: AnnotationSelection): Promise<number> {
 		const candidates: AnnotationRecord[] = [];
-		for (const file of this.app.vault.getMarkdownFiles()) {
-			if (!isAnnotationFile(this.app, file.path)) continue;
-			const { records } = readAnnotationRecords(await this.app.vault.read(file), file.path);
+		const paths = this.app.vault.getMarkdownFiles().filter(file => isAnnotationFile(this.app, file.path) && !isArticleAnnotationPath(file.path)).map(file => file.path);
+		paths.push(await this.articleAnnotationPath(selection.sourcePath));
+		for (const path of paths) {
+			const text = await readAnnotationDocument(this.app, path);
+			if (!text) continue;
+			const { records } = readAnnotationRecords(text, path);
 			for (const record of records) if (record.color && record.sourceAnchor && record.sourcePath === selection.sourcePath) candidates.push(record);
 		}
 		const pdf = selection.pdfExcerpt && (await verifyPdfSelection(this.app, selection)).receipt;
@@ -817,10 +792,17 @@ export class AnnotationService {
 		return changed;
 	}
 
-	private async findSavedOccurrence(id: string): Promise<AnnotationRecord | null> {
+	private async findSavedOccurrence(id: string, groupedPath: string): Promise<AnnotationRecord | null> {
+		const grouped = await this.loadAnnotation(groupedPath, id);
+		if (grouped) return grouped;
 		for (const folder of new Set([annotationDirectory(this.app), "wiki/annotations"])) {
-			const record = await this.loadAnnotation(folder + "/" + id + ".md", id);
-			if (record) return record;
+			const path = folder + "/" + id + ".md";
+			const file = this.app.vault.getAbstractFileByPath(path);
+			if (!file) continue;
+			if (!(file instanceof TFile)) throw new Error("已有摘录文件冲突");
+			const parsed = readAnnotationRecords(await this.app.vault.read(file), path);
+			if (parsed.errors.length || parsed.records.length !== 1 || parsed.records[0].id !== id) throw new Error("已有摘录凭据冲突，请检查旧文件");
+			return parsed.records[0];
 		}
 		return null;
 	}
@@ -834,9 +816,10 @@ export class AnnotationService {
 		if (!selection.pdfExcerpt) await this.verifySelection(selection);
 		const sourceFile = this.app.vault.getAbstractFileByPath(selection.sourcePath);
 		if (!(sourceFile instanceof TFile) && !isClipperPath(selection.sourcePath)) return [];
+		const groupedPath = await this.articleAnnotationPath(selection.sourcePath);
 		if (selection.pdfExcerpt) {
 			const prepared = await verifyPdfSelection(this.app, selection);
-			const excerpt = await this.findSavedOccurrence(prepared.id);
+			const excerpt = await this.findSavedOccurrence(prepared.id, groupedPath);
 			return excerpt?.pdfExcerpt && excerpt.sourcePath === selection.sourcePath && objectDigest(excerpt.pdfExcerpt) === objectDigest(prepared.receipt) ? [excerpt] : [];
 		}
 		const source = await this.sourceText(selection.sourcePath), matches: AnnotationRecord[] = [];
@@ -844,25 +827,27 @@ export class AnnotationService {
 			const canonical = prepareExcerpt({ ...selection, bilingual: undefined }, source);
 			const ids = new Set([canonical.id, prepareExcerpt(selection, source).id]);
 			for (const id of ids) {
-				const excerpt = await this.findSavedOccurrence(id);
+				const excerpt = await this.findSavedOccurrence(id, groupedPath);
 				if (excerpt?.excerpt && excerpt.sourcePath === selection.sourcePath && excerpt.selectedText === selection.selectedText
 					&& excerpt.sourceAnchor?.start === selection.sourceStart && excerpt.sourceAnchor.end === selection.sourceEnd
 					&& objectDigest(excerpt.excerpt) === objectDigest(canonical.receipt)) matches.push(excerpt);
 			}
 		}
 		if (!(sourceFile instanceof TFile) || isClipperPath(selection.sourcePath)) return matches;
-		const annotationPath = await this.resolveAnnotationPath(sourceFile);
-		const annotationFile = this.app.vault.getAbstractFileByPath(annotationPath);
-		if (!(annotationFile instanceof TFile)) return matches;
-		const current = this.relocateSelection(source, selection);
-		const parsed = readAnnotationRecords(await this.app.vault.read(annotationFile), annotationPath);
-		for (const record of parsed.records) {
-			if (record.sourcePath !== sourceFile.path || record.selectedText !== selection.selectedText) continue;
-			if (record.excerpt && !excerptMatches(record, source)) continue;
-			if (record.sourceAnchor) {
-				if (findSourceAnchorOffset(source, record.selectedText, record.sourceAnchor) !== current.start) continue;
-			} else if (record.bilingual || countOccurrences(source, record.selectedText).length !== 1 || record.section !== selection.section) continue;
-			matches.push(record);
+		const paths = [groupedPath, await this.resolveAnnotationPath(sourceFile)];
+		for (const annotationPath of paths) {
+			const file = this.app.vault.getAbstractFileByPath(annotationPath);
+			if (!(file instanceof TFile)) continue;
+			const parsed = readAnnotationRecords(await this.app.vault.read(file), annotationPath);
+			for (const record of parsed.records) {
+				if (record.id.startsWith("ann-excerpt-")) continue;
+				if (record.sourcePath !== sourceFile.path || record.selectedText !== selection.selectedText) continue;
+				if (record.excerpt && !excerptMatches(record, source)) continue;
+				if (record.sourceAnchor) {
+					if (findSourceAnchorOffset(source, record.selectedText, record.sourceAnchor) !== this.relocateSelection(source, selection).start) continue;
+				} else if (record.bilingual || countOccurrences(source, record.selectedText).length !== 1 || record.section !== selection.section) continue;
+				matches.push(record);
+			}
 		}
 		return matches;
 	}
@@ -921,27 +906,20 @@ export class AnnotationService {
 	}
 
 	async updateArchiveState(record: AnnotationRecord, updates: ArchiveUpdate): Promise<AnnotationRecord> {
-		const vault = this.app.vault, { annotationPath, id } = record;
-		const file = vault.getAbstractFileByPath(annotationPath);
+		const { annotationPath, id } = record;
 		const conflict = "批注归档冲突：记录或文件已被删除或移动";
-		if (!(file instanceof TFile)) throw new Error(conflict);
 		if (updates.archiveTargets) updates = { ...updates, archiveTargets: updates.archiveTargets.map(normalizeArchiveTarget).filter(Boolean) };
 		let updated!: AnnotationRecord;
-		try {
-			await vault.process(file, content => {
-				const block = this.findRecordBlock(content, id);
-				if (!block || vault.getAbstractFileByPath(annotationPath) !== file) throw new Error(conflict);
-				const [latest] = readAnnotationRecords(block, annotationPath).records;
-				if (!latest) throw new Error("批注记录格式已损坏，未写入归档状态");
-				updated = { ...latest, ...updates };
-				const patched = block.replace(/<!-- agent-dashboard:annotation-meta (\{[^\r\n]*\}) -->/,
-					(_line, json: string) => META_PREFIX + patchArchiveMetadata(json, updates) + " -->");
-				return content.replace(block, () => patchArchiveDisplay(patched, latest, updates));
-			});
-		} catch (error) {
-			if (vault.getAbstractFileByPath(annotationPath) !== file) throw new Error(conflict);
-			throw error;
-		}
+		await processAnnotationDocument(this.app, annotationPath, content => {
+			const block = this.findRecordBlock(content, id);
+			if (!block) throw new Error(conflict);
+			const [latest] = readAnnotationRecords(block, annotationPath).records;
+			if (!latest) throw new Error("批注记录格式已损坏，未写入归档状态");
+			updated = { ...latest, ...updates };
+			const patched = block.replace(/<!-- agent-dashboard:annotation-meta (\{[^\r\n]*\}) -->/,
+				(_line, json: string) => META_PREFIX + patchArchiveMetadata(json, updates) + " -->");
+			return content.replace(block, () => patchArchiveDisplay(patched, latest, updates));
+		}, conflict);
 		return updated;
 	}
 
@@ -952,9 +930,8 @@ export class AnnotationService {
 		const normalizedPath = normalizePath(
 			annotationPath.endsWith(".md") ? annotationPath : `${annotationPath}.md`,
 		);
-		const file = this.app.vault.getAbstractFileByPath(normalizedPath);
-		if (!(file instanceof TFile)) return null;
-		const content = await this.app.vault.read(file);
+		const content = await readAnnotationDocument(this.app, normalizedPath);
+		if (!content) return null;
 		const block = this.findRecordBlock(content, annotationId);
 		if (!block) return null;
 		const meta = parseMeta(block);
@@ -1174,8 +1151,7 @@ export class AnnotationService {
 	}
 
 	async openAnnotationDocument(record: AnnotationRecord, newLeaf = false): Promise<void> {
-		const link = `${record.annotationPath.replace(/\.md$/i, "")}#^${record.id}`;
-		await this.app.workspace.openLinkText(link, record.sourcePath, newLeaf);
+		await openAnnotationDocument(this.app, record.annotationPath, record.id, newLeaf);
 	}
 
 	async openArchiveTarget(record: AnnotationRecord, target: string): Promise<void> {
@@ -1187,7 +1163,11 @@ export class AnnotationService {
 		await this.app.workspace.openLinkText(normalized, record.sourcePath, true);
 	}
 
-	private async ensureFolder(folderPath: string): Promise<void> {
+	articleAnnotationPath(source: string): Promise<string> { return articleAnnotationPath(this.app, source); }
+
+	private async ensureParent(path: string): Promise<void> {
+		if (isClipperPath(path) || !path.includes("/")) return;
+		const folderPath = path.slice(0, path.lastIndexOf("/"));
 		const parts = normalizePath(folderPath).split("/");
 		let current = "";
 		for (const part of parts) {
@@ -1344,7 +1324,7 @@ export class AnnotationService {
 		].join("\n");
 	}
 
-	private renderNewDocument(record: AnnotationRecord): string {
+	private renderNewDocument(record: AnnotationRecord, block = this.renderRecord(record)): string {
 		const sourceTarget = record.sourcePath.replace(/\.md$/i, "");
 		return [
 			"---",
@@ -1360,7 +1340,7 @@ export class AnnotationService {
 			"",
 			`来源：${sourceReference(record.sourcePath)}`,
 			"",
-			this.renderRecord(record),
+			block,
 			"",
 		].join("\n");
 	}
@@ -1381,78 +1361,133 @@ export class AnnotationService {
 	}
 
 	private async patchAnnotation(previous: AnnotationRecord, updated: AnnotationRecord): Promise<void> {
-		const file = this.app.vault.getAbstractFileByPath(previous.annotationPath);
-		if (!(file instanceof TFile)) throw new Error("批注记录不存在");
-		let intended: string | undefined;
-		try {
-			await this.app.vault.process(file, content => {
-				const latest = readAnnotationRecords(content, previous.annotationPath).records.find(r => r.id === previous.id);
-				if (file.path !== previous.annotationPath || this.app.vault.getAbstractFileByPath(file.path) !== file
-					|| !latest || objectDigest(latest) !== objectDigest(previous)) throw new Error("批注保存前已被修改，请重新打开后核对");
-				const oldBlock = this.findRecordBlock(content, previous.id);
-				const eol = oldBlock.includes("\r\n") ? "\r\n" : "\n";
-				const generated = this.renderRecord(updated).replace(/\n/g, eol);
-				const metadata = (block: string): Record<string, unknown> => JSON.parse(block.slice(block.indexOf(META_PREFIX) + META_PREFIX.length).split(eol)[0].replace(/ -->$/, ""));
-				let block = oldBlock.replace(/<!-- agent-dashboard:annotation-meta [^\r\n]+ -->/, () => {
-					const meta = { ...metadata(oldBlock), ...metadata(generated) };
-					if (!updated.color) delete meta.color;
-					if (!updated.colorRanges) delete meta.colorRanges;
-					if (!updated.aiCli) delete meta.aiCli;
-					if (!updated.aiEdited) delete meta.aiEdited;
-					return META_PREFIX + JSON.stringify(meta).replace(/</g, "\\u003c").replace(/>/g, "\\u003e") + " -->";
-				});
-				const replaceSection = (from: string, to: string, text: string) => {
-					const start = block.indexOf(from) + from.length, end = block.indexOf(to, start);
-					if (start < from.length || end < start || block.indexOf(from, start) >= 0 || block.indexOf(to, end + to.length) >= 0) throw new Error("批注分区已损坏，未写入");
-					block = block.slice(0, start) + eol + text.replace(/\r?\n/g, eol) + eol + block.slice(end);
-				};
-				if (updated.manualText !== previous.manualText) replaceSection(MANUAL_START, MANUAL_END, updated.manualText);
-				if (updated.aiText !== previous.aiText) replaceSection(AI_START, AI_END, updated.aiText);
-				block = block.replace(/^### AI 解释(?:（已人工修改）)?(?=\r?$)/m, updated.aiEdited ? "### AI 解释（已人工修改）" : "### AI 解释");
-				if (updated.color !== previous.color) {
-					block = block.replace(/^- 颜色标注：[^\r\n]*（个人阅读标记）\r?\n/m, "");
-					if (updated.color) block = block.replace(/^- 创建：/m, `- 颜色标注：${ANNOTATION_COLORS[updated.color]}（个人阅读标记）${eol}- 创建：`);
-				}
-				if (!previous.bilingual && updated.bilingual) {
-					const start = generated.indexOf("### 双语来源记录");
-					const end = generated.search(/^### 保存时的(?:原文|译文)上下文/m);
-					const proof = generated.slice(start, end);
-					block = block.replace(/^### (?:保存时的(?:原文|译文)上下文|手动批注)/m, match => proof + match);
-				}
-				if (!previous.excerpt && updated.excerpt) {
-					const context = generated.slice(generated.search(/^### 保存时的(?:原文|译文)上下文/m), generated.indexOf("### 手动批注"));
-					block = block.replace(/^### 手动批注/m, () => context + "### 手动批注");
-				}
-				if (previous.archiveStatus !== updated.archiveStatus) block = block.replace(/^(### 归档\r?\n)- 状态：[^\r\n]*/m, "$1- 状态：待整理");
-				block = block.replace(/^- 更新：[^\r\n]*/m, "- 更新：" + updated.updatedAt);
-				const start = content.indexOf(oldBlock);
-				intended = content.slice(0, start) + block + content.slice(start + oldBlock.length);
-				intended = intended.replace(/^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/, (_match, header: string, body: string, footer: string) => header + body.replace(/^updated: [^\r\n]*/m, "updated: " + yamlString(updated.updatedAt)) + footer);
-				return intended;
+		await processAnnotationDocument(this.app, previous.annotationPath, content => {
+			const latest = readAnnotationRecords(content, previous.annotationPath).records.find(r => r.id === previous.id);
+			if (!latest || objectDigest(latest) !== objectDigest(previous)) throw new Error("批注保存前已被修改，请重新打开后核对");
+			const oldBlock = this.findRecordBlock(content, previous.id);
+			const eol = oldBlock.includes("\r\n") ? "\r\n" : "\n";
+			const generated = this.renderRecord(updated).replace(/\n/g, eol);
+			const metadata = (block: string): Record<string, unknown> => JSON.parse(block.slice(block.indexOf(META_PREFIX) + META_PREFIX.length).split(eol)[0].replace(/ -->$/, ""));
+			let block = oldBlock.replace(/<!-- agent-dashboard:annotation-meta [^\r\n]+ -->/, () => {
+				const meta = { ...metadata(oldBlock), ...metadata(generated) };
+				if (!updated.color) delete meta.color;
+				if (!updated.colorRanges) delete meta.colorRanges;
+				if (!updated.aiCli) delete meta.aiCli;
+				if (!updated.aiEdited) delete meta.aiEdited;
+				return META_PREFIX + JSON.stringify(meta).replace(/</g, "\\u003c").replace(/>/g, "\\u003e") + " -->";
 			});
-		} catch (error) {
-			if (intended !== undefined && file.path === previous.annotationPath && this.app.vault.getAbstractFileByPath(file.path) === file && await this.app.vault.read(file) === intended) return;
-			throw error;
-		}
+			const replaceSection = (from: string, to: string, text: string) => {
+				const start = block.indexOf(from) + from.length, end = block.indexOf(to, start);
+				if (start < from.length || end < start || block.indexOf(from, start) >= 0 || block.indexOf(to, end + to.length) >= 0) throw new Error("批注分区已损坏，未写入");
+				block = block.slice(0, start) + eol + text.replace(/\r?\n/g, eol) + eol + block.slice(end);
+			};
+			if (updated.manualText !== previous.manualText) replaceSection(MANUAL_START, MANUAL_END, updated.manualText);
+			if (updated.aiText !== previous.aiText) replaceSection(AI_START, AI_END, updated.aiText);
+			block = block.replace(/^### AI 解释(?:（已人工修改）)?(?=\r?$)/m, updated.aiEdited ? "### AI 解释（已人工修改）" : "### AI 解释");
+			if (updated.color !== previous.color) {
+				block = block.replace(/^- 颜色标注：[^\r\n]*（个人阅读标记）\r?\n/m, "");
+				if (updated.color) block = block.replace(/^- 创建：/m, `- 颜色标注：${ANNOTATION_COLORS[updated.color]}（个人阅读标记）${eol}- 创建：`);
+			}
+			if (!previous.bilingual && updated.bilingual) {
+				const start = generated.indexOf("### 双语来源记录");
+				const end = generated.search(/^### 保存时的(?:原文|译文)上下文/m);
+				const proof = generated.slice(start, end);
+				block = block.replace(/^### (?:保存时的(?:原文|译文)上下文|手动批注)/m, match => proof + match);
+			}
+			if (!previous.excerpt && updated.excerpt) {
+				const context = generated.slice(generated.search(/^### 保存时的(?:原文|译文)上下文/m), generated.indexOf("### 手动批注"));
+				block = block.replace(/^### 手动批注/m, () => context + "### 手动批注");
+			}
+			if (previous.archiveStatus !== updated.archiveStatus) block = block.replace(/^(### 归档\r?\n)- 状态：[^\r\n]*/m, "$1- 状态：待整理");
+			block = block.replace(/^- 更新：[^\r\n]*/m, "- 更新：" + updated.updatedAt);
+			const start = content.indexOf(oldBlock);
+			const result = content.slice(0, start) + block + content.slice(start + oldBlock.length);
+			return result.replace(/^(---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$))/, (_match, header: string, body: string, footer: string) => header + body.replace(/^updated: [^\r\n]*/m, "updated: " + yamlString(updated.updatedAt)) + footer);
+		});
 	}
 
-	private async writeRecord(record: AnnotationRecord): Promise<void> {
-		const file = this.app.vault.getAbstractFileByPath(record.annotationPath);
-		if (!(file instanceof TFile)) {
-			await this.app.vault.create(record.annotationPath, this.renderNewDocument(record));
-			return;
+	/** Local and Clipper views can name the very same file differently. Verify those aliases before merging. */
+	private async acceptedSources(record: AnnotationRecord, content: string): Promise<Set<string>> {
+		const sources = new Set([record.sourcePath]);
+		for (const path of new Set(readAnnotationRecords(content, record.annotationPath).records.map(r => r.sourcePath))) {
+			if (path !== record.sourcePath && await this.articleAnnotationPath(path) === record.annotationPath) sources.add(path);
 		}
-		await this.app.vault.process(file, (content) => {
-			const oldBlock = this.findRecordBlock(content, record.id);
-			const nextBlock = this.renderRecord(record);
-			let updated = oldBlock
-				? content.replace(oldBlock, nextBlock)
-				: `${content.trimEnd()}\n\n${nextBlock}\n`;
-			updated = updated.replace(
-				/^updated:\s*.*$/m,
-				`updated: ${yamlString(record.updatedAt)}`,
-			);
-			return updated;
+		return sources;
+	}
+
+	private documentRecords(content: string, path: string, sources: Set<string>): AnnotationRecord[] {
+		const parsed = readAnnotationRecords(content, path);
+		const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(content)?.[1] || "";
+		if (!/^type: annotations\r?$/m.test(header) || !parsed.records.length || parsed.errors.length
+			|| parsed.records.some(r => !sources.has(r.sourcePath))
+			|| ![...sources].some(source => header.split(/\r?\n/).includes("source: " + yamlString(source.replace(/\.md$/i, "")))))
+			throw new Error("批注文件内容或来源冲突，请检查同名文件");
+		return parsed.records;
+	}
+
+	private async insertRecord(record: AnnotationRecord, sourceText?: string, inlineStart?: number, rawBlock?: string): Promise<AnnotationRecord> {
+		const path = record.annotationPath, block = rawBlock ?? this.renderRecord(record);
+		let current = await readAnnotationDocument(this.app, path);
+		if (current === null) {
+			try { await createAnnotationDocument(this.app, path, this.renderNewDocument(record, block)); }
+			catch (error) { if (await readAnnotationDocument(this.app, path) === null) throw error; }
+			current = await readAnnotationDocument(this.app, path);
+			if (current === null) throw new Error("写入后无法找到批注文档");
+		}
+		const sources = await this.acceptedSources(record, current);
+		const existing = (text: string, records: AnnotationRecord[]) => {
+			const saved = records.find(r => r.id === record.id);
+			if (saved && rawBlock !== undefined && this.findRecordBlock(text, record.id) !== rawBlock) throw new Error("已存在同 ID 的不同批注");
+			return saved;
+		};
+		const first = existing(current, this.documentRecords(current, path, sources));
+		if (first) return first;
+		const saved = await processAnnotationDocument(this.app, path, text => {
+			const records = this.documentRecords(text, path, sources);
+			if (existing(text, records)) return text;
+			if (records.length >= 2000) throw new Error("单份文件批注已达 2000 条");
+			const eol = text.includes("\r\n") ? "\r\n" : "\n";
+			const nextBlock = rawBlock ?? block.replace(/\n/g, eol);
+			const ordering = inlineStart === undefined || record.sourceAnchor ? record
+				: { ...record, sourceAnchor: { start: inlineStart, end: inlineStart + record.selectedText.length, prefix: "", suffix: "" } };
+			const blocks = new Map([[record.id, nextBlock]]);
+			const pattern = /<!-- agent-dashboard:annotation-start ([A-Za-z0-9_-]+) -->[\s\S]*?<!-- agent-dashboard:annotation-end \1 -->/g;
+			for (const match of text.matchAll(pattern)) blocks.set(match[1], match[0]);
+			if (blocks.size !== records.length + 1) throw new Error("批注边界冲突，请检查文件");
+			const ordered = sourceAnnotationOrder([...records, ordering], sourceText);
+			let index = 0;
+			const result = text.replace(pattern, () => {
+				const replacement = blocks.get(ordered[index++].id)!;
+				return index === records.length ? replacement + eol + eol + blocks.get(ordered[index].id)! : replacement;
+			}).replace(/^(---\r?\n[\s\S]*?\r?\nupdated: )[^\r\n]*/, (_match, prefix: string) => prefix + yamlString(new Date().toISOString()));
+			if (Buffer.byteLength(result) > 16 * 1024 * 1024) throw new Error("批注文件超过 16 MiB");
+			return result;
 		});
+		const confirmed = existing(saved, this.documentRecords(saved, path, sources));
+		if (!confirmed) throw new Error("写入后无法核对批注记录");
+		return confirmed;
+	}
+
+	async checkLegacyExcerptTarget(record: AnnotationRecord, block: string): Promise<string> {
+		const source = this.app.vault.getAbstractFileByPath(record.sourcePath);
+		if (!isClipperPath(record.sourcePath) && !(source instanceof TFile)) throw new Error("原文已缺失，请先核对来源");
+		const path = await this.articleAnnotationPath(record.sourcePath);
+		if (isClipperPath(record.sourcePath)) await requireClipper(this.app).annotationFilename(record.sourcePath + ".批注.md");
+		const current = await readAnnotationDocument(this.app, path);
+		if (current !== null) {
+			const target = { ...record, annotationPath: path };
+			this.documentRecords(current, path, await this.acceptedSources(target, current));
+			const same = this.findRecordBlock(current, record.id);
+			if (same && same !== block) throw new Error("已存在同 ID 的不同批注");
+		}
+		return path;
+	}
+
+	async copyLegacyExcerpt(file: TFile, expected: string): Promise<AnnotationRecord> {
+		if (await readAnnotationDocument(this.app, file.path) !== expected) throw new Error("旧批注在预览后已变化");
+		const { record, block } = readLegacyExcerptForMigration(expected, file.path);
+		const path = await this.checkLegacyExcerptTarget(record, block);
+		const text = record.pdfExcerpt ? undefined : await this.sourceText(record.sourcePath);
+		return this.insertRecord({ ...record, annotationPath: path }, text, undefined, block);
 	}
 }

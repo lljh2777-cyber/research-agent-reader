@@ -1,6 +1,7 @@
 import { bytesDigest, objectDigest } from "../papers/identity";
 import type { AnnotationRecord, AnnotationSelection } from "./types";
 import { validSelectionSize } from "./markdown-selection";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 
 /** A text revision, not a PDF/package verification or a scientific review. Offsets use JS UTF-16. */
 export interface ExcerptRevision { algorithm: "markdown-utf8-sha256"; digest: string; length: number; }
@@ -8,9 +9,14 @@ export interface ExcerptReceipt extends ExcerptRevision { version: 1; context: s
 export const excerptRevision = (content: string): ExcerptRevision => ({ algorithm: "markdown-utf8-sha256", digest: bytesDigest(new TextEncoder().encode(content)), length: content.length });
 export const supportsExcerpt = (path: string): boolean => path.length <= 600 && /\.md$/i.test(path) && !path.split("/").some(p => !p || p === "." || p === ".." || /[. ]$/.test(p)) && !/[\\<>:"|?*\x00-\x1f]/.test(path);
 export function validExcerptRef(ref: { annotationPath: string; id: string }): boolean {
-	return /^ann-[a-z0-9-]{1,100}$/.test(ref.id) && supportsExcerpt(ref.annotationPath)
-		&& /(?:^|\/)annotations\/[^/]+\.md$/.test(ref.annotationPath)
-		&& (!ref.id.startsWith("ann-excerpt-") || (/^ann-excerpt-[a-f0-9]{48}$/.test(ref.id) && ref.annotationPath.split("/").pop() === ref.id + ".md"));
+	if (!/^ann-[a-z0-9-]{1,100}$/.test(ref.id) || !supportsExcerpt(ref.annotationPath)) return false;
+	const occurrence = ref.id.startsWith("ann-excerpt-");
+	if (occurrence && !/^ann-excerpt-[a-f0-9]{48}$/.test(ref.id)) return false;
+	return isArticleAnnotationPath(ref.annotationPath) || /(?:^|\/)annotations\/[^/]+\.md$/.test(ref.annotationPath)
+		&& (!occurrence || ref.annotationPath.split("/").pop() === ref.id + ".md");
+}
+export function excerptReference(ref: { annotationPath: string; id: string }): string {
+	return isArticleAnnotationPath(ref.annotationPath) ? ref.annotationPath + "#^" + ref.id : ref.annotationPath;
 }
 export function listedExcerpt(record: Pick<AnnotationRecord, "excerpt" | "pdfExcerpt" | "excerptListed">): boolean {
 	return Boolean(record.excerpt || record.pdfExcerpt) && record.excerptListed !== false;

@@ -7,6 +7,7 @@ const mocks={obsidian:{TFile,MarkdownView,Notice:class{},normalizePath:p=>p}};
 const {AnnotationService}=loadReading("annotations/annotation-service.ts",mocks);
 const {ExcerptLibraryService,readExcerptSnapshot,patchExcerptNote,patchExcerptOrganization}=loadReading("annotations/excerpt-library.ts",mocks);
 const {excerptRevision}=loadReading("annotations/excerpt.ts");
+const {readDraftMaterial,draftMaterialStatus}=loadReading("curation/draft.ts",mocks);
 async function fixture(eol="\n",source="Clippings/repeated.md"){
  const body=["# Study","","😀 第一处 repeated sentence.","","第二处 repeated sentence.",""].join(eol),start=body.lastIndexOf("repeated sentence"),quote="repeated sentence";
  const files=new Map([[source,{file:new TFile(source),text:body}]]), writes=[],opened=[],selections=[];
@@ -42,6 +43,26 @@ let count=0;const test=async(name,run)=>{await run();count++;console.log("PASS e
   const latest=await f.service.load(f.record);const results=await Promise.allSettled([f.service.saveNote(latest,"first"),f.service.saveNote(latest,"second")]);assert.equal(results.filter(x=>x.status==="fulfilled").length,1);assert.equal(results.filter(x=>x.status==="rejected").length,1);
   assert.ok(entry.text.endsWith("External appendix"));
  });
+ await test("two occurrences share a notebook but retain distinct snapshots and draft materials",async()=>{
+  const f=await fixture(), quote=f.record.selectedText, start=f.body.indexOf(quote), end=start+quote.length;
+  const legacyPath="wiki/annotations/"+f.record.id+".md";
+  f.files.set(legacyPath,{file:new TFile(legacyPath),text:f.files.get(f.record.annotationPath).text});
+  const oldDraft=await readDraftMaterial(f.app,{kind:"excerpt",ref:{id:f.record.id,annotationPath:legacyPath},includeNote:true});
+  f.files.delete(legacyPath);
+  const first=await new AnnotationService(f.app,{}).createExcerpt({sourcePath:f.source,selectedText:quote,sourceStart:start,sourceEnd:end,
+   prefix:f.body.slice(0,start),suffix:f.body.slice(end),sourceRevision:excerptRevision(f.body),section:"Study",context:"",isTableCell:false,anchorRect:{}},"private sibling memo");
+  assert.equal(first.annotationPath,f.record.annotationPath);assert.notEqual(first.id,f.record.id);
+  const list=await f.service.list();
+  assert.deepEqual(list.issues,[]);assert.deepEqual(new Set(list.entries.map(item=>item.record.id)),new Set([first.id,f.record.id]));
+  const initial=await f.service.load(f.record), firstSnapshot=await f.service.load(first);
+  const material=await readDraftMaterial(f.app,{kind:"excerpt",ref:f.record,includeNote:true});
+  assert.ok(!material.raw.includes("private sibling memo"));assert.ok(!material.raw.includes(first.id));
+  await f.service.saveNote(firstSnapshot,"edited sibling");
+  await assert.rejects(f.service.saveNote(initial,"stale"),/其他窗口/);
+  assert.equal((await f.service.load(f.record)).record.manualText,"initial memo");
+  assert.match(await draftMaterialStatus(f.app,{},material),/与保存时一致/);
+  assert.match(await draftMaterialStatus(f.app,{},oldDraft),/与保存时一致/);
+ });
  await test("write failure before commit and response loss after commit are distinguished",async()=>{
   const f=await fixture(),snap=await f.service.load(f.record),process=f.app.vault.process,before=f.files.get(f.record.annotationPath).text;
   f.app.vault.process=async()=>{throw Error("disk unavailable");};await assert.rejects(f.service.saveNote(snap,"new"),/disk unavailable/);assert.equal(f.files.get(f.record.annotationPath).text,before);
@@ -60,7 +81,7 @@ let count=0;const test=async(name,run)=>{await run();count++;console.log("PASS e
   const f=await fixture(),bad="wiki/annotations/ann-excerpt-"+"f".repeat(48)+".md";
   f.files.set(bad,{file:new TFile(bad),text:"damaged"});f.files.set("wiki/annotations/legacy.md",{file:new TFile("wiki/annotations/legacy.md"),text:"legacy"});
   const result=await f.service.list();assert.equal(result.entries.length,1);assert.equal(result.issues.length,1);assert.ok(result.issues[0].includes(bad));
-  f.files.get(f.record.annotationPath).file.stat.size=130*1024;assert.equal((await f.service.list()).issues.length,2);
+  f.files.get(f.record.annotationPath).file.stat.size=17*1024*1024;assert.equal((await f.service.list()).issues.length,2);
   const c=new AbortController();c.abort();await assert.rejects(f.service.list(c.signal),/abort/i);
  });
  await test("exact second occurrence opens in Markdown and selects Unicode-aware raw offsets for each source root",async()=>{

@@ -4,11 +4,12 @@ import { readTrustedVaultFile, type VaultFilesystemAdapter } from "../runtime/tr
 import { SourceCatalog, type LegacySource, type CatalogIdentityRecord } from "./catalog";
 import { safeCitekey, type ResolvedIdentity } from "./identity";
 import { FileSourceStorage } from "../sources/storage";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 import type { SourceIndexIO } from "./source-intake";
 
 export function createVaultCatalog(app:App,root:string,recordIdentities?:()=>Promise<CatalogIdentityRecord[]>):SourceCatalog {
 	return new SourceCatalog(new FileSourceStorage(root),async()=>{
-		const files=app.vault.getMarkdownFiles().filter(f=>/^wiki\/sources\/[^/]+\.md$|^papers\/[^/]+\/article\.md$|^Clippings\/.+\.md$/i.test(f.path));
+		const files=app.vault.getMarkdownFiles().filter(f=>!isArticleAnnotationPath(f.path) && /^wiki\/sources\/[^/]+\.md$|^papers\/[^/]+\/article\.md$|^Clippings\/.+\.md$/i.test(f.path));
 		if(files.length>2000 || files.reduce((n,f)=>n+f.stat.size,0)>64*1024*1024)throw new Error("旧文献目录超过查重预算");
 		const records:LegacySource[]=[];let total=0;
 		for(const file of files){

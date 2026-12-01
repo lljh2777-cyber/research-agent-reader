@@ -4,6 +4,7 @@ import type { ExcerptHistoryHost } from "./excerpt-history";
 import { bilingualDescription, quoteLabel } from "./bilingual";
 import type { AnnotationRecord } from "./types";
 import { annotationDisplayText } from "./markdown-selection";
+import { openAnnotationDocument } from "./document-store";
 
 /** Local, model-free excerpt browser. Drafts stay visible until explicitly saved or discarded. */
 export class ExcerptBrowser extends Modal {
@@ -179,8 +180,7 @@ export class ExcerptBrowser extends Modal {
 			if (this.dirty) { this.message("请先保存或放弃备注草稿后再打开文档。"); return; }
 			void this.run(async signal => {
 				await this.service.load(record, signal); signal.throwIfAborted();
-				const file = this.app.vault.getAbstractFileByPath(record.annotationPath); if (!(file instanceof TFile)) throw new Error("摘录文档已缺失");
-				await this.app.workspace.getLeaf("tab").openFile(file); signal.throwIfAborted(); this.dispose();
+				await openAnnotationDocument(this.app, record.annotationPath, record.id, true); signal.throwIfAborted(); this.dispose();
 			});
 		});
 		if (this.history) {

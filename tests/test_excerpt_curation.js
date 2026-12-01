@@ -18,6 +18,18 @@ async function fixture({eol="\n",source="Clippings/excerpt.md",target="wiki/conc
 }
 let count=0;async function test(name,run){await run();count++;console.log("PASS excerpt curation: "+name);}
 (async()=>{
+ await test("each block in an article notebook can be added to the same target once",async()=>{
+  const f=await fixture(), quote=f.record.selectedText, start=f.body.indexOf(quote), end=start+quote.length;
+  const sibling=await new AnnotationService(f.app,{}).createExcerpt({sourcePath:f.source,selectedText:quote,sourceStart:start,sourceEnd:end,
+   prefix:f.body.slice(0,start),suffix:f.body.slice(end,end+80),sourceRevision:excerptRevision(f.body),section:"Article",context:"",isTableCell:false,anchorRect:{}});
+  assert.equal(sibling.annotationPath,f.record.annotationPath);
+  const {plan}=await f.preview();await f.writer.apply(plan);
+  const next=await prepareExcerptCuration(f.app,sibling,f.target,f.paragraph.id,false);
+  const review=await f.service.saveExcerpt(next);await f.writer.apply(await f.writer.preview(review.id,["s-0"]));
+  const target=f.files.get(f.target).text;
+  assert.ok(target.includes("#^"+f.record.id));assert.ok(target.includes("#^"+sibling.id));
+  await assert.rejects(f.prepare(),/已有这条摘录/);
+ });
  await test("local preparation and preview never write notes or invent sessions",async()=>{const f=await fixture(),context=await f.prepare();assert.deepEqual(f.writes,[]);assert.equal(f.records.size,0);assert.equal(context.sessionId,"");assert.equal(context.evidence.length,0);const {review,plan}=await f.preview();assert.equal(review.usage.calls,0);assert.equal(plan.writes.length,3);assert.deepEqual(f.writes,[]);await assert.rejects(f.service.generate(context),/不调用模型/);assert.equal(validatedReview(review).id,review.id);});
  await test("exact quote and optional labelled notes use literal Markdown; LF/CRLF and links preserved",async()=>{for(const eol of ["\n","\r\n"]){const f=await fixture({eol}),{plan}=await f.preview(true),after=plan.writes[0].after;assert.ok(after.includes("Repeated \\*\\*sentence\\*\\*"));assert.ok(after.includes("\\[\\[link\\]\\]"));assert.ok(after.includes("个人备注（用户记录"));assert.ok(after.includes("999 mg"));assert.ok(!after.includes("<script>"));assert.ok(after.includes("[[wiki/methods/existing]]"));assert.ok(!after.includes("[[Clippings/"));if(eol==="\r\n")assert.ok(!/(?<!\r)\n/.test(after));await f.writer.apply(plan);assert.equal(f.files.get(f.source).text,f.body);assert.equal(f.writes.filter(p=>p===f.record.annotationPath).length,0);}});
  await test("source, full excerpt, target and index changes refuse before note writes",async()=>{for(const kind of ["source","excerpt","target","index"]){const f=await fixture(),{plan}=await f.preview(),p=kind==="source"?f.source:kind==="excerpt"?f.record.annotationPath:kind==="target"?f.target:"研究主题索引.md";f.files.get(p).text+="\nExternal";await assert.rejects(f.writer.apply(plan),/变化|预览|摘录/);assert.deepEqual(f.writes,[]);}});
