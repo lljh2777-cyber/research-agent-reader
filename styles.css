@@ -6735,7 +6735,7 @@ body.agent-dashboard-mineru-resizing {
 .agent-split-pdf-scroll { padding: 12px; background: var(--background-secondary); }
 .agent-split-pdf-page { position: relative; margin: 0 auto; background: white; }
 .agent-split-pdf-page canvas { display: block; }
-.agent-split-pdf-page .textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; text-align: initial; transform-origin: 0 0; z-index: 2; }
+.agent-split-pdf-page .textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; text-align: initial; transform-origin: 0 0; z-index: 2; mix-blend-mode: multiply; --rar-pdf-mark-strength: 45%; }
 .agent-split-pdf-page .textLayer span, .agent-split-pdf-page .textLayer br { position: absolute; color: transparent; white-space: pre; cursor: text; transform-origin: 0 0; }
 .agent-split-pdf-page .textLayer ::selection { background: rgba(80, 120, 255, .35); }
 
@@ -6924,6 +6924,7 @@ body {
 	--rar-mark-purple: #b18ae5;
 	--rar-mark-red: #eb7474;
 	--rar-mark-personal: #cb783e;
+	--rar-excerpt-band-height: 65%;
 }
 .agent-dashboard-mineru-annotate-chip { display: flex; align-items: center; gap: 5px; }
 .rar-excerpt-tools { position: relative; display: flex; }
@@ -6971,7 +6972,15 @@ body {
 
 .rar-annotation-bands { pointer-events: none; position: fixed; inset: 0; z-index: 2; }
 .rar-annotation-bands i { position: absolute; height: 2px; background: color-mix(in srgb, var(--rar-mark-personal) 45%, var(--background-primary)); }
-.cm-content .rar-editor-mark { background-color: color-mix(in srgb, var(--rar-editor-fill) 45%, var(--background-primary)); }
+.cm-content .rar-editor-mark {
+	--rar-editor-band-color: color-mix(in srgb, var(--rar-editor-fill) 45%, var(--background-primary));
+	background-image: linear-gradient(var(--rar-editor-band-color), var(--rar-editor-band-color));
+	background-size: 100% var(--rar-excerpt-band-height);
+	background-position: center;
+	background-repeat: no-repeat;
+	box-decoration-break: clone;
+}
 .cm-content .rar-editor-personal {
+	background-color: color-mix(in srgb, var(--rar-mark-personal) 45%, var(--background-primary));
 	box-shadow: 0 -2px color-mix(in srgb, var(--rar-mark-personal) 45%, var(--background-primary)), 0 2px color-mix(in srgb, var(--rar-mark-personal) 45%, var(--background-primary));
 }

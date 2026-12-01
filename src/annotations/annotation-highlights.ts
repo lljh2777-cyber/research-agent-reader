@@ -201,8 +201,14 @@ export class AnnotationHighlights extends Component {
 			for (const [i, layer] of paints.layers.entries()) {
 				const key = "rar-reading-mark-" + i;
 				paints.names.push(key);
-				const color = "var(--rar-mark-" + layer.color + ")";
-				rules.push("::highlight(" + key + "){background-color:color-mix(in srgb," + color + " 45%,var(--background-primary));}");
+				const ink = "var(--rar-mark-" + layer.color + ")";
+				const fill = layer.record.pdfExcerpt
+					? "color-mix(in srgb," + ink + " var(--rar-pdf-mark-strength,100%),white)"
+					: "color-mix(in srgb," + ink + " 45%,var(--background-primary))";
+				// Highlight decorations scale with the font and paint behind its glyphs. A personal
+				// layer also paints this stripe so its priority can cover an older excerpt stripe.
+				const background = layer.color === "personal" ? "background-color:" + fill + ";" : "";
+				rules.push(`::highlight(${key}){${background}text-decoration:underline solid ${fill} calc(var(--rar-excerpt-band-height) * 1.1);text-underline-offset:calc(var(--rar-excerpt-band-height) * -1.15);text-decoration-skip-ink:none;}`);
 				const highlight = new win.Highlight!(...layer.ranges);
 				highlight.priority = i;
 				win.CSS!.highlights!.set(key, highlight);
