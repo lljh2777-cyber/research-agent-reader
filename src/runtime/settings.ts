@@ -156,7 +156,6 @@ export interface DashboardSettings {
 	knowledgeRetrievalMode: "lexical" | "rerank" | "hybrid";
 	knowledgeSecretId: string;
 	toolkitRoot: string;
-	clipperDirectory: string;
 	libraryDirectories?: import("./library-directories").LibraryDirectories;
 	libraryClassificationCache?: Record<string, string>;
 	topicAnswerLayout?: "side" | "inline";
@@ -669,7 +668,6 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
 	knowledgeRetrievalMode: "lexical",
 	knowledgeSecretId: "siliconflow",
 	toolkitRoot: "",
-	clipperDirectory: "",
 	clipperProgress: {},
 	paperReadingPlaces: {},
 	readerMarkdownFolders: [],

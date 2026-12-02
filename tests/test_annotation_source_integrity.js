@@ -102,7 +102,8 @@ async function main() {
 	const state = memoryVault(sourcePath, source);
 	const service = new AnnotationService(state.app, {});
 	const record = await service.createAnnotation(select(sourcePath, source, "selected passage"), {});
-	assert.ok(state.entries.get(sourcePath).text.includes("[[wiki/concepts/example.md.批注#^" + record.id + "|selected passage]]"));
+	assert.equal(record.annotationPath, sourcePath + ".annotations.md");
+	assert.ok(state.entries.get(sourcePath).text.includes("[[" + record.annotationPath.slice(0, -3) + "#^" + record.id + "|selected passage]]"));
 	assert.equal(record.sourceAnchor, undefined);
 	console.log("ANNOTATION_SOURCE_INTEGRITY_TEST_OK");
 }

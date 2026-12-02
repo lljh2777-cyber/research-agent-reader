@@ -2,7 +2,10 @@ const assert = require("node:assert/strict");
 const { loadReading } = require("./reading-test-helpers");
 const { DashboardDataService } = loadReading("services/dashboard-data.ts", { obsidian: { normalizePath: p => p.replace(/\\/g, "/") } });
 const { dashboardPaperDepth, dashboardTaskTitle } = loadReading("services/dashboard-presentation.ts");
-const { DashboardView } = loadReading("views/dashboard.ts", { obsidian: { ItemView: class {}, Modal: class {} } });
+const { DashboardView } = loadReading("views/dashboard.ts", {
+	obsidian: { ItemView: class {}, Modal: class {} },
+	"../library/clipper": { hasCurrentReadingFile: (_, source) => source === "@paper-clipper/key/paper.md" },
+});
 const { ACTIONS } = loadReading("actions.ts");
 const { ReadingClock, normalizeReadingTime, readingCalendar, readingDay, readingDuration } = loadReading("reader/reading-time.ts");
 const record = (frontmatter = {}, extra = {}) => ({ frontmatter, tags: [], path: "wiki/sources/example.md", name: "example", text: "", ...extra });
@@ -33,6 +36,8 @@ const record = (frontmatter = {}, extra = {}) => ({ frontmatter, tags: [], path:
 	view.resume = {};
 	view.resumeTitle = { setText(title) { this.title = title; } };
 	view.resumePosition = { setText(position) { this.text = position; } };
+	view.refreshResume(); assert.equal(view.resume.hidden, true);
+	settings.clipperProgress.missing = { title: "Other vault", date: "2026-11-25T12:00:00Z" };
 	view.refreshResume(); assert.equal(view.resume.hidden, true);
 	settings.clipperProgress.key = { title: "Clipped paper", date: "2026-11-20T12:00:00Z", layout: "en", section: "Results" };
 	view.refreshResume(); assert.equal(view.resume.hidden, false);

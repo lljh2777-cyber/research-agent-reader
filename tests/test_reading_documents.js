@@ -9,14 +9,14 @@ const clipper = {
 	read: async () => { if (figureReadError) throw figureReadError; return figureBytes; },
 };
 const mocks = {
-	"../library/clipper": { isClipperPath: (p) => p.startsWith("@paper-clipper/"), requireClipper: () => clipper },
+	"../library/clipper": { isClipperPath: (p) => p.startsWith("@paper-clipper/"), requireClipper: () => clipper, clipperDirectory: () => undefined },
 	"obsidian": { TFile: class {}, loadPdfJs: async () => ({ getDocument: () => ({ promise: Promise.resolve({ numPages: 3,
 		getPage: async (n) => ({ getTextContent: async () => ({ items: n === 3 ? [] : [{ str: n === 1 ? "Introduction study rationale" : "Results sample size comparison", hasEOL: true }] }),
 			getViewport: ({ scale }) => ({ width: 800 * scale, height: 1200 * scale }), render: (options) => {
 				assert.equal(options.intent, "print"); let reject;
 				return { promise: new Promise((_, fail) => { reject = fail; }), cancel: () => { renderCancelled = true; reject(new Error("cancelled render")); } };
 			} }), destroy: async () => { destroyed++; } }) }) }) },
-	"node:fs/promises": { open: async () => ({ stat: async () => ({ isFile: () => true, size: bytes.length }), readFile: async () => bytes, close: async () => {} }) },
+	"node:fs/promises": { realpath: async name => name, open: async () => ({ stat: async () => ({ isFile: () => true, size: bytes.length }), readFile: async () => bytes, close: async () => {} }) },
 };
 const { ReadingDocumentLoader, textEvidence, selectReadingEvidence, readingHash, uniqueEvidencePage } = loadReading("reading/document.ts", mocks);
 (async () => {
@@ -38,8 +38,18 @@ const { ReadingDocumentLoader, textEvidence, selectReadingEvidence, readingHash,
 	global.document = undefined;
 	bytes = Buffer.from("%PDF changed"); await assert.rejects(document.verify(), /已变化/);
 	await document.destroy(); assert.equal(destroyed, 1);
-	await assert.rejects(new ReadingDocumentLoader({}, "E:/vault").open("article", "../other.md"), /已验证/);
 	const loader = new ReadingDocumentLoader({}, "E:/vault");
+	for (const [kind, file] of [["article", "../other-vault/paper.md"], ["pdf", "../other-vault/source.pdf"], ["code", "../other-vault/code"]]) {
+		await assert.rejects(loader.open(kind, file), /当前 Obsidian 库/);
+	}
+	const ordinary = "papers/reading-group/article.md", file = new mocks.obsidian.TFile();
+	const local = new ReadingDocumentLoader({ vault: {
+		getAbstractFileByPath: name => name === ordinary ? file : null,
+		read: async () => "# Reading group\n\nA local paper.",
+	}}, "E:/vault");
+	const article = await local.open("article", ordinary);
+	assert.equal(article.source.path, ordinary); assert.equal(article.source.title, "Reading group");
+	await article.verify(); await article.destroy();
 	const paperPath = "@paper-clipper/fixture/paper.md";
 	const clipped = await loader.open("article", paperPath);
 	const figure = clipped.evidence.find(e => e.asset);

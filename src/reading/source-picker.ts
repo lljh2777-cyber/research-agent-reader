@@ -8,12 +8,12 @@ export interface SourceDialogOptions { title: string; defaultPath: string; prope
 export type SourceDialog = (options: SourceDialogOptions) => Promise<{ canceled: boolean; filePaths: string[] }>;
 export function acceptsSourceFile(kind: SourceKind, filename: string): boolean {
 	const name = filename.replace(/\\/g, "/").split("/").slice(-1)[0].toLowerCase();
-	return kind === "pdf" ? name.endsWith(".pdf") : kind === "article" || kind === "structured" ? name === "article.md" : /\.(py|r)$/.test(name);
+	return kind === "pdf" ? name.endsWith(".pdf") : kind === "article" ? name.endsWith(".md") : kind === "structured" ? name === "article.md" : /\.(py|r)$/.test(name);
 }
 export function sourceDialogOptions(kind: SourceKind, directory: boolean, current: string, vaultRoot: string): SourceDialogOptions {
 	if (directory && kind !== "code") throw new Error("当前来源需要选择文件");
 	const value = current.trim().replace(/^"|"$/g, "");
-	const articleLabel = kind === "structured" ? "JATS article.md" : "MinerU article.md";
+	const articleLabel = kind === "structured" ? "JATS article.md" : "Markdown 文件";
 	return { title: directory ? "选择代码项目文件夹" : kind === "code" ? "选择 Python/R 文件" : kind === "pdf" ? "选择 PDF" : "选择 " + articleLabel,
 		defaultPath: value ? path.resolve(vaultRoot, value) : vaultRoot, properties: [directory ? "openDirectory" : "openFile"],
 		...(directory ? {} : { filters: [{ name: kind === "pdf" ? "PDF" : kind !== "code" ? articleLabel : "Python / R", extensions: kind === "pdf" ? ["pdf"] : kind !== "code" ? ["md"] : ["py", "r", "R"] }] }) };
@@ -29,11 +29,19 @@ export async function chooseSystemSource(kind: SourceKind, directory: boolean, c
 	const result = await dialog(sourceDialogOptions(kind, directory, current, vaultRoot));
 	if (result.canceled || !result.filePaths.length) return;
 	const chosen = result.filePaths[0];
-	if (!path.isAbsolute(chosen) || !directory && !acceptsSourceFile(kind, chosen)) throw new Error(kind === "article" ? "请选择名为 article.md 的文件；打开时会验证 MinerU 包" : "所选文件与原文类型不匹配");
+	if (!path.isAbsolute(chosen) || !directory && !acceptsSourceFile(kind, chosen)) throw new Error("所选文件与原文类型不匹配");
 	return chosen;
 }
 
 const inside = (root: string, candidate: string): boolean => { const rel = path.relative(root, candidate); return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel); };
+/** Also used when reopening a saved session or accepting a manually entered path. */
+export async function currentVaultSource(root: string, source: string): Promise<string> {
+	const filename = path.resolve(root, source);
+	if (!source.trim() || !inside(root, filename)) throw new Error("请选择当前 Obsidian 库中的原文");
+	const [vault, file] = await Promise.all([fs.realpath(root), fs.realpath(filename)]);
+	if (!inside(vault, file)) throw new Error("原文路径指向当前 Obsidian 库之外");
+	return filename;
+}
 export function vaultSourcePath(root: string, relative: string): string {
 	if (path.isAbsolute(relative) || relative.includes("\\") || relative.split("/").some(p => p === ".." || p === "." || /[:\x00-\x1f]/.test(p))) throw new Error("Vault 目录路径无效");
 	const absolute = path.resolve(root, relative); if (!inside(root, absolute)) throw new Error("目录超出 Vault"); return absolute;
@@ -41,10 +49,10 @@ export function vaultSourcePath(root: string, relative: string): string {
 /** List one expanded directory only. Never read file contents or follow a link outside the vault. */
 export async function listVaultSources(root: string, relative: string, kind: SourceKind): Promise<SourceEntry[]> {
 	const directory = vaultSourcePath(root, relative); const canonicalRoot = await fs.realpath(root), canonical = await fs.realpath(directory);
-	if (!inside(canonicalRoot, canonical)) throw new Error("该目录链接指向 Vault 外部，请使用本机选择");
+	if (!inside(canonicalRoot, canonical)) throw new Error("该目录链接指向 Vault 外部，请选择本库目录");
 	const result: SourceEntry[] = []; let count = 0; const stream = await fs.opendir(directory);
 	for await (const item of stream) {
-		if (++count > 5000) throw new Error("此目录项目过多，请使用本机选择窗口定位来源");
+		if (++count > 5000) throw new Error("此目录项目过多，请手动输入库内路径");
 		if (item.name.startsWith(".") || item.isSymbolicLink() || !item.isDirectory() && !item.isFile()) continue;
 		if (!item.isDirectory() && !acceptsSourceFile(kind, item.name)) continue;
 		result.push({ name: item.name, path: (relative ? relative + "/" : "") + item.name, directory: item.isDirectory() });

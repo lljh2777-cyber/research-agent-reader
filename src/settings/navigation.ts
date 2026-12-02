@@ -25,7 +25,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 		"图片与图注跟随正文图", "默认显示版面框", "PDF 渲染质量", "摘录颜色含义|色块 高亮", "批注快捷键|划选", "批注解释模型",
 	] },
 	{ page: "library", category: "knowledge", title: "文献目录", keywords: "入库 管理 扫描 初始化 整理", options: [
-		"库内文献目录", "知识笔记目录", "Paper Clipper 文献目录|外部 库外 剪藏", "问答笔记目录", "手动体检", "导出 Wiki 知识页|OKF",
+		"当前 Obsidian 库", "目录整理|库内文献目录 知识笔记目录 管理文献库", "问答笔记目录", "手动体检", "导出 Wiki 知识页|OKF",
 	] },
 	{ page: "fulltext", category: "knowledge", title: "开放全文来源", keywords: "DOI PMID PMCID PDF 下载 OA PMC", options: ["启用 Unpaywall 回退", "Unpaywall 联系邮箱|email"] },
 	{ page: "mineru", category: "knowledge", title: "MinerU 文献解析", keywords: "PDF OCR article.md Markdown 转换", options: [

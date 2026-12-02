@@ -70,7 +70,6 @@ import type {
 
 interface SettingsPluginHost extends PluginHost {
 	paperProfileId(id?: string, annotation?: boolean): string;
-	configureClipper(root: string): Promise<void>;
 	openLibraryManagement(): void;
 	openMaintenanceAction(id: "vault-lint" | "okf-export"): Promise<void>;
 	getAnnotationCliDiscovery(backend: AnnotationCliBackend): AnnotationCliDiscovery | null;
@@ -795,24 +794,16 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 	}
 
 	private renderLibrarySettings(containerEl: HTMLElement): void {
-		const { libraryDirectories, clipperDirectory } = this.plugin.settings;
-		new Setting(containerEl).setName("库内文献目录").setDesc(libraryDirectories?.papers || "文献")
+		const { libraryDirectories } = this.plugin.settings;
+		new Setting(containerEl).setName("当前 Obsidian 库").setDesc(this.app.vault.getName());
+		new Setting(containerEl).setName("目录整理")
+			.setDesc(libraryDirectories
+				? `文献：${libraryDirectories.papers}　笔记：${libraryDirectories.notes}`
+				: "需要整理时，可选择本库已有的文件夹，也可以新建目录。")
 			.addButton(button => button.setButtonText("管理文献库").onClick(() => {
 				(this.app as App & { setting?: { close(): void } }).setting?.close();
 				this.plugin.openLibraryManagement();
 			}));
-		new Setting(containerEl).setName("知识笔记目录").setDesc(libraryDirectories?.notes || "wiki");
-		let directory = clipperDirectory;
-		const source = new Setting(containerEl).setName("Paper Clipper 文献目录")
-			.setDesc("论文在库外时填写完整路径。留空使用库内文献目录。")
-			.addText(text => text.setValue(directory).setPlaceholder("使用库内文献目录").onChange(value => { directory = value.trim(); }))
-			.addButton(button => button.setButtonText("保存目录").onClick(async () => {
-				button.setDisabled(true);
-				try { await this.plugin.configureClipper(directory); status.setText(directory ? "已保存文献目录" : "已使用库内文献目录"); }
-				catch (error) { status.setText(String(error)); }
-				finally { button.setDisabled(false); }
-			}));
-		const status = source.descEl.createDiv({ attr: { role: "status" } });
 		const more = this.createSettingsDisclosure(containerEl, "library-notes", "问答笔记、体检与导出", "");
 		let notesDirectory = this.plugin.settings.queryNotesFolder;
 		const notesRow = new Setting(more).setName("问答笔记目录").setDesc("相对于当前库，留空使用 wiki/qa。")
@@ -836,7 +827,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		);
 		new Setting(more).setName("手动体检").setDesc("检查知识页的链接和属性，完成后查看报告和具体发现。")
 			.addButton(button => button.setButtonText("运行只读体检").onClick(() => this.plugin.openMaintenanceAction("vault-lint")));
-		new Setting(more).setName("导出 Wiki 知识页").setDesc("将 Wiki 知识页导出为 OKF 包。外部目录中的论文、译文和配图保存在原处。")
+		new Setting(more).setName("导出 Wiki 知识页").setDesc("将知识页导出为 OKF 包。")
 			.addButton(button => button.setButtonText("导出 OKF").onClick(() => this.plugin.openMaintenanceAction("okf-export")));
 		new Setting(more)
 			.setName("体检范围")

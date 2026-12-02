@@ -54,7 +54,7 @@ export class ClipperReaderView extends ItemView {
 	private active?: AbortController;
 	private bilingual?: BilingualReader;
 	private timer?: number;
-	private heading = "外部论文";
+	private heading = "剪藏文献";
 	private mono?: HTMLElement;
 	private layout?: ClipLayout;
 	constructor(leaf: WorkspaceLeaf, private readonly plugin: Host) { super(leaf); }

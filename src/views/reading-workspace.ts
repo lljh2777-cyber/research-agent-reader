@@ -153,7 +153,7 @@ export class ReadingWorkspaceView extends ItemView {
 		const identity = element(header, "div", "reading-identity"); const mark = element(identity, "div", "reading-brand-mark"); icon(mark, this.getIcon());
 		const names = element(identity, "div", "reading-identity-text");
 		const eyebrow = element(names, "div", "reading-eyebrow"); element(eyebrow, "span", "", this.domain === "code" ? "代码分析" : "论文深读");
-		if (session) element(eyebrow, "span", "reading-source-badge", session.demo ? "交互演示" : session.source.kind === "code" ? "代码 · 静态阅读" : session.source.kind === "pdf" ? "PDF 原文" : session.source.kind === "structured" ? "JATS 原文" : session.source.path.startsWith("@paper-clipper/") ? "Paper Clipper 原文" : "MinerU 原文");
+		if (session) element(eyebrow, "span", "reading-source-badge", session.demo ? "交互演示" : session.source.kind === "code" ? "代码 · 静态阅读" : session.source.kind === "pdf" ? "PDF 原文" : session.source.kind === "structured" ? "JATS 原文" : session.source.path.startsWith("@paper-clipper/") ? "剪藏原文" : "Markdown 原文");
 		const select = button(names, session ? readingTitle(session) : "选择或管理阅读会话", () => this.openSessionLibrary(), "选择阅读会话"); select.className = "reading-session-select";
 		icon(names, "chevron-down").classList.add("reading-session-chevron");
 		const actions = element(header, "div", "reading-header-actions");
@@ -794,7 +794,7 @@ export class ReadingWorkspaceView extends ItemView {
 		if (entry?.source && sourceReadingDomain(entry.source) !== this.domain) { this.handle(this.plugin.activateReadingWorkspace(entry)); return; }
 		const code = this.domain === "code"; const modal = this.modal(code ? "开始代码分析" : "开始论文深读");
 		element(modal.contentEl, "p", "reading-modal-intro", code ? "选择脚本或项目，建立可以持续追问的代码阅读会话。" : "选择论文原文，建立可以随时继续的深读会话。");
-		const kind = element(element(modal.contentEl, "label", "reading-field", "原文类型"), "select"); (code ? [["code", "Python/R 文件或项目目录"]] : [["pdf", "原始 PDF"], ["article", "已验证 MinerU article.md"], ["structured", "已保存 JATS article.md"]]).forEach(([value, label]) => { element(kind, "option", "", label).value = value; }); kind.disabled = code;
+		const kind = element(element(modal.contentEl, "label", "reading-field", "原文类型"), "select"); (code ? [["code", "Python/R 文件或项目目录"]] : [["pdf", "原始 PDF"], ["article", "Markdown 原文"], ["structured", "已保存 JATS article.md"]]).forEach(([value, label]) => { element(kind, "option", "", label).value = value; }); kind.disabled = code;
 		const sourceLocation = new ReadingSourceLocation(this.app, element(modal.contentEl, "div"), () => kind.value as ReadingSession["source"]["kind"]); const path = sourceLocation.input;
 		const close = modal.onClose.bind(modal); modal.onClose = () => { sourceLocation.dispose(); close(); };
 		const backendOptions = code ? modal.contentEl : element(modal.contentEl, "details");

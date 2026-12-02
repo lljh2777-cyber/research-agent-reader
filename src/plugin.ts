@@ -153,8 +153,8 @@ import { searchTavily, type WebSearchHttpDeps } from "./services/web-search";
 import { AgentDashboardSettingTab } from "./settings/settings-tab";
 import { requestHumanIdentityConfirmation } from "./modals/human-identity-confirmation";
 import { CodePracticeView } from "./views/code-practice";
-import { ClipperChanges } from "./library/clipper-changes";
-import { clipperDirectory, isClipperPath, setClipperDirectory } from "./library/clipper";
+import { subscribeLibraryChanges } from "./library/clipper-changes";
+import { clipperDirectory, hasCurrentReadingFile, isClipperPath, useVaultClippings } from "./library/clipper";
 import { searchTopicMaterials } from "./topic-learning/vault-materials";
 import { paperRefs, type TopicCitation, type TopicMaterials } from "./topic-learning/materials";
 import { readPdfBytes } from "./annotations/native-pdf-excerpt";
@@ -668,7 +668,6 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.readingWorkspace = null;
 		readingWorkspace?.close();
 		const queryCompletion = this.queryTasks.shutdown();
-		this.clipperChanges.stop();
 		await this.annotationCliDiscovery.dispose();
 		this.answerExcerptBrowser?.dispose();
 		this.topicLearning?.dispose();
@@ -735,11 +734,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			const aliases: string[] = [];
 			if (dir && isClipperPath(key)) {
 				const paper = await dir.paper(key.split("/")[1]);
-				const relative = path.relative(root, path.join(dir.root, paper.folder));
-				if (relative && relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative)) {
-					const folder = relative.split(path.sep).join("/");
-					aliases.push(folder + "/paper.md", folder + "/paper.zh-CN.md");
-				}
+				aliases.push(path.posix.join(paper.folder, "paper.md"), path.posix.join(paper.folder, "paper.zh-CN.md"));
 			}
 			return { key, aliases };
 		}, (record,anchorRect,origin)=>this.openAnnotationPopover({record,anchorRect,origin}), { profiles:()=>this.getVerifiedProviderProfiles(), resolve:id=>this.paperProfileId(id) });
@@ -1156,7 +1151,6 @@ export default class AgentDashboardPlugin extends Plugin {
 			asRecord(rawStoredSettings),
 		);
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, storedSettings) as DashboardSettings;
-		this.settings.clipperDirectory = typeof storedSettings.clipperDirectory === "string" && path.isAbsolute(storedSettings.clipperDirectory) ? storedSettings.clipperDirectory : "";
 		this.settings.clipperProgress = storedSettings.clipperProgress && typeof storedSettings.clipperProgress === "object" && !Array.isArray(storedSettings.clipperProgress) ? storedSettings.clipperProgress as DashboardSettings["clipperProgress"] : {};
 		this.settings.paperReadingPlaces = storedSettings.paperReadingPlaces && typeof storedSettings.paperReadingPlaces === "object" && !Array.isArray(storedSettings.paperReadingPlaces)
 			? storedSettings.paperReadingPlaces as DashboardSettings["paperReadingPlaces"] : {};
@@ -1164,7 +1158,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		try { this.settings.libraryDirectories = libraryDirectories(storedSettings.libraryDirectories); }
 		catch { this.settings.libraryDirectories = undefined; }
 		setLibraryDirectories(this.app, this.settings.libraryDirectories);
-		setClipperDirectory(this.app, this.settings.clipperDirectory || path.join(this.getActiveVaultRoot(), this.settings.libraryDirectories?.papers || ""));
+		useVaultClippings(this.app);
 		this.settings.annotationColorMeanings = normalizeAnnotationColorMeanings(storedSettings.annotationColorMeanings);
 		this.settings.fulltextUnpaywallEnabled=storedSettings.fulltextUnpaywallEnabled===true;
 		this.settings.fulltextUnpaywallEmail=typeof storedSettings.fulltextUnpaywallEmail==="string"?storedSettings.fulltextUnpaywallEmail.slice(0,254):"";
@@ -2209,7 +2203,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			fs.existsSync(path.join(candidate, "AGENTS.md"))
 			&& fs.existsSync(path.join(candidate, "tool-library", "scripts", "run_vault_action.py"))
 		);
-		if (isToolkitRoot(parent)) return parent;
+		if (path.relative(path.join(parent, "knowledge-base"), vaultRoot) === "" && isToolkitRoot(parent)) return parent;
 		if (isToolkitRoot(vaultRoot)) return vaultRoot;
 		return "";
 	}
@@ -2633,7 +2627,8 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 
 	getOkfExportStatus(): OkfExportStatus {
-		const projectRoot = this.settings.toolkitRoot;
+		const projectRoot = this.activeToolkitRoot();
+		if (!projectRoot) return { exporterAvailable: false, latest: null, error: "" };
 		const exporter = path.join(projectRoot, "tool-library", "scripts", "export_okf.py");
 		const latestPath = path.join(projectRoot, "tool-library", "output", "okf", "latest.json");
 		let latest = null;
@@ -2656,7 +2651,8 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (this.latestLintReport) {
 			return { latest: this.latestLintReport, error: "" };
 		}
-		const projectRoot = this.settings.toolkitRoot;
+		const projectRoot = this.activeToolkitRoot();
+		if (!projectRoot) return { latest: null, error: "" };
 		const latestPath = path.join(projectRoot, "tool-library", "output", "lint", "latest.json");
 		let latest = null;
 		let error = "";
@@ -2707,8 +2703,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				message: "内置知识库体检可用；不需要 Research Vault Toolkit、Python 或 Agent CLI。",
 			};
 		}
-		const configuredRoot = String(this.settings.toolkitRoot || "").trim();
-		const projectRoot = configuredRoot ? path.resolve(configuredRoot) : "";
+		const projectRoot = this.activeToolkitRoot();
 		const withinRoot = (...segments: string[]): string => (
 			projectRoot ? path.join(projectRoot, ...segments) : ""
 		);
@@ -2831,8 +2826,8 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 
 	private resolveToolkitRetrieval(): { available: boolean; configured: boolean; reason: string } {
-		const toolkitRoot = String(this.settings.toolkitRoot || "").trim();
-		if (!toolkitRoot) return { available: false, configured: false, reason: "未配置工具包目录" };
+		const toolkitRoot = this.activeToolkitRoot();
+		if (!toolkitRoot) return { available: false, configured: Boolean(this.settings.toolkitRoot), reason: "当前库使用内置检索" };
 		const script = path.join(toolkitRoot, "tool-library", "scripts", "retrieve_vault.py");
 		if (!fs.existsSync(script)) {
 			return { available: false, configured: true, reason: `检索脚本不存在：${script}` };
@@ -2842,6 +2837,13 @@ export default class AgentDashboardPlugin extends Plugin {
 			return { available: false, configured: true, reason: "Python 不可用" };
 		}
 		return { available: true, configured: true, reason: "" };
+	}
+
+	/** The optional toolkit reads its own knowledge-base directory. Only use it for the vault that owns it. */
+	private activeToolkitRoot(): string {
+		const root = String(this.settings.toolkitRoot || "").trim(), vault = this.getActiveVaultRoot();
+		if (!root || !vault || !path.isAbsolute(root)) return "";
+		return path.relative(root, vault) === "" || path.relative(path.join(root, "knowledge-base"), vault) === "" ? root : "";
 	}
 
 	private getLexicalRetriever(): LexicalVaultRetriever {
@@ -2861,18 +2863,8 @@ export default class AgentDashboardPlugin extends Plugin {
 		const adapter = this.app.vault.adapter; if (!(adapter instanceof FileSystemAdapter)) throw new Error("知识整理需要桌面文件系统");
 		return path.join(adapter.getBasePath(), this.manifest.dir || ".obsidian/plugins/research-agent-reader");
 	}
-	/** Explicit read-only inspection; never initializes reading recovery or models. */
-	private readonly clipperChanges = new ClipperChanges(() => clipperDirectory(this.app)?.root || "");
-
 	subscribeClipperChanges(listener: () => boolean): () => void {
-		return this.clipperChanges.subscribe(listener);
-	}
-
-	async configureClipper(root: string): Promise<void> {
-		if (root && (!path.isAbsolute(root) || !(await fs.promises.stat(root)).isDirectory())) throw new Error("请输入可读取的本机目录");
-		setClipperDirectory(this.app, root || path.join(this.getActiveVaultRoot(), this.settings.libraryDirectories?.papers || ""));
-		this.settings.clipperDirectory = root;
-		await this.saveSettings();
+		return subscribeLibraryChanges(this.app.vault, listener);
 	}
 	async openClippedPaper(key: string, layout?: ClipLayout): Promise<ClipperReaderView> {
 		const existing = this.app.workspace.getLeavesOfType(CLIPPER_READER).find(leaf => leaf.view instanceof ClipperReaderView && leaf.view.key === key);
@@ -3051,11 +3043,16 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (target.domain === "code") return this.activateReadingWorkspace(target);
 		return (async () => {
 			const ws = this.getReadingWorkspace(); await ws.ready();
-			const saved = target.sessionId ? ws.repository.get(target.sessionId) : !target.source ? latestReading(ws.repository.sessions.values(),"paper") : undefined;
+			let saved = target.sessionId ? ws.repository.get(target.sessionId) : undefined;
+			if (!target.sessionId && !target.source) {
+				await clipperDirectory(this.app)?.ensureIndex();
+				saved = latestReading([...ws.repository.sessions.values()].filter(session => hasCurrentReadingFile(this.app, session.source.path)), "paper");
+			}
 			const source = target.source || saved?.source;
 			if (source?.kind === "article" && await this.openPaperBody(source.path)) return;
 			if (!source) {
-				const recent = Object.entries(this.settings.clipperProgress).sort((a,b)=>b[1].date.localeCompare(a[1].date))[0];
+				const recent = Object.entries(this.settings.clipperProgress).sort((a,b)=>b[1].date.localeCompare(a[1].date))
+					.find(([key]) => hasCurrentReadingFile(this.app, "@paper-clipper/" + key + "/paper.md"));
 				if (recent && await this.openPaperBody("@paper-clipper/"+recent[0]+"/paper.md")) return;
 				const last = this.app.workspace.getLastOpenFiles().find(p=>/(^|\/)paper(?:\.zh-CN)?\.md$/.test(p));
 				if (last && await this.openPaperBody(last)) return;
@@ -3200,7 +3197,7 @@ export default class AgentDashboardPlugin extends Plugin {
 					signal.throwIfAborted();
 					if (clip) folders.set(key, clip.folder);
 				}
-				const folder = folders.get(key), local = folder && clipperVaultFile(this.getActiveVaultRoot(), directory.root, folder, name);
+				const folder = folders.get(key), local = folder === undefined ? undefined : clipperVaultFile(this.getActiveVaultRoot(), directory.root, folder, name);
 				if (local) localClips.set(file.path, local);
 			}
 		}
@@ -3449,7 +3446,6 @@ export default class AgentDashboardPlugin extends Plugin {
 		try { await this.saveSettings(); }
 		catch (error) { this.settings.libraryDirectories = previous; throw error; }
 		setLibraryDirectories(this.app, dirs);
-		setClipperDirectory(this.app, this.settings.clipperDirectory || path.join(this.getActiveVaultRoot(), dirs.papers));
 	}
 
 	async readVaultEvidencePacket(trace: RetrievalTrace): Promise<VaultEvidencePacket[]> {

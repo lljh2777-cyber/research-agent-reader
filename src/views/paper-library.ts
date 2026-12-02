@@ -11,7 +11,6 @@ import { renderBibliography } from "./bibliography";
 import { renderManualBibliography } from "./manual-bibliography";
 import { continuationBlockReason } from "../library/paper-continuation";
 import { paperReadingFiles } from "../reader/paper-files";
-import { clipperDirectory } from "../library/clipper";
 
 export const PAPER_LIBRARY_VIEW_TYPE = "research-paper-library";
 export interface PaperLibraryHost extends ReadingStateHost, PendingCenterHost {
@@ -293,12 +292,7 @@ export class PaperLibraryView extends ItemView {
 		modal.setTitle("用 Paper Clipper 获取 Markdown");
 		modal.contentEl.createEl("p", { text: paper.title });
 		modal.contentEl.createEl("a", { cls: "external-link", text: doi || pmid || pmcid ? "打开论文网页" : "按题名查找论文网页", attr: { href: url, target: "_blank", rel: "noopener noreferrer" } });
-		modal.contentEl.createEl("p", { text: "在论文全文网页中打开 Paper Clipper，选择「保存 Markdown 与图片到本地文件夹」。" });
-		const root = clipperDirectory(this.app)?.root;
-		if (root) {
-			modal.contentEl.createEl("small", { text: "Reader 读取的剪藏目录" });
-			modal.contentEl.createEl("div", { cls: "rar-library-path", text: root });
-		}
+		modal.contentEl.createEl("p", { text: "在论文全文网页中使用 Paper Clipper，将 Markdown 与配图保存到当前 Obsidian 库。" });
 		modal.open();
 	}
 	private pickPdf(paper: LibraryPaper): void {

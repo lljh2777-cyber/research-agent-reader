@@ -129,7 +129,7 @@ export class ExcerptLibraryService {
 	}
 	async list(signal?: AbortSignal): Promise<ExcerptList> {
 		const entries: ExcerptSnapshot[] = [], issues: string[] = [];
-		const paths = (await listAnnotationPaths(this.app, message => issues.push(message))).sort((a, b) => a.localeCompare(b));
+		const paths = listAnnotationPaths(this.app).sort((a, b) => a.localeCompare(b));
 		if (paths.length > 2000) issues.push("批注文档超过 2000 份，本次仅读取前 2000 份。");
 		for (const path of paths.slice(0, 2000)) {
 			signal?.throwIfAborted();
@@ -170,7 +170,7 @@ export class ExcerptLibraryService {
 		try { await verifyBilingual(this.app, record, signal); } catch (error) { signal?.throwIfAborted(); return String(error instanceof Error ? error.message : error); }
 		if (isClipperPath(record.sourcePath)) {
 			const text = await requireClipper(this.app).text(record.sourcePath); signal?.throwIfAborted();
-			return excerptMatches(record, text) ? "外部原文与保存版本一致" : "外部原文版本已变化，保留历史摘录";
+			return excerptMatches(record, text) ? "原文与保存版本一致" : "原文版本已变化，保留历史摘录";
 		}
 		const file = this.app.vault.getAbstractFileByPath(record.sourcePath);
 		if (!(file instanceof TFile)) return "原文已缺失；保留历史摘录，需复查";

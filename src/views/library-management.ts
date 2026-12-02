@@ -11,11 +11,11 @@ export class LibraryManagementModal extends Modal {
 	onOpen(): void {
 		const root = this.contentEl, current = this.plugin.settings.libraryDirectories;
 		this.setTitle("管理文献库");
-		const field = (label: string, value: string) => {
+		const field = (label: string, value?: string) => {
 			const el = root.createEl("p").createEl("label", { text: label + "　" });
-			const input = el.createEl("input", { type: "text" }); input.value = value; return input;
+			const input = el.createEl("input", { type: "text", placeholder: "本库中的文件夹路径" }); input.value = value ?? ""; return input;
 		};
-		const papers = field("文献目录", current?.papers || "文献"), notes = field("笔记目录", current?.notes || "wiki");
+		const papers = field("文献目录", current?.papers), notes = field("笔记目录", current?.notes);
 		const read = () => libraryDirectories({ papers: papers.value, notes: notes.value });
 		const save = root.createEl("button", { text: "使用这些目录" });
 		const scan = root.createEl("button", { text: "扫描并预览" });

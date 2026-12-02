@@ -51,14 +51,17 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 		assert.deepEqual(objects.filter(o => sidecars.includes(o.id)), []);
 		for (const file of sidecars) assert.equal(objects.filter(o => o.annotationPath === file).length, 2, file);
 	});
-	await check("external article annotations use the Clipper directory and reuse the paper inventory", async () => {
-		const paper = { key: f.sha("external"), folder: "Example", title: "External", doi: "", englishDigest: f.sha("Quote"), bilingual: false };
-		const sourcePath = "@paper-clipper/" + paper.key + "/paper.md", sidecar = sourcePath + ".annotations.md", id = "ann-outside";
+	await check("clipped paper annotations are read from the active vault beside the original", async () => {
+		const paper = { key: f.sha("local clip"), folder: "Research/Example", title: "Local", doi: "", englishDigest: f.sha("Quote"), bilingual: false };
+		const sourcePath = "@paper-clipper/" + paper.key + "/paper.md", sidecar = paper.folder + "/paper.md.annotations.md", id = "ann-local";
 		const raw = `<!-- agent-dashboard:annotation-start ${id} -->\n<!-- agent-dashboard:annotation-meta ${JSON.stringify({ id, sourcePath, selectedText: "Quote" })} -->\n<!-- agent-dashboard:annotation-end ${id} -->`;
 		let scans = 0;
-		const clipper = { root: path.resolve("external-directory"), scan: async () => { scans++; return { issues: [], papers: [paper] }; }, text: async () => "Quote",
-			annotationPaths: async papers => { assert.deepEqual(papers, [paper]); return [sidecar]; }, read: async name => { assert.equal(name, sidecar); return Buffer.from(raw); } };
-		const result = await readPaperLibrary(readonly(f.storage()), readonly(f.storage()), { ...options, clipper });
+		const local = f.storage();
+		put(local, sidecar, raw);
+		const clipper = { root, scan: async () => { scans++; return { issues: [], papers: [paper] }; }, text: async () => "Quote" };
+		const other = await readPaperLibrary(readonly(local), readonly(f.storage()), { ...options, clipper: { ...clipper, root: path.resolve("other-vault") } });
+		assert.equal(scans, 0); assert.equal(find(other, sourcePath), undefined);
+		const result = await readPaperLibrary(readonly(local), readonly(f.storage()), { ...options, clipper, articleAnnotationPaths: [sidecar] });
 		assert.equal(scans, 1);
 		assert.equal(find(result, sidecar + "#" + id)?.objects.find(o => o.annotationPath === sidecar)?.binding.sourceId, sourcePath);
 	});
@@ -167,13 +170,14 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 		assert.ok(find(result, "wiki/sources/good.md")); assert.deepEqual(find(result, "wiki/sources/bad.md").identifiers, {});
 		assert.equal(result.readIssues.length, 2); assert.equal(snapshot(st), before);
 	});
-	await check("external PDF paths and traversal paths are not read merely by opening the library", async () => {
+	await check("external PDF history stays on disk and is excluded from the active library", async () => {
 		const st = f.storage(), ps = f.storage(), names = [];
 		for (const name of [path.resolve(root, "../outside.pdf"), "../outside.pdf"]) {
 			const old = createReadingSession({ kind: "pdf", path: name, title: "Same title", fingerprint: f.sha("outside") }); put(ps, "reading-sessions/" + old.id + ".json", old);
 		}
+		const before = snapshot(ps);
 		const result = await readPaperLibrary({ ...readonly(st), read: async (name, max) => { names.push(name); return st.read(name, max); } }, readonly(ps), options);
-		assert.equal(result.papers.length, 2); assert.ok(result.papers.every(p => p.objects[0].binding.state === "unresolved")); assert.ok(names.every(name => !name.includes("outside")));
+		assert.equal(result.papers.length, 0); assert.equal(snapshot(ps), before); assert.ok(names.every(name => !name.includes("outside")));
 	});
 	await check("reading validation operates on memory copies and never performs startup recovery", async () => {
 		const st = f.storage(), ps = f.storage(), old = createReadingSession({ kind: "pdf", path: "missing.pdf", title: "Running", fingerprint: f.sha("running") });

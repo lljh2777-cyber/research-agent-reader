@@ -9,7 +9,7 @@ for (const category of SETTINGS_CATEGORIES) {
 }
 for (const [query, page, label] of [
 	["缩放", "reader", "默认 PDF 缩放"], ["颜色 含义", "reader", "摘录颜色含义"],
-	["Unpaywall 邮箱", "fulltext", "Unpaywall 联系邮箱"], ["外部 目录", "library", "Paper Clipper 文献目录"],
+	["Unpaywall 邮箱", "fulltext", "Unpaywall 联系邮箱"], ["库内文献目录", "library", "目录整理"],
 	["API key", "direct-api", "API Key / 凭据"], ["导出", "library", "导出 Wiki 知识页"],
 	["ＳｉｌｉｃｏｎＦｌｏｗ", "retrieval", "硅基流动凭据"], ["embedding", "retrieval", "检索模型"],
 	["Codex 路径", "runtime", "Codex 可执行文件"], ["默认批注配置", "direct-api", "默认批注配置"],
@@ -17,5 +17,6 @@ for (const [query, page, label] of [
 	assert.ok(searchSettings(query).some(hit => hit.entry.page === page && hit.label === label), query);
 }
 assert.deepEqual(searchSettings("  "), []);
+assert.deepEqual(searchSettings("Paper Clipper"), []);
 assert.deepEqual(searchSettings("no-such-option-xyz"), []);
 console.log("SETTINGS_NAVIGATION_TEST_OK");

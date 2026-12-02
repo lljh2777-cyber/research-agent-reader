@@ -2,8 +2,7 @@ import { Component, type App } from "obsidian";
 import { hasPersonalAnnotation, type AnnotationColor } from "./colors";
 import { coloredSpans, type ColorSpan } from "./color-ranges";
 import { isAnnotationFile } from "../runtime/library-directories";
-import { articleAnnotationPath, onExternalAnnotationChange, readAnnotationDocument } from "./document-store";
-import { isClipperPath } from "../library/clipper";
+import { readAnnotationDocument } from "./document-store";
 import { excerptRevision } from "./excerpt";
 import { pdfHighlightRanges } from "./native-pdf-excerpt";
 import { readAnnotationRecords } from "./annotation-service";
@@ -74,7 +73,6 @@ export class AnnotationHighlights extends Component {
 			this.schedule(true);
 		};
 		this.registerEvent(this.app.vault.on("modify", changed));
-		this.register(onExternalAnnotationChange(this.app, path => changed({ path })));
 		this.registerEvent(this.app.vault.on("create", changed));
 		this.registerEvent(this.app.vault.on("delete", changed));
 		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => { this.cache.delete(oldPath); changed(file); this.schedule(); }));
@@ -157,16 +155,6 @@ export class AnnotationHighlights extends Component {
 		if (this.stopped) return;
 		const version = this.version;
 		const existing = new Set(this.app.vault.getMarkdownFiles().filter(file => isAnnotationFile(this.app, file.path)).map(file => file.path));
-		// Only open external papers need paint. Avoid scanning the Clipper library on a DOM refresh.
-		const visible = new Set<string>();
-		for (const doc of this.documents.keys()) for (const root of doc.querySelectorAll<HTMLElement>(SOURCE)) {
-			const source = root.dataset.agentAnnotationSource;
-			if (source && isClipperPath(source)) visible.add(source);
-		}
-		for (const source of visible) {
-			try { existing.add(await articleAnnotationPath(this.app, source)); } catch { /* Original moved. */ }
-		}
-		if (this.stopped || version !== this.version) return;
 		for (const key of this.cache.keys()) if (!existing.has(key)) this.cache.delete(key);
 		for (const path of existing) if (!this.cache.has(path)) {
 			let records: AnnotationRecord[] = [];

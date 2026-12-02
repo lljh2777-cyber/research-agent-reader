@@ -28,8 +28,9 @@
 		search("邮箱"); choose("Unpaywall 联系邮箱");
 		check(el.dataset.settingsPage === "fulltext" && row("Unpaywall 联系邮箱") === el.ownerDocument.activeElement, "global search focuses the email option");
 		category("knowledge");
-		check(row("Paper Clipper 文献目录").querySelector("input").value === tab.plugin.settings.clipperDirectory, "external paper folder preserved");
-		check(row("库内文献目录").querySelector("button").textContent === "管理文献库", "library management reachable");
+		check(!row("Paper Clipper 文献目录"), "no external library connection");
+		check(row("当前 Obsidian 库").querySelector(".setting-item-description").textContent === app.vault.getName(), "active vault identified");
+		check(row("目录整理").querySelector("button").textContent === "管理文献库", "library management reachable");
 		category("system"); check(row("脱敏诊断") && !el.querySelector('[data-disclosure="data-cleanup"]').open, "diagnostics available with cleanup collapsed");
 		search("栏宽"); choose("双语英文栏宽度");
 		check(row("双语英文栏宽度").closest("details").open && row("双语英文栏宽度") === el.ownerDocument.activeElement, "search expands nested option");

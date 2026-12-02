@@ -12,6 +12,7 @@ import { openCodeProject } from "../code-reading/source";
 import type { ReadingEvidence, ReadingImage, ReadingSource } from "./types";
 import { validateSourcePackageFile } from "../sources/reading-guard";
 import { openStructuredDocument } from "./structured-document";
+import { currentVaultSource } from "./source-picker";
 
 interface PdfPage {
 	getTextContent(): Promise<{ items: Array<{ str?: string; hasEOL?: boolean }> }>;
@@ -94,8 +95,11 @@ export class ReadingDocumentLoader {
 	async open(kind: ReadingSource["kind"], rawPath: string): Promise<ReadingDocument> {
 		if (kind === "article") {
 			if (isClipperPath(rawPath)) return this.clippedArticle(rawPath.replace(/\/paper\.zh-CN\.md$/, "/paper.md"));
-			const plain = !/^papers\/[^/]+\/article\.md$/.test(rawPath) && !/(^|\/)article\.md$/.test(rawPath);
-			if (plain && /\.md$/i.test(rawPath) && !/[:\\]/.test(rawPath) && rawPath.split("/").every(part => part && !part.startsWith("."))) {
+			rawPath = path.relative(this.vaultRoot, await currentVaultSource(this.vaultRoot, rawPath)).split(path.sep).join("/");
+			const folder = path.posix.dirname(rawPath);
+			const managed = /^papers\/[^/]+\/article\.md$/.test(rawPath)
+				&& ["_extraction", "_source", "mineru-result.json"].some(name => this.app.vault.getAbstractFileByPath(folder + "/" + name));
+			if (!managed && /\.md$/i.test(rawPath) && !/[:\\]/.test(rawPath) && rawPath.split("/").every(part => part && !part.startsWith("."))) {
 				const file = this.app.vault.getAbstractFileByPath(rawPath);
 				if (!(file instanceof TFile)) throw new Error("批注论文 Markdown 不存在");
 				const linked = await clipperDirectory(this.app)?.sourceForFile(path.resolve(this.vaultRoot, rawPath));
@@ -104,12 +108,15 @@ export class ReadingDocumentLoader {
 				const evidence = textEvidence(text, rawPath);
 				const title = /^title:\s*["']?(.+?)["']?\s*$/m.exec(text)?.[1] || /^# (.+)$/m.exec(text)?.[1] || file.basename;
 				return { source: { kind, path: rawPath, title, fingerprint }, evidence, catalog: readingCatalog(evidence),
-					verify: async () => { if (this.app.vault.getAbstractFileByPath(rawPath) !== file || readingHash(await this.app.vault.read(file)) !== fingerprint) throw new Error("原文已更新，请重新核对"); },
+					verify: async () => {
+						await currentVaultSource(this.vaultRoot, rawPath);
+						if (this.app.vault.getAbstractFileByPath(rawPath) !== file || readingHash(await this.app.vault.read(file)) !== fingerprint) throw new Error("原文已更新，请重新核对");
+					},
 					image: async () => null, destroy: async () => {} };
 			}
 		}
 		if (kind === "structured") return openStructuredDocument(this.vaultRoot, rawPath);
-		if (kind === "code") { if (!rawPath.trim()) throw new Error("请输入 Python/R 文件或项目目录"); return openCodeProject(path.isAbsolute(rawPath) ? rawPath : path.resolve(this.vaultRoot, rawPath)); }
+		if (kind === "code") return openCodeProject(await currentVaultSource(this.vaultRoot, rawPath));
 		return kind === "pdf" ? this.pdf(rawPath) : this.article(rawPath.replace(/\\/g, "/"));
 	}
 	private async clippedArticle(sourcePath: string): Promise<ReadingDocument> {
@@ -159,10 +166,11 @@ export class ReadingDocumentLoader {
 	}
 
 	private async pdf(rawPath: string): Promise<ReadingDocument> {
-		const filename = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(this.vaultRoot, rawPath);
+		const filename = await currentVaultSource(this.vaultRoot, rawPath);
 		if (!/\.pdf$/i.test(filename)) throw new Error("请选择 PDF 文件");
 		const sourceManifest=await validateSourcePackageFile(this.vaultRoot,filename);
 		const read = async (): Promise<Uint8Array> => {
+			await currentVaultSource(this.vaultRoot, filename);
 			if(sourceManifest){const current=await validateSourcePackageFile(this.vaultRoot,filename);if(current?.digest!==sourceManifest.digest)throw new Error("正式原文清单已变化，请重新选择来源");}
 			const handle = await fs.open(filename, "r");
 			try {

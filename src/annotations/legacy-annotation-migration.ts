@@ -1,7 +1,6 @@
 import { mkdtemp } from "node:fs/promises";
 import * as path from "node:path";
 import { FileSystemAdapter, TFile, type App } from "obsidian";
-import { isClipperPath, requireClipper } from "../library/clipper";
 import { annotationDirectory } from "../runtime/library-directories";
 import { ensureTrustedVaultDirectory, resolveTrustedVaultPath } from "../runtime/trusted-vault-fs";
 import type { AnnotationService } from "./annotation-service";
@@ -51,9 +50,8 @@ async function inspect(app: App, service: MigrationService, file: TFile) {
 	const text = await app.vault.read(file);
 	const { record, block, digest } = readLegacyExcerptForMigration(text, from);
 	const to = await service.checkLegacyExcerptTarget(record, block);
-	const displayTarget = isClipperPath(to) ? await requireClipper(app).annotationFilename(to) : to;
 	if (app.vault.getAbstractFileByPath(from) !== file || from !== file.path) throw new Error("源文件已移动或替换");
-	return { move: { from, to, displayTarget, digest }, text, block };
+	return { move: { from, to, displayTarget: to, digest }, text, block };
 }
 
 export async function previewLegacyExcerpts(app: App, service: MigrationService, signal?: AbortSignal) {

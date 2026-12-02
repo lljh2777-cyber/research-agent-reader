@@ -173,26 +173,19 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	};
 	await walk("Clippings", "sources", async name => { await readMarkdown(name); });
 	const clippedFolders = new Map<string, LibrarySourceObject>();
-	const clipper = options.clipper;
+	const clipper = options.clipper && path.relative(options.vaultRoot, options.clipper.root) === "" ? options.clipper : undefined;
 	if (clipper) {
 		try {
 			const scan = await clipper.scan(options.signal);
 			for (const error of scan.issues) issue("sources", "Paper Clipper", error);
-			const outside = [];
 			for (const paper of scan.papers) {
 				const source = clipSource(paper);
 				addSource(source);
-				const folder = clipper.root && canonicalPath(path.join(clipper.root, paper.folder));
-				if (folder) {
-					clippedFolders.set(folder, source);
-					for (const file of ["paper.md", "paper.zh-CN.md"]) {
-						const local = sources.get(folder + "/" + file);
-						if (local) local.companionOf = source.id;
-					}
-				} else outside.push(paper);
-			}
-			if (outside.length) {
-				for (const name of await clipper.annotationPaths(outside)) annotationFiles.add(name);
+				clippedFolders.set(paper.folder, source);
+				for (const file of ["paper.md", "paper.zh-CN.md"]) {
+					const local = sources.get(path.posix.join(paper.folder, file));
+					if (local) local.companionOf = source.id;
+				}
 			}
 		} catch (error) { options.signal?.throwIfAborted(); issue("sources", "Paper Clipper", error); }
 	}
@@ -252,10 +245,8 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		try { meta = metadata(text); } catch (error) { issue("notes", name, error); }
 		objects.push({ kind: "note", id: name, title: meta.title || fileName(name), ...meta, contentHash: bytesDigest(bytes) });
 	}, false);
-	const externalAnnotations = clipper && meter({ read: (name, max) => clipper.read(name, max), list: v.list });
 	const readAnnotations = async (name: string) => {
-		const storage = isClipperPath(name) && externalAnnotations ? externalAnnotations : v;
-		const bytes = await storage.read(name, (isArticleAnnotationPath(name) ? 16 : 2) * 1024 * 1024);
+		const bytes = await v.read(name, (isArticleAnnotationPath(name) ? 16 : 2) * 1024 * 1024);
 		if (!bytes) throw new Error("批注文件已不存在");
 		const parsed = readLibraryAnnotations(decode(bytes), name, options.parseYaml);
 		for (const error of parsed.errors) issue("annotations", name, error);
@@ -265,11 +256,11 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 				const sourcePath = canonicalPath(record.sourcePath);
 				// External Vault identity/revision semantics are unknown. Even the same local path
 				// is not sufficient to compare its anchor or report that historical text changed.
-				const external = sourcePath && isClipperPath(sourcePath) ? options.clipper : undefined;
-				const source = record.provenance.format === "annotation-schema-2" ? undefined : sourcePath && sources.get(external ? sourcePath.replace(/paper\.zh-CN\.md$/, "paper.md") : sourcePath);
+				const clip = sourcePath && isClipperPath(sourcePath) ? clipper : undefined;
+				const source = record.provenance.format === "annotation-schema-2" ? undefined : sourcePath && sources.get(clip ? sourcePath.replace(/paper\.zh-CN\.md$/, "paper.md") : sourcePath);
 				// Dashboard anchors lack an immutable fingerprint; their path is only a hint.
 				const binding: LibrarySourceBinding = { state: "unresolved", ...(source ? { sourceId: source.id } : {}), reason: "旧批注没有固定来源指纹，需核对后确认关联" };
-				const text = external && sourcePath && source ? await external.text(sourcePath) : source && markdown.get(source.source.path), anchor = record.anchor;
+				const text = clip && sourcePath && source ? await clip.text(sourcePath) : source && markdown.get(source.source.path), anchor = record.anchor;
 				if (text && anchor && text.slice(anchor.start, anchor.end) !== record.selectedText) { binding.state = "changed"; binding.reason = "旧批注位置与当前原文不同，未重新绑定"; }
 				if (record.provenance.format === "dashboard-excerpt-1") {
 					if (text === undefined || !anchor) binding.reason = "本次未取得可核对的原文文本或位置，保留历史摘录，需复查";
@@ -291,9 +282,9 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 				const bilingual = record.provenance.bilingual;
 				if (bilingual) {
 					const selected = bilingual.files;
-					const io = external || v;
+					const io = clip || v;
 					const enBytes = selected ? await v.read(selected.en, 16 * 1024 * 1024) : undefined, zhBytes = selected ? await v.read(selected.zh, 16 * 1024 * 1024) : undefined;
-					const en = selected ? enBytes ? decode(enBytes) : undefined : external && source ? await external.text(bilingual.root + "/paper.md") : markdown.get(bilingual.root + "/paper.md"), zh = selected ? zhBytes ? decode(zhBytes) : undefined : external && source ? await external.read(bilingual.root + "/paper.zh-CN.md", 16 * 1024 * 1024).then(b => b ? decode(b) : undefined) : markdown.get(bilingual.root + "/paper.zh-CN.md");
+					const en = selected ? enBytes ? decode(enBytes) : undefined : clip && source ? await clip.text(bilingual.root + "/paper.md") : markdown.get(bilingual.root + "/paper.md"), zh = selected ? zhBytes ? decode(zhBytes) : undefined : clip && source ? await clip.read(bilingual.root + "/paper.zh-CN.md", 16 * 1024 * 1024).then(b => b ? decode(b) : undefined) : markdown.get(bilingual.root + "/paper.zh-CN.md");
 					const metadata = selected && !selected.metadata ? undefined : await io.read(selected?.metadata || bilingual.root + "/translation.json", 256 * 1024);
 					const metadataDigest = selected && !selected.metadata ? objectDigest(selected) : metadata ? bytesDigest(metadata) : "";
 					const selectedText = bilingual.language === "en" ? en : zh;
@@ -369,8 +360,10 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 					let identifiers: LibraryIdentifiers = {}, paperId: string | undefined, citekey: string | undefined;
 					let binding: LibrarySourceBinding | undefined;
 					if (readingCategory(session) === "reading" && session.source.kind !== "code") {
+						const key = canonicalPath(session.source.path);
+						if (!key || isClipperPath(key) && !sources.has(key.replace(/paper\.zh-CN\.md$/, "paper.md"))) continue;
 						if (session.source.kind === "structured") { const m = session.source.structured!.manifest; identifiers = { ...m.identity.identifiers }; paperId = m.paperId; citekey = m.citekey; }
-						const key = canonicalPath(session.source.path), source = key && sources.get(key);
+						const source = sources.get(key);
 						binding = { state: "unresolved", ...(source ? { sourceId: source.id } : {}), reason: "来源未进入已核验目录，历史会话保持独立" };
 						if (source && source.source.verification.state === "verified") {
 							const kind = libraryReadingKind(source.source);
@@ -383,7 +376,6 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			}
 		} catch (error) { issue("sessions", directory, error); }
 	}
-	checkScan();
 	checkScan();
 	for (const item of sources.values()) {
 		if (item.source.path.startsWith("Clippings/") && item.source.path.endsWith("/paper.md") && markdown.has(item.source.path.replace(/paper\.md$/, "paper.zh-CN.md"))) item.source.bilingual = true;

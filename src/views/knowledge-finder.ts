@@ -1,11 +1,9 @@
 import { isAnnotationFile, noteDirectory } from "../runtime/library-directories";
 import { tokenizeForLexicalRetrieval } from "../query/lexical-retrieval";
 import { ItemView, MarkdownView, Notice, type WorkspaceLeaf } from "obsidian";
-import { CLIPPER_PREFIX, clipperDirectory, isClipperPath } from "../library/clipper";
+import { CLIPPER_PREFIX, clipperDirectory, hasCurrentReadingFile, isClipperPath } from "../library/clipper";
 import { parseBilingualMarkdown, type BilingualLanguage } from "../reader/bilingual-document";
 import { readAnnotationRecords } from "../annotations/annotation-service";
-import { readAnnotationDocument } from "../annotations/document-store";
-import { clipperVaultFile } from "../reader/paper-files";
 import { bytesDigest } from "../papers/identity";
 import type AgentDashboardPlugin from "../plugin";
 
@@ -98,6 +96,7 @@ export class KnowledgeFinder extends ItemView {
 			hits.push({title,topic,path,text,personal,paper,score,open,citation});
 		};
 		const directory=clipperDirectory(this.app);
+		const scannedFiles = new Set<string>();
 		const addAnnotations = (raw: string, path: string) => {
 			for (const r of readAnnotationRecords(raw, path).records) {
 				add(r.section || r.sourcePath, "批注 · 原句、备注与提问", r.sourcePath, [r.selectedText, r.manualText, r.aiText].filter(Boolean).join("\n"), true, false, async () => {
@@ -112,17 +111,7 @@ export class KnowledgeFinder extends ItemView {
 				signal.throwIfAborted();
 				return { papers: [], issues: [String(error)] };
 			});
-			if (scan.issues.length) warnings.push("部分外部文献未能检索：" + scan.issues.join("；"));
-			const outside = scan.papers.filter(p => !clipperVaultFile(this.plugin.getActiveVaultRoot(), directory.root, p.folder, "paper.md"));
-			if (outside.length) {
-				try {
-					for (const path of await directory.annotationPaths(outside)) {
-						signal.throwIfAborted();
-						const raw = await readAnnotationDocument(this.app, path);
-						if (raw !== null) addAnnotations(raw, path);
-					}
-				} catch (error) { signal.throwIfAborted(); warnings.push("部分外部批注未能检索：" + String(error)); }
-			}
+			if (scan.issues.length) warnings.push("部分库内剪藏未能检索：" + scan.issues.join("；"));
 			for(const p of scan.papers)for(const lang of (p.bilingual?["en","zh-CN"]:["en"]) as BilingualLanguage[]){
 				signal.throwIfAborted();const source=CLIPPER_PREFIX+p.key+(lang==="en"?"/paper.md":"/paper.zh-CN.md");
 				let raw: string;
@@ -134,6 +123,7 @@ export class KnowledgeFinder extends ItemView {
 					continue;
 				}
 				const version = bytesDigest(new TextEncoder().encode(raw));
+				scannedFiles.add((p.folder ? p.folder + "/" : "") + (lang === "en" ? "paper.md" : "paper.zh-CN.md"));
 				const history=this.plugin.settings.clipperProgress[p.key],seen=history?.visited || [];
 				const blocks=parseBilingualMarkdown(raw).blocks;let section="";
 				for(const b of blocks){const fragment=raw.slice(b.start,b.end);if(b.kind==="heading")section=fragment.replace(/^#+\s*/,"").trim();
@@ -147,6 +137,7 @@ export class KnowledgeFinder extends ItemView {
 		}
 		for(const f of this.app.vault.getMarkdownFiles()){
 			signal.throwIfAborted();
+			if (scannedFiles.has(f.path)) continue;
 			const annotation = isAnnotationFile(this.app, f.path);
 			if (!annotation && ((!f.path.startsWith(noteDirectory(this.app) + "/") && !/^(?:wiki\/|Clippings\/|papers\/[^/]+\/article\.md$)/.test(f.path)) || /^wiki\/(?:log|index)\.md$/.test(f.path))) continue;
 			const raw=await this.app.vault.cachedRead(f);
@@ -165,7 +156,7 @@ export class KnowledgeFinder extends ItemView {
 		}
 		const workspace=this.plugin.getReadingWorkspace();await workspace.ready();signal.throwIfAborted();
 		for(const s of workspace.repository.sessions.values()){
-			if(s.source.kind==="code"||s.demo||s.purpose==="test")continue;
+			if(s.source.kind==="code"||s.demo||s.purpose==="test"||!hasCurrentReadingFile(this.app,s.source.path))continue;
 			for(const n of s.nodes) if(n.question || n.content) add(s.title,n.title || "带读提问",s.source.path,[n.question,n.content].filter(Boolean).join("\n"),true,false,async()=>{
 				await workspace.repository.transact(s.id,draft=>{draft.ui.selectedId=n.id;});
 				await this.plugin.activateLearningSpace({kind:"document",reading:{sessionId:s.id}});

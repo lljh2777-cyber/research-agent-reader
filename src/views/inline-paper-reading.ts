@@ -2,8 +2,6 @@ import { isAnnotationFile } from "../runtime/library-directories";
 import { renderReadingCitations } from "./reading-citations";
 import { Component, MarkdownRenderer, Notice } from "obsidian";
 import { type AnnotationService, readAnnotationRecords } from "../annotations/annotation-service";
-import { onExternalAnnotationChange, readAnnotationDocument } from "../annotations/document-store";
-import { isClipperPath } from "../library/clipper";
 import type { AnnotationRecord, AnnotationSelection } from "../annotations/types";
 import { hasPersonalAnnotation } from "../annotations/colors";
 import { annotationDisplayText, revealMarkdownRange } from "../annotations/markdown-selection";
@@ -103,7 +101,6 @@ export class InlinePaperReading {
 		const { key, aliases } = await this.canonical();
 		this.key = key;
 		this.paths = [this.doc.files.en.path, this.doc.files["zh-CN"].path, key, key.replace(/\/paper\.md$/, "/paper.zh-CN.md"), ...aliases];
-		const externalPaths = aliases.length ? [] : [...new Set(this.paths.filter(isClipperPath))];
 		await this.workspace.ready();
 		if (this.signal.aborted) return;
 		const current = this.session;
@@ -127,19 +124,12 @@ export class InlinePaperReading {
 				if (typeof meta === "string" && !this.paths.some(p => meta === p || meta === p.replace(/\.md$/,""))) continue;
 				add(await app.vault.cachedRead(f), f.path);
 			}
-			for (const source of externalPaths) {
-				if (this.signal.aborted || version !== revision) return;
-				const path = await this.annotations.articleAnnotationPath(source);
-				const raw = await readAnnotationDocument(app, path);
-				if (raw !== null) add(raw, path);
-			}
 			if (!this.signal.aborted && version === revision) { this.notes=notes; this.render(true); }
 		};
 		const reload = () => { void loadNotes().catch(e => {if (!this.signal.aborted) new Notice(String(e));}); };
 		const changed = (f: {path:string}) => { if(isAnnotationFile(app, f.path)) {window.clearTimeout(timer); timer=window.setTimeout(reload,200);} };
 		const refs = [app.vault.on("create",changed),app.vault.on("modify",changed),app.vault.on("delete",changed)];
-		const offExternal = onExternalAnnotationChange(app, path => changed({ path }));
-		this.signal.addEventListener("abort",()=>{unsub();offExternal();window.clearTimeout(timer);refs.forEach(r=>app.vault.offref(r));},{once:true});
+		this.signal.addEventListener("abort",()=>{unsub();window.clearTimeout(timer);refs.forEach(r=>app.vault.offref(r));},{once:true});
 		this.render(true);
 		await loadNotes();
 		if (current?.ui.inlineFocusId && this.selected === current.ui.inlineFocusId) {

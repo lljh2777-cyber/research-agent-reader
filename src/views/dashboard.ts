@@ -10,6 +10,7 @@ import { serializeActionRequest } from "../runtime/action-request";
 import type { DashboardProcessEvent, DashboardProcessResult, ExecutionConfig, PluginHost, TaskRun } from "../types/contracts";
 import type { ReadingEntry } from "../reading/entry";
 import { recentReading, readingTitle } from "../reading/catalog";
+import { clipperDirectory, hasCurrentReadingFile } from "../library/clipper";
 import type { ReadingWorkspaceService } from "../reading/workspace";
 import { dashboardTaskTitle } from "../services/dashboard-presentation";
 import { renderIngestProgress } from "./ingest-progress";
@@ -89,6 +90,9 @@ export class DashboardView extends ItemView {
 			const reading = this.plugin.getReadingWorkspace?.();
 			if (!reading) return;
 			await reading.ready();
+			if (Object.keys(this.plugin.settings.clipperProgress).length || [...reading.repository.sessions.values()].some(s => s.source.path.startsWith("@paper-clipper/"))) {
+				await clipperDirectory(this.app)?.ensureIndex();
+			}
 			if (!this.resume || this.resume !== mount) return;
 			this.reading = reading;
 			this.unsubscribeReading = reading.repository.subscribe(() => this.refreshResume());
@@ -169,6 +173,7 @@ export class DashboardView extends ItemView {
 		if (!button || !this.resumeTitle) return;
 		let latest: ResumeEntry | undefined;
 		for (const [key, progress] of Object.entries(this.plugin.settings.clipperProgress || {})) {
+			if (!hasCurrentReadingFile(this.app, "@paper-clipper/" + key + "/paper.md")) continue;
 			const time = Date.parse(progress?.date);
 			if (progress?.title && time > (latest?.time || 0)) {
 				const layout = progress.layout === "bilingual" || (!progress.layout && progress.position) ? "中英对照"
@@ -201,6 +206,7 @@ export class DashboardView extends ItemView {
 		}
 		if (this.reading) {
 			for (const session of recentReading(this.reading.repository.sessions.values(), "reading", false, "paper")) {
+				if (!hasCurrentReadingFile(this.app, session.source.path)) continue;
 				const time = Date.parse(session.lastOpenedAt || session.updatedAt);
 				if (time > (latest?.time || 0)) latest = {
 					title: readingTitle(session), time,

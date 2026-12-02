@@ -636,7 +636,7 @@ export class AnnotationService {
 	async getExcerptStatus(record: AnnotationRecord): Promise<string> {
 		if (record.pdfExcerpt) return pdfExcerptStatus(this.app, record);
 		try { await verifyBilingual(this.app, record); } catch (error) { return String(error instanceof Error ? error.message : error); }
-		if (isClipperPath(record.sourcePath)) return excerptMatches(record, await this.sourceText(record.sourcePath)) ? "外部原文与保存版本一致" : "外部原文版本已变化，保留历史摘录";
+		if (isClipperPath(record.sourcePath)) return excerptMatches(record, await this.sourceText(record.sourcePath)) ? "原文与保存版本一致" : "原文版本已变化，保留历史摘录";
 		const file = this.app.vault.getAbstractFileByPath(record.sourcePath);
 		if (!(file instanceof TFile)) return "原文已缺失；保留历史摘录，需复查";
 		return excerptMatches(record, await this.app.vault.read(file)) ? "当前 Markdown 文本与保存时一致；未据此核验 PDF、图片或科学结论" : "原文版本已变化；保留历史摘录，需复查";
@@ -1472,7 +1472,6 @@ export class AnnotationService {
 		const source = this.app.vault.getAbstractFileByPath(record.sourcePath);
 		if (!isClipperPath(record.sourcePath) && !(source instanceof TFile)) throw new Error("原文已缺失，请先核对来源");
 		const path = await this.articleAnnotationPath(record.sourcePath);
-		if (isClipperPath(path)) await requireClipper(this.app).annotationFilename(path);
 		const current = await readAnnotationDocument(this.app, path);
 		if (current !== null) {
 			const target = { ...record, annotationPath: path };
