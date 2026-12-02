@@ -160,7 +160,7 @@ const runtimeSettingsSource = fs.readFileSync(
 	"utf8",
 );
 for (const settingsPage of [
-	'renderSettingsHome(content)',
+	'renderLibrarySettings(content)',
 	'renderRuntimeSettings(content)',
 	'renderMineruSettings(content)',
 	'renderReaderSettings(content)',
@@ -195,8 +195,8 @@ assert.ok(
 	"destructive task-history pruning must require a discrete selection, not fire on intermediate text input",
 );
 assert.ok(
-	settingsSource.includes('setIcon(arrow, "chevron-right")')
-		&& settingsSource.includes('"aria-label": "返回设置首页"'),
+	settingsSource.includes('setIcon(link.createSpan(), "chevron-right")')
+		&& settingsSource.includes('back.onclick = () => this.navigateSettings(category.page)'),
 	"settings should retain forward and back navigation affordances",
 );
 assert.ok(

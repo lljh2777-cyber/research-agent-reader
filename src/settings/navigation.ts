@@ -1,62 +1,61 @@
-/** Navigation metadata only: no credentials, model requests or settings writes. */
-export type SettingsCategory = "reading" | "connections" | "knowledge" | "system";
-export type SettingsFilter = SettingsCategory | "common" | "all";
-export type SettingsPage = "home" | "reader" | "annotations" | "tasks" | "direct-api"
-	| "codex" | "claude" | "opencode" | "retrieval" | "mineru" | "runtime" | "data" | "obsidian-cli" | "fulltext";
+/** Labels and destinations only. Searching never needs to construct a settings form. */
+export type SettingsCategory = "reading" | "knowledge" | "connections" | "system";
+export type SettingsPage = "reader" | "library" | "direct-api" | "data" | "annotations"
+	| "fulltext" | "mineru" | "retrieval" | "codex" | "claude" | "opencode" | "tasks" | "runtime" | "obsidian-cli";
 
-export interface SettingsEntry {
-	page: Exclude<SettingsPage, "home">;
+export const SETTINGS_CATEGORIES: Array<{ id: SettingsCategory; label: string; page: SettingsPage }> = [
+	{ id: "reading", label: "阅读与批注", page: "reader" },
+	{ id: "knowledge", label: "文献与知识库", page: "library" },
+	{ id: "connections", label: "AI 与模型", page: "direct-api" },
+	{ id: "system", label: "高级与数据", page: "data" },
+];
+
+interface SettingsEntry {
+	page: SettingsPage;
 	category: SettingsCategory;
 	title: string;
-	description: string;
-	icon: string;
 	keywords: string;
-	common?: boolean;
+	/** Visible setting names, optionally followed by search aliases after a pipe. */
+	options: string[];
 }
 
-export const SETTINGS_CATEGORIES: Array<{ id: SettingsCategory; label: string }> = [
-	{ id: "reading", label: "阅读与批注" },
-	{ id: "connections", label: "模型与连接" },
-	{ id: "knowledge", label: "文献与知识库" },
-	{ id: "system", label: "系统与数据" },
-];
-
 export const SETTINGS_ENTRIES: SettingsEntry[] = [
-	{ page:"fulltext",category:"knowledge",title:"全文来源",icon:"download",description:"PMC PDF、Unpaywall 开放来源回退与联系邮箱。",keywords:"DOI PMID PMCID PDF 全文 获取 下载 邮箱 email OA Unpaywall PMC" },
-	{ page: "reader", category: "reading", title: "文献阅读器", icon: "book-open-text", common: true,
-		description: "手动选择文件，组成 Markdown／PDF 或英文／中文双栏。", keywords: "PDF Markdown MinerU article.md 缩放 栏宽 跟随 版面框 双语 英文 中文 译文 联动 同步 bilingual 手动 右键 打开方式 拆分" },
-	{ page: "direct-api", category: "connections", title: "Direct API", icon: "plug-zap", common: true,
-		description: "为深读、问答和 Agent 配置模型服务。", keywords: "AI 助手 LLM Provider OpenAI OpenRouter API Key 密钥 凭据 SecretStorage endpoint 联网 Tavily 超时 文献入库" },
-	{ page: "annotations", category: "reading", title: "批注", icon: "message-square-text", common: true,
-		description: "标注颜色的含义和 AI 解释设置。", keywords: "颜色 含义 色块 高亮 注释 划选 AI 后端 推理 速度 输出 token 联网" },
-	{ page: "retrieval", category: "knowledge", title: "知识库检索", icon: "search", common: true,
-		description: "检索方式、向量索引与结果预览。", keywords: "embedding rerank BGE bge-m3 bge-reranker-v2-m3 硅基流动 siliconflow 凭据 密钥 语义 混合 来源 维护 整理 修订" },
-	{ page: "mineru", category: "knowledge", title: "文献解析", icon: "file-scan", common: true,
-		description: "MinerU 服务与文献入库的解析参数。", keywords: "PDF OCR article.md Markdown 转换 MinerU token 认证 CLI 私有服务" },
-	{ page: "data", category: "system", title: "数据与诊断", icon: "database-zap", common: true,
-		description: "历史保留、笔记目录与诊断信息。", keywords: "导出 学习 会话 存储 保存 清理 重置 维护 日志" },
-	{ page: "tasks", category: "reading", title: "任务默认策略", icon: "sliders-horizontal",
-		description: "为各类任务选择默认后端与模型。", keywords: "PDF 深读 推理 速度 查询 策略 操作" },
-	{ page: "codex", category: "connections", title: "Codex CLI", icon: "bot",
-		description: "本地 Codex 的配置来源、模型与连接。", keywords: "OpenAI CC Switch CCSwitch 推理 速度 PDF 深读" },
-	{ page: "claude", category: "connections", title: "Claude Code", icon: "sparkles",
-		description: "本地 Claude 的配置来源、模型与连接。", keywords: "Anthropic CC Switch CCSwitch 推理" },
-	{ page: "opencode", category: "connections", title: "OpenCode", icon: "braces",
-		description: "本地 OpenCode 的配置来源与模型发现。", keywords: "Zen CC Switch CCSwitch 推理" },
-	{ page: "runtime", category: "system", title: "工具链与运行环境", icon: "terminal",
-		description: "本地可执行文件、工具包与任务超时。", keywords: "Codex Claude OpenCode CLI Python R 路径 目录 安装 Toolkit" },
-	{ page: "obsidian-cli", category: "system", title: "Obsidian CLI", icon: "square-terminal",
-		description: "外部自动化与开发调试的可选连接。", keywords: "命令行 可执行文件 诊断 回归" },
+	{ page: "reader", category: "reading", title: "阅读与批注", keywords: "PDF Markdown 英文 中文 双语 阅读器", options: [
+		"默认 PDF 缩放", "双语双栏默认联动|滚动 同步", "进入双栏时的组合", "双语英文栏宽度", "Markdown 栏宽度", "原始 PDF 跟随正文页",
+		"图片与图注跟随正文图", "默认显示版面框", "PDF 渲染质量", "摘录颜色含义|色块 高亮", "批注快捷键|划选", "批注解释模型",
+	] },
+	{ page: "library", category: "knowledge", title: "文献目录", keywords: "入库 管理 扫描 初始化 整理", options: [
+		"库内文献目录", "知识笔记目录", "Paper Clipper 文献目录|外部 库外 剪藏", "问答笔记目录", "手动体检", "导出 Wiki 知识页|OKF",
+	] },
+	{ page: "fulltext", category: "knowledge", title: "开放全文来源", keywords: "DOI PMID PMCID PDF 下载 OA PMC", options: ["启用 Unpaywall 回退", "Unpaywall 联系邮箱|email"] },
+	{ page: "mineru", category: "knowledge", title: "MinerU 文献解析", keywords: "PDF OCR article.md Markdown 转换", options: [
+		"MinerU 可执行文件", "MinerU API Token|凭据 密钥", "服务类型", "MinerU 私有服务地址", "认证来源", "CLI 可用性检查", "解析模型", "文档语言", "默认附带原 PDF", "扫描件 OCR", "识别公式与表格", "提取超时（秒）", "初步文章 Wiki 来源", "每次确认远程上传",
+	] },
+	{ page: "retrieval", category: "knowledge", title: "知识笔记检索与索引", keywords: "知识库 向量", options: [
+		"检索模式|混合 关键词", "硅基流动凭据|密钥 siliconflow", "检索模型|embedding rerank BGE", "本地向量索引", "片段检索预览",
+	] },
+	{ page: "direct-api", category: "connections", title: "模型连接", keywords: "Direct API provider AI OpenAI", options: [
+		"模型连接|添加连接", "默认批注配置|批注 AI 解释", "全文带读使用的模型", "库内问答使用的模型", "配置名称", "供应商类型", "API Key / 凭据|密钥 SecretStorage", "API Base URL|endpoint", "选择模型", "获取可用模型", "模型能力", "视觉输入", "测试连接", "联网搜索", "请求超时", "Direct API 超时（秒）", "Tavily API Key|密钥", "每个搜索词的结果数", "搜索超时（秒）", "最大工具循环轮数", "单轮输出 Token 上限",
+	] },
+	{ page: "annotations", category: "connections", title: "批注解释参数", keywords: "AI 注释", options: ["默认批注配置", "批注联网|原生搜索", "浅层联网解释", "联网时间上限", "搜索深度", "最大输出 Token"] },
+	{ page: "codex", category: "connections", title: "Codex CLI", keywords: "CC Switch OpenAI", options: ["配置来源", "全局默认模型", "全局默认推理强度"] },
+	{ page: "claude", category: "connections", title: "Claude Code", keywords: "CC Switch Anthropic", options: ["配置来源", "模型覆盖", "默认推理强度", "查询图片"] },
+	{ page: "opencode", category: "connections", title: "OpenCode", keywords: "CC Switch Zen", options: ["配置来源", "默认模型", "模型覆盖", "默认推理强度"] },
+	{ page: "data", category: "system", title: "历史与诊断", keywords: "数据 系统", options: ["任务历史保留数量", "知识库查询会话保留数量", "每个查询会话保留消息数", "脱敏诊断", "清理本地历史|重置"] },
+	{ page: "tasks", category: "system", title: "任务默认策略", keywords: "Agent 执行 流程", options: ["默认运行方式", "默认执行后端", "模型覆盖", "默认推理强度", "默认速度", "新对话默认检索模式", "新对话默认后端"] },
+	{ page: "runtime", category: "system", title: "工具链与运行环境", keywords: "本地 CLI 路径 安装", options: ["可选工具包项目目录|Toolkit", "Python 可执行文件", "Codex 可执行文件", "Claude Code 可执行文件", "OpenCode 可执行文件", "任务超时（分钟）"] },
+	{ page: "obsidian-cli", category: "system", title: "Obsidian CLI", keywords: "命令行 外部自动化 调试", options: ["Obsidian CLI 可执行文件", "当前 Vault", "最小连接测试"] },
 ];
 
-export function filterSettingsEntries(filter: SettingsFilter, query: string): SettingsEntry[] {
-	const terms = query.normalize("NFKC").toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-	return SETTINGS_ENTRIES.filter((entry) => {
-		// Searching always covers every page, even when the common filter is selected.
-		if (terms.length) {
-			const text = `${entry.title} ${entry.description} ${entry.keywords}`.normalize("NFKC").toLocaleLowerCase();
-			return terms.every((term) => text.includes(term));
-		}
-		return filter === "all" || (filter === "common" ? entry.common : entry.category === filter);
+export function searchSettings(query: string): Array<{ entry: SettingsEntry; label: string }> {
+	const normalize = (text: string) => text.normalize("NFKC").toLowerCase().trim();
+	const terms = normalize(query).split(/\s+/).filter(Boolean);
+	if (!terms.length) return [];
+	const matches = (text: string) => terms.every(term => normalize(text).includes(term));
+	return SETTINGS_ENTRIES.flatMap(entry => {
+		const context = entry.title + " " + entry.keywords;
+		const rows = entry.options.filter(option => matches(context + " " + option) && terms.some(term => normalize(option).includes(term)));
+		if (matches(entry.title) || !rows.length && matches(context)) return [{ entry, label: entry.title }];
+		return rows.map(option => ({ entry, label: option.split("|")[0] }));
 	});
 }

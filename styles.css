@@ -5860,7 +5860,7 @@ body.agent-dashboard-mineru-resizing {
 .reading-outline-label small { color: var(--text-muted); font-size: var(--font-ui-smaller); font-weight: normal; line-height: 1.5; }
 .reading-outline > button:disabled { opacity: 1; color: var(--reading-muted); }
 
-/* Settings workspace: feature discovery first, detailed controls on demand. */
+/* Settings workspace */
 .agent-dashboard-settings {
 	container: rar-settings / inline-size;
 	--rar-settings-accent: #32745f;
@@ -5871,12 +5871,9 @@ body.agent-dashboard-mineru-resizing {
 .theme-dark .agent-dashboard-settings { --rar-settings-accent: #9bc8b6; --rar-settings-accent-text: #183c2e; }
 .agent-dashboard-settings button.mod-cta { background: var(--rar-settings-accent); color: var(--rar-settings-accent-text); }
 .agent-dashboard-settings .rar-settings-content { width: 100%; max-width: 1040px; margin: 0 auto; padding-bottom: 28px; }
-.rar-settings-hero { display: flex; align-items: center; gap: 18px; padding: 12px 0 28px; }
-.rar-settings-mark { display: grid; place-items: center; width: 58px; height: 64px; flex: none; border: 1px solid color-mix(in srgb, var(--rar-settings-accent) 20%, transparent); border-radius: 16px; color: var(--rar-settings-accent); background: var(--rar-settings-tint); }
-.rar-settings-mark svg { width: 28px; height: 28px; }
-.rar-settings-eyebrow { color: var(--text-muted); font-size: 12px; letter-spacing: .035em; }
-.rar-settings-hero h2 { margin: 4px 0; font-size: 26px; font-weight: 650; letter-spacing: .02em; }
-.rar-settings-hero p { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.6; }
+.rar-settings-top { display: flex; gap: 24px; align-items: center; justify-content: space-between; }
+.rar-settings-top h2 { margin: 0; font-size: var(--h2-size); }
+.rar-settings-top .rar-settings-search { flex: 0 1 320px; min-width: 0; }
 .rar-settings-search { display: flex; align-items: center; gap: 10px; padding: 0 14px; min-height: 44px; border: 1px solid var(--background-modifier-border); border-radius: 9px; background: var(--background-secondary); }
 .rar-settings-search > span { display: flex; color: var(--text-faint); }
 .rar-settings-search svg { width: 17px; height: 17px; }
@@ -5888,46 +5885,35 @@ body.agent-dashboard-mineru-resizing {
 .agent-dashboard-settings .rar-settings-filters button { height: 32px; padding: 0 13px; box-shadow: none; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-muted); font-size: 12px; }
 .agent-dashboard-settings .rar-settings-filters button:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 .agent-dashboard-settings .rar-settings-filters button[aria-pressed="true"] { background: var(--rar-settings-tint); color: var(--rar-settings-accent); border-color: color-mix(in srgb, var(--rar-settings-accent) 20%, transparent); font-weight: 600; }
-.rar-settings-results-heading { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 12px; }
-.rar-settings-results-heading h3 { margin: 0; font-size: 13px; font-weight: 600; }
-.rar-settings-results-heading > span { font-size: 12px; color: var(--text-faint); }
-.rar-settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.agent-dashboard-settings button.rar-settings-card {
-	display: grid; grid-template-columns: 36px minmax(0, 1fr) 14px; align-content: start; align-items: start; column-gap: 12px; row-gap: 18px;
-	width: 100%; height: auto; min-height: 140px; padding: 18px 18px 12px; text-align: left; white-space: normal;
-	border: 1px solid var(--background-modifier-border); border-radius: 10px; box-shadow: none; background: var(--background-primary); color: var(--text-normal);
-	transition: border-color 140ms ease, background-color 140ms ease;
+.rar-settings-body, .rar-settings-results { padding-top: 12px; }
+.rar-settings-content [hidden] { display: none !important; }
+.agent-dashboard-settings button.rar-settings-link {
+	display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; height: auto;
+	min-height: 42px; padding: 8px 4px; box-shadow: none; border: 0; border-bottom: 1px solid var(--background-modifier-border);
+	background: transparent; color: var(--text-normal); text-align: start; white-space: normal;
 }
-.agent-dashboard-settings button.rar-settings-card:hover { background: var(--rar-settings-tint); border-color: color-mix(in srgb, var(--rar-settings-accent) 45%, var(--background-modifier-border)); }
-.agent-dashboard-settings :is(.rar-settings-card, .rar-settings-filters button, summary, .rar-settings-text-link):focus-visible { outline: 2px solid var(--rar-settings-accent); outline-offset: 3px; }
-.rar-settings-card-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; background: var(--rar-settings-tint); color: var(--rar-settings-accent); }
-.rar-settings-card-icon svg { width: 19px; height: 19px; }
-.rar-settings-card-copy { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.rar-settings-card-copy strong { font-size: 14px; font-weight: 600; line-height: 1.4; }
-.rar-settings-card-copy > span { color: var(--text-muted); font-size: 12px; line-height: 1.6; }
-.rar-settings-card-arrow { padding-top: 4px; color: var(--text-faint); }
-.rar-settings-card-arrow svg { width: 14px; height: 14px; }
-.rar-settings-card-footer { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--background-modifier-border); padding-top: 10px; min-width: 0; font-size: 11px; line-height: 1.5; }
-.rar-settings-card-category { flex: none; color: var(--text-faint); }
-.rar-settings-card-status { color: var(--text-muted); margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rar-settings-card-status.is-ok { color: var(--rar-settings-accent); }
-.rar-settings-more { margin-top: 18px; }
-.rar-settings-more > summary { padding: 12px 0; color: var(--text-muted); font-size: 12px; cursor: pointer; }
-.rar-settings-more[open] > summary { margin-bottom: 8px; }
-.rar-settings-empty { padding: 36px 20px; border: 1px dashed var(--background-modifier-border); border-radius: 10px; text-align: center; font-size: 13px; }
-.rar-settings-empty p { color: var(--text-muted); }
-.rar-settings-note { display: flex; gap: 8px; align-items: flex-start; margin-top: 24px; color: var(--text-muted); font-size: 12px; line-height: 1.7; }
-.rar-settings-note > span:first-child { display: flex; flex: none; padding-top: 3px; }
-.rar-settings-note svg { width: 14px; height: 14px; }
+.agent-dashboard-settings button.rar-settings-link:hover { background: var(--background-modifier-hover); }
+.rar-settings-link small, .rar-settings-link svg { color: var(--text-muted); }
+.rar-settings-link svg { width: 16px; height: 16px; }
+.rar-reading-rule { color: var(--text-muted); font-size: var(--font-ui-small); margin: 4px 0 10px; }
+.rar-settings-palette { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr)); gap: 8px; }
+.agent-dashboard-settings .rar-settings-palette .setting-item {
+	display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 8px;
+	border: 1px solid var(--background-modifier-border); border-radius: 6px;
+}
+.agent-dashboard-settings .rar-settings-palette .setting-item-info { margin: 0; }
+.agent-dashboard-settings .rar-settings-palette .setting-item-control { max-width: 100%; }
+.agent-dashboard-settings .rar-settings-palette input { width: 100%; min-width: 0; }
+.agent-dashboard-settings .rar-palette-actions { padding: 8px 0; border-top: 0; }
+.agent-dashboard-settings .rar-settings-body .setting-item:focus-visible, .agent-dashboard-settings button:focus-visible {
+	outline: 2px solid var(--rar-settings-accent); outline-offset: -2px;
+}
 .agent-dashboard-settings .agent-dashboard-settings-page-header { max-width: none; padding: 0 0 22px; margin: 0 0 8px; border-bottom: 1px solid var(--background-modifier-border); }
 .agent-dashboard-settings .agent-dashboard-settings-page-header h2 { margin-top: 22px; font-size: 23px; line-height: 1.4; }
 .agent-dashboard-settings .agent-dashboard-settings-page-header h2:focus { outline: none; }
 .agent-dashboard-settings .agent-dashboard-settings-page-header p { max-width: 820px; margin-top: 8px; font-size: 13px; line-height: 1.7; }
-.rar-settings-breadcrumb { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.rar-settings-breadcrumb-category { padding-left: 12px; border-left: 1px solid var(--background-modifier-border); font-size: 12px; color: var(--text-faint); }
-.rar-settings-breadcrumb select { margin-left: auto; max-width: 200px; min-width: 0; font-size: 12px; }
 .agent-dashboard-settings .rar-settings-text-link { display: inline-flex; height: auto; margin-top: 12px; padding: 0; background: transparent; border: 0; box-shadow: none; color: var(--rar-settings-accent); font-size: 12px; }
-.agent-dashboard-settings .rar-settings-content > .setting-item,
+.agent-dashboard-settings .rar-settings-body > .setting-item,
 .agent-dashboard-settings .agent-dashboard-provider-form,
 .agent-dashboard-settings .agent-dashboard-settings-section { max-width: none; }
 .agent-dashboard-settings .setting-item { gap: 20px; padding: 16px 0; margin-bottom: 0; border-radius: 0; background: transparent; }
@@ -5952,19 +5938,12 @@ body.agent-dashboard-mineru-resizing {
 .rar-settings-disclosure-body > .agent-dashboard-settings-section:first-child { margin-top: 16px; }
 .rar-settings-disclosure-body > .setting-item:first-child { border-top: 0; }
 @container rar-settings (max-width: 650px) {
-	.rar-settings-grid { grid-template-columns: minmax(0, 1fr); }
-	.agent-dashboard-settings button.rar-settings-card { min-height: 124px; padding: 16px; row-gap: 14px; }
-	.rar-settings-hero { gap: 12px; }
-	.rar-settings-mark { width: 44px; height: 52px; border-radius: 12px; }
-	.rar-settings-hero h2 { font-size: 23px; }
-	.rar-settings-breadcrumb-category { display: none; }
-	.rar-settings-breadcrumb select { max-width: 50%; }
+	.rar-settings-top { gap: 12px; }
+	.rar-settings-top .rar-settings-search { flex: 0 1 210px; }
+	.rar-settings-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 	.agent-dashboard-settings .setting-item { flex-direction: column; align-items: stretch; gap: 10px; }
 	.agent-dashboard-settings .setting-item-control { max-width: 100%; justify-content: flex-start; }
 	.agent-dashboard-settings .setting-item-control :is(input[type="text"], input[type="password"], textarea) { width: 100%; min-width: 0; }
-}
-@media (prefers-reduced-motion: reduce) {
-	.agent-dashboard-settings button.rar-settings-card { transition: none; }
 }
 
 /* Research dashboard and topic learning */

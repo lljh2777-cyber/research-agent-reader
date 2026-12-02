@@ -71,6 +71,7 @@ import type {
 interface SettingsPluginHost extends PluginHost {
 	paperProfileId(id?: string, annotation?: boolean): string;
 	configureClipper(root: string): Promise<void>;
+	openLibraryManagement(): void;
 	openMaintenanceAction(id: "vault-lint" | "okf-export"): Promise<void>;
 	getAnnotationCliDiscovery(backend: AnnotationCliBackend): AnnotationCliDiscovery | null;
 	refreshAnnotationCliDiscovery(backend: AnnotationCliBackend): Promise<AnnotationCliDiscovery>;
@@ -99,16 +100,13 @@ interface SettingsPluginHost extends PluginHost {
 	buildDiagnosticsSummary(): string;
 }
 
-import { SETTINGS_CATEGORIES, SETTINGS_ENTRIES, filterSettingsEntries,
-	type SettingsEntry, type SettingsFilter, type SettingsPage } from "./navigation";
+import { SETTINGS_CATEGORIES, SETTINGS_ENTRIES, searchSettings, type SettingsPage } from "./navigation";
 
 export class AgentDashboardSettingTab extends PluginSettingTab {
 	declare plugin: Plugin & SettingsPluginHost;
-	private activePage: SettingsPage = "home";
-	private renderedPage: SettingsPage = "home";
-	private homeFilter: SettingsFilter = "common";
+	private activePage: SettingsPage = "reader";
+	private renderedPage: SettingsPage = "reader";
 	private homeQuery = "";
-	private homeExpanded = false;
 	private pageScroll = new Map<SettingsPage, number>();
 	private disclosureState = new Map<string, boolean>();
 	private retrievalUnsubscribe?: () => void;
@@ -129,8 +127,13 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		containerEl.empty();
 		containerEl.addClass("agent-dashboard-settings");
 		containerEl.dataset.settingsPage = this.activePage;
-		const content = containerEl.createDiv({ cls: "rar-settings-content" });
+		const shell = containerEl.createDiv({ cls: "rar-settings-content" });
+		const content = containerEl.ownerDocument.createElement("div");
+		content.className = "rar-settings-body";
+		this.renderSettingsNavigation(shell, content);
+		shell.appendChild(content);
 		switch (this.activePage) {
+			case "library": this.renderLibrarySettings(content); break;
 			case "fulltext": this.renderFulltextSettings(content); break;
 			case "retrieval": this.renderKnowledgeRetrieval(content); break;
 			case "runtime":
@@ -166,13 +169,19 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			case "direct-api":
 				this.renderDirectApiSettings(content);
 				break;
-			default:
-				this.renderSettingsHome(content);
+		}
+		const category = SETTINGS_CATEGORIES.find(item => item.page === this.activePage);
+		if (category) {
+			for (const entry of SETTINGS_ENTRIES.filter(item => item.category === category.id && item.page !== category.page)) {
+				const link = content.createEl("button", { cls: "rar-settings-link", text: entry.title, attr: { type: "button" } });
+				setIcon(link.createSpan(), "chevron-right");
+				link.onclick = () => this.navigateSettings(entry.page);
+			}
 		}
 		containerEl.scrollTop = this.pageScroll.get(this.activePage) || 0;
 		this.renderedPage = this.activePage;
-		if (!samePage && this.activePage !== "home") {
-			content.querySelector<HTMLElement>("h2")?.focus({ preventScroll: true });
+		if (!samePage) {
+			(content.querySelector<HTMLElement>("h2") ?? shell.querySelector<HTMLElement>("[aria-pressed=true]"))?.focus({ preventScroll: true });
 		}
 	}
 
@@ -186,13 +195,24 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			try {const value=email.trim()?contactEmail(email):"";this.plugin.settings.fulltextUnpaywallEmail=value;await this.plugin.saveSettings();status.setText("联系邮箱已保存，新查询将使用此配置");}catch{status.setText("邮箱格式无效或保存失败，请检查后重试");}
 		}));
 	}
-	navigateSettings(page: SettingsPage): void {
-		const previous = this.activePage;
-		this.activePage = page;
+	navigateSettings(page: SettingsPage | "home", label?: string): void {
+		this.homeQuery = "";
+		this.activePage = page === "home" ? "reader" : page;
 		this.display();
-		if (page === "home") {
-			this.containerEl.querySelector<HTMLElement>(`[data-settings-target="${previous}"]`)?.focus({ preventScroll: true });
+		if (!label) return;
+		const rows = this.containerEl.querySelectorAll<HTMLElement>(".setting-item-name, h3");
+		const name = Array.from(rows).find(el => el.textContent === label);
+		if (!name) {
+			new Notice("请先选择适用的连接或服务，才能调整此项设置。");
+			return;
 		}
+		const row = name.closest<HTMLElement>(".setting-item") ?? name;
+		for (let parent = row.parentElement; parent; parent = parent.parentElement) {
+			if (parent.matches("details")) (parent as HTMLDetailsElement).open = true;
+		}
+		row.tabIndex = -1;
+		row.focus({ preventScroll: true });
+		row.scrollIntoView({ block: "center" });
 	}
 
 
@@ -237,92 +257,45 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		const unsubscribe = this.retrievalUnsubscribe; this.retrievalUnsubscribe = () => { unsubscribe?.(); controller?.abort(); };
 		void service.inspect().catch((error) => { if (container.isConnected) detail.setText(String(error)); });
 	}
-	private renderSettingsHome(containerEl: HTMLElement): void {
-		const hero = containerEl.createDiv({ cls: "rar-settings-hero" });
-		const mark = hero.createSpan({ cls: "rar-settings-mark" }); setIcon(mark, "book-open-text");
-		const intro = hero.createDiv();
-		intro.createDiv({ cls: "rar-settings-eyebrow", text: "Research Agent Reader" });
-		intro.createEl("h2", { text: "设置", attr: { tabindex: "-1" } });
-		intro.createEl("p", { text: "从阅读习惯到 AI 连接，按需配置你的研究空间。" });
-
-		const searchBar = containerEl.createDiv({ cls: "rar-settings-search" });
-		setIcon(searchBar.createSpan(), "search");
-		const input = searchBar.createEl("input", { type: "search", attr: {
-			placeholder: "搜索设置，如模型、密钥、PDF、导出…", "aria-label": "搜索全部设置",
-		} });
+	private renderSettingsNavigation(shell: HTMLElement, body: HTMLElement): void {
+		const header = shell.createDiv("rar-settings-top");
+		header.createEl("h2", { text: "设置" });
+		const bar = header.createDiv("rar-settings-search");
+		setIcon(bar.createSpan(), "search");
+		const input = bar.createEl("input", { type: "search", attr: { placeholder: "搜索插件设置…", "aria-label": "搜索全部设置" } });
 		input.value = this.homeQuery;
-		const clear = searchBar.createEl("button", { text: "清除", attr: { type: "button", "aria-label": "清除设置搜索" } });
-		const filters = containerEl.createDiv({ cls: "rar-settings-filters", attr: { "aria-label": "设置分类", role: "group" } });
-		const choices: Array<{ id: SettingsFilter; label: string }> = [
-			{ id: "common", label: "常用" }, ...SETTINGS_CATEGORIES, { id: "all", label: "全部" },
-		];
-		for (const choice of choices) {
-			const button = filters.createEl("button", { text: choice.label, attr: { type: "button", "data-filter": choice.id } });
-			button.addEventListener("click", () => {
-				this.homeFilter = choice.id; this.homeQuery = ""; input.value = ""; renderResults();
-			});
+		const clear = bar.createEl("button", { text: "清除", attr: { type: "button", "aria-label": "清除设置搜索" } });
+		const filters = shell.createDiv({ cls: "rar-settings-filters", attr: { role: "group", "aria-label": "设置分类" } });
+		const active = SETTINGS_ENTRIES.find(entry => entry.page === this.activePage)!;
+		for (const category of SETTINGS_CATEGORIES) {
+			const button = filters.createEl("button", { text: category.label, attr: { type: "button", "data-filter": category.id, "aria-pressed": String(active.category === category.id) } });
+			button.onclick = () => this.navigateSettings(category.page);
 		}
-		const results = containerEl.createDiv({ cls: "rar-settings-results" });
-		const renderResults = () => {
-			results.empty(); clear.hidden = !this.homeQuery;
-			filters.querySelectorAll<HTMLButtonElement>("button").forEach((button) => {
-				button.setAttribute("aria-pressed", String(!this.homeQuery.trim() && button.dataset.filter === this.homeFilter));
-			});
-			const entries = filterSettingsEntries(this.homeFilter, this.homeQuery);
-			const heading = results.createDiv({ cls: "rar-settings-results-heading" });
-			heading.createEl("h3", { text: this.homeQuery.trim() ? "搜索结果" : choices.find(c => c.id === this.homeFilter)!.label + "设置" });
-			heading.createSpan({ text: `${entries.length} 项`, attr: { role: "status", "aria-live": "polite" } });
-			if (entries.length) {
-				const grid = results.createDiv({ cls: "rar-settings-grid" });
-				entries.forEach((entry) => this.createSettingsNavigationItem(grid, entry));
-			} else {
-				const empty = results.createDiv({ cls: "rar-settings-empty" });
-				empty.createEl("strong", { text: "没有找到对应设置" });
-				empty.createEl("p", { text: "试试功能名称，或清除搜索查看全部分类。" });
-			}
-			if (this.homeFilter === "common" && !this.homeQuery.trim()) {
-				const more = results.createEl("details", { cls: "rar-settings-more" }); more.open = this.homeExpanded;
-				more.createEl("summary", { text: "更多设置 · CLI 连接、任务策略与运行环境" });
-				more.addEventListener("toggle", () => { if (more.isConnected) this.homeExpanded = more.open; });
-				const grid = more.createDiv({ cls: "rar-settings-grid" });
-				SETTINGS_ENTRIES.filter(e => !e.common).forEach(e => this.createSettingsNavigationItem(grid, e));
+		const results = shell.createDiv("rar-settings-results");
+		const update = () => {
+			this.homeQuery = input.value;
+			const searching = Boolean(input.value.trim());
+			results.empty();
+			results.hidden = clear.hidden = !searching;
+			body.hidden = searching;
+			if (!searching) return;
+			const hits = searchSettings(input.value);
+			results.createEl("p", { cls: "setting-item-description", text: hits.length ? `找到 ${hits.length} 项设置` : "没有找到对应设置", attr: { role: "status" } });
+			for (const { entry, label } of hits) {
+				const button = results.createEl("button", { cls: "rar-settings-link", attr: { type: "button" } });
+				button.createSpan({ text: label });
+				button.createEl("small", { text: SETTINGS_CATEGORIES.find(item => item.id === entry.category)!.label });
+				button.onclick = () => this.navigateSettings(entry.page, label === entry.title ? undefined : label);
 			}
 		};
-		input.addEventListener("input", () => { this.homeQuery = input.value; renderResults(); });
-		input.addEventListener("keydown", (event) => {
-			if (event.key === "Escape" && input.value) { event.preventDefault(); event.stopPropagation(); this.homeQuery = ""; input.value = ""; renderResults(); }
-		});
-		clear.addEventListener("click", () => { this.homeQuery = ""; input.value = ""; renderResults(); input.focus(); });
-		renderResults();
-		const note = containerEl.createDiv({ cls: "rar-settings-note" });
-		setIcon(note.createSpan(), "info");
-		note.createSpan({ text: "PDF 交互深读的后端、模型与讲解偏好，在阅读会话中选择；阅读器本身开箱即用。" });
-	}
-
-	private settingsStatus(page: SettingsEntry["page"]): { text: string; tone?: "ok" | "muted" | "warn" } {
-		const s = this.plugin.settings;
-		switch (page) {
-			case "reader": return { text: s.readerMarkdownFolders.length ? `${s.readerMarkdownFolders.length} 个接管目录` : "未设置接管目录" };
-			case "direct-api": {
-				const active = s.providerProfiles.find(p => p.id === s.activeProviderId);
-				return active ? { text: `${active.lastTest?.ok ? "已验证" : "已选择"} · ${active.model || active.name}`, tone: active.lastTest?.ok ? "ok" : "muted" }
-					: { text: s.providerProfiles.length ? `${s.providerProfiles.length} 个配置 · 待选择并验证` : "添加模型服务", tone: "muted" };
-			}
-			case "annotations": {
-				const id = s.annotationBackendId || "auto";
-				return { text: id === "auto" ? "自动选择后端" : `当前后端 · ${id === "codebuddy" ? "CodeBuddy" : id === "qoderclicn" ? "Qoder CLI CN" : isCliBackendId(id) ? getCliBackendLabel(id) : s.providerProfiles.find(p => p.id === id)?.name || "待重新选择"}` };
-			}
-			case "retrieval": return { text: s.knowledgeRetrievalMode === "lexical" ? "关键词检索" : `${s.knowledgeRetrievalMode === "hybrid" ? "混合检索" : "关键词＋重排"}${s.knowledgeSecretId ? " · 已指定凭据" : " · 待配置凭据"}` };
-			case "mineru": return { text: `${s.mineruServiceMode === "private" ? "私有服务" : "官方服务"} · ${s.mineruDefaultModel.toUpperCase()}` };
-			case "data": return { text: `任务保留 ${s.taskHistoryLimit} 条 · 查询保留 ${s.querySessionLimit} 个会话` };
-			case "tasks": return { text: `${CONFIGURABLE_ACTION_IDS.length} 类任务` };
-			case "runtime": return { text: s.toolkitRoot ? "已指定工具包目录" : "按需配置本地工具" };
-			case "obsidian-cli": return { text: describeCliExecutable("obsidian", s.obsidianCliExecutable).found ? "已检测到程序" : "可选 · 未检测到程序" };
-			default: {
-				const id: CliBackendId = page === "codex" ? "codex-cli" : page === "claude" ? "claude-code" : "opencode";
-				return { text: this.plugin.isCliBackendAvailable(id) ? "已检测到程序 · 可进入测试" : "可选 · 未检测到程序" };
-			}
-		}
+		clear.onclick = () => { input.value = ""; update(); input.focus(); };
+		input.oninput = update;
+		input.onkeydown = event => {
+			if (event.isComposing) return;
+			if (event.key === "Enter" && !results.hidden) { event.preventDefault(); results.querySelector("button")?.click(); }
+			if (event.key === "Escape" && !results.hidden) { event.stopPropagation(); event.preventDefault(); clear.click(); }
+		};
+		update();
 	}
 
 	/**
@@ -821,22 +794,106 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 				}));
 	}
 
-	private renderReaderSettings(containerEl: HTMLElement): void {
-		this.createSettingsPageHeader(
-			containerEl,
-			"文献阅读器",
-			"右键任意 Markdown／PDF 文件，或在内容页右上角选择“选择阅读方式”，再选择另一份文件。双栏在同一标签内显示，不限制目录与文件名。已保存的阅读状态优先。",
-			true,
-		);
-		let directory = this.plugin.settings.clipperDirectory;
-		new Setting(containerEl).setName("Paper Clipper 文献目录").setDesc("默认在当前库的一级论文文件夹中查找 paper.md，并读取对应译文和配图。论文存放在库外时，可指定目录；清空后保存即可恢复自动识别。")
-			.addText(text => text.setValue(directory).setPlaceholder("自动使用当前库").onChange(value => { directory = value.trim(); }))
-			.addButton(button => button.setButtonText("保存目录").onClick(async () => {
-				try { await this.plugin.configureClipper(directory); new Notice(directory ? "已使用指定文献目录" : "已恢复自动识别当前库"); } catch (error) { new Notice(String(error)); }
+	private renderLibrarySettings(containerEl: HTMLElement): void {
+		const { libraryDirectories, clipperDirectory } = this.plugin.settings;
+		new Setting(containerEl).setName("库内文献目录").setDesc(libraryDirectories?.papers || "文献")
+			.addButton(button => button.setButtonText("管理文献库").onClick(() => {
+				(this.app as App & { setting?: { close(): void } }).setting?.close();
+				this.plugin.openLibraryManagement();
 			}));
+		new Setting(containerEl).setName("知识笔记目录").setDesc(libraryDirectories?.notes || "wiki");
+		let directory = clipperDirectory;
+		const source = new Setting(containerEl).setName("Paper Clipper 文献目录")
+			.setDesc("论文在库外时填写完整路径。留空使用库内文献目录。")
+			.addText(text => text.setValue(directory).setPlaceholder("使用库内文献目录").onChange(value => { directory = value.trim(); }))
+			.addButton(button => button.setButtonText("保存目录").onClick(async () => {
+				button.setDisabled(true);
+				try { await this.plugin.configureClipper(directory); status.setText(directory ? "已保存文献目录" : "已使用库内文献目录"); }
+				catch (error) { status.setText(String(error)); }
+				finally { button.setDisabled(false); }
+			}));
+		const status = source.descEl.createDiv({ attr: { role: "status" } });
+		const more = this.createSettingsDisclosure(containerEl, "library-notes", "问答笔记、体检与导出", "");
+		let notesDirectory = this.plugin.settings.queryNotesFolder;
+		const notesRow = new Setting(more).setName("问答笔记目录").setDesc("相对于当前库，留空使用 wiki/qa。")
+			.addText(text => text.setPlaceholder("wiki/qa").setValue(notesDirectory).onChange(value => { notesDirectory = value.trim(); }))
+			.addButton(button => button.setButtonText("保存目录").onClick(async () => {
+				const value = notesDirectory.replace(/\\/g, "/");
+				if (/^(?:\/|[A-Za-z]:)/.test(value) || value.split("/").includes("..")) { notesStatus.setText("请输入库内相对目录"); return; }
+				const previous = this.plugin.settings.queryNotesFolder;
+				button.setDisabled(true);
+				this.plugin.settings.queryNotesFolder = value;
+				try { await this.plugin.saveSettings(); notesStatus.setText("已保存问答笔记目录"); }
+				catch { this.plugin.settings.queryNotesFolder = previous; notesStatus.setText("保存失败，请重试"); }
+				finally { button.setDisabled(false); }
+			}));
+		const notesStatus = notesRow.descEl.createDiv({ attr: { role: "status" } });
+
+		this.createProviderSectionHeader(
+			more,
+			"维护与导出",
+			"核心范围由项目契约固定，避免用户设置造成原文包污染或跨目录链接冲突。",
+		);
+		new Setting(more).setName("手动体检").setDesc("检查知识页的链接和属性，完成后查看报告和具体发现。")
+			.addButton(button => button.setButtonText("运行只读体检").onClick(() => this.plugin.openMaintenanceAction("vault-lint")));
+		new Setting(more).setName("导出 Wiki 知识页").setDesc("将 Wiki 知识页导出为 OKF 包。外部目录中的论文、译文和配图保存在原处。")
+			.addButton(button => button.setButtonText("导出 OKF").onClick(() => this.plugin.openMaintenanceAction("okf-export")));
+		new Setting(more)
+			.setName("体检范围")
+			.setDesc("内置只读体检检查 wiki/ 与 Vault 顶层 Markdown。papers/、Clippings/ 不参与断链、孤立页、属性和内容检查，仅检查跨根链接边界；papers/、wiki/、Clippings/ 三个主目录之间禁止创建 Obsidian 或 Markdown 链接。核心规则不可关闭。");
+	}
+
+	private renderReaderSettings(containerEl: HTMLElement): void {
+		containerEl.createEl("p", { cls: "rar-reading-rule", text: "首次单栏阅读，依次打开可用的中文 MD、英文 MD 或 PDF。续读时恢复上次的布局和位置。" });
 		new Setting(containerEl)
-			.setName("默认双栏模式")
-			.setDesc("单份 Markdown 在文献阅读器中的初始布局。双栏文件可通过菜单手动选择；已有配对资料仍可沿用双语默认值。打开普通文件不自动接管标签。")
+			.setName("默认 PDF 缩放")
+			.setDesc("可选 40%–400%，100% 为适合宽度。")
+			.addSlider(slider => {
+				slider.setLimits(40, 400, 10);
+				slider.setDisplayFormat?.(value => value + "%");
+				slider.setValue(Math.round(this.plugin.settings.mineruReaderPdfZoom * 100)).onChange(async percent => {
+					this.plugin.settings.mineruReaderPdfZoom = percent / 100;
+					await this.plugin.saveSettings();
+				});
+			});
+		new Setting(containerEl)
+			.setName("双语双栏默认联动")
+			.setDesc("有配对段落时，两栏同步滚动。续读沿用这篇文献的设置。")
+			.addToggle((toggle) => toggle
+				.setValue(this.plugin.settings.mineruReaderBilingualLinked)
+				.onChange(async (value) => {
+					this.plugin.settings.mineruReaderBilingualLinked = value;
+					await this.plugin.saveSettings();
+				}));
+		this.renderAnnotationColorSettings(containerEl);
+		new Setting(containerEl)
+			.setName("批注快捷键")
+			.setDesc("为「批注所选文字」绑定快捷键，也可以直接使用选区旁的批注按钮。")
+			.addButton((button) => button
+				.setButtonText("打开快捷键设置")
+				.onClick(() => {
+					const settingRoot = (this.app as unknown as {
+						setting?: {
+							open?: () => void;
+							openTabById?: (id: string) => void;
+						};
+					}).setting;
+					try {
+						settingRoot?.open?.();
+						settingRoot?.openTabById?.("hotkeys");
+						new Notice("在快捷键列表中搜索「批注所选文字」进行绑定");
+					} catch {
+						new Notice("请手动前往 设置 → 快捷键，搜索「批注所选文字」绑定");
+					}
+				}));
+		const profile = this.plugin.getProviderProfile(this.plugin.paperProfileId(undefined, true));
+		new Setting(containerEl).setName("批注解释模型")
+			.setDesc(profile?.lastTest?.ok ? profile.name + " · " + profile.model : "尚无可用的已验证模型")
+			.addButton(button => button.setButtonText("更换").onClick(() => this.navigateSettings("direct-api", "默认批注配置")));
+		const more = this.createSettingsDisclosure(containerEl, "reader-layout", "双栏布局与 PDF 显示", "");
+		new Setting(more)
+			.setName("进入双栏时的组合")
+			.setDesc("适用于文献阅读器中的 Markdown 对照阅读。续读沿用这篇文献的布局。")
 			.addDropdown((dropdown) => dropdown
 				.addOption("pdf", "正文＋原始 PDF")
 				.addOption("visuals", "正文＋图片与图注")
@@ -846,17 +903,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.mineruReaderDefaultMode = value === "bilingual" ? "bilingual" : value === "visuals" ? "visuals" : "pdf";
 					await this.plugin.saveSettings();
 				}));
-		new Setting(containerEl).setName("英文／中文双栏").setHeading();
-		new Setting(containerEl)
-			.setName("双语双栏默认联动")
-			.setDesc("首次打开手动双栏或双语对照时默认联动。有可靠配对时按段落联动。没有段落对应时，两栏独立滚动。续读沿用已保存状态。")
-			.addToggle((toggle) => toggle
-				.setValue(this.plugin.settings.mineruReaderBilingualLinked)
-				.onChange(async (value) => {
-					this.plugin.settings.mineruReaderBilingualLinked = value;
-					await this.plugin.saveSettings();
-				}));
-		new Setting(containerEl)
+		new Setting(more)
 			.setName("双语英文栏宽度")
 			.setDesc("英文／中文双栏中左侧英文的初始比例，范围 30%–70%；50% 表示两栏等宽。阅读器中的拖动与续读状态独立保存。")
 			.addSlider((slider) => slider
@@ -867,8 +914,8 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.mineruReaderBilingualSplitRatio = Math.max(0.3, Math.min(0.7, value));
 					await this.plugin.saveSettings();
 				}));
-		new Setting(containerEl).setName("正文＋图文／PDF 双栏").setHeading();
-		new Setting(containerEl)
+		new Setting(more).setName("正文＋图文／PDF 双栏").setHeading();
+		new Setting(more)
 			.setName("原始 PDF 跟随正文页")
 			.setDesc("新阅读器默认根据左侧正文最上方内容同步到对应 PDF 页。")
 			.addToggle((toggle) => toggle
@@ -877,7 +924,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.mineruReaderFollowPdfReading = value;
 					await this.plugin.saveSettings();
 				}));
-		new Setting(containerEl)
+		new Setting(more)
 			.setName("图片与图注跟随正文图")
 			.setDesc("新阅读器默认根据正文图锚点切换右侧图片。")
 			.addToggle((toggle) => toggle
@@ -886,7 +933,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.mineruReaderFollowVisualReading = value;
 					await this.plugin.saveSettings();
 				}));
-		new Setting(containerEl)
+		new Setting(more)
 			.setName("默认显示版面框")
 			.setDesc("在原始 PDF 上显示 MinerU 文本、图像和图注定位框。")
 			.addToggle((toggle) => toggle
@@ -895,18 +942,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.mineruReaderShowLayoutBoxes = value;
 					await this.plugin.saveSettings();
 				}));
-		new Setting(containerEl)
-			.setName("默认 PDF 缩放")
-			.setDesc("40%–400%；100% 表示适合宽度基准。")
-			.addSlider((slider) => slider
-				.setLimits(0.4, 2, 0.1)
-				.setDynamicTooltip()
-				.setValue(this.plugin.settings.mineruReaderPdfZoom)
-				.onChange(async (value) => {
-					this.plugin.settings.mineruReaderPdfZoom = Math.max(0.4, Math.min(4, value));
-					await this.plugin.saveSettings();
-				}));
-		new Setting(containerEl)
+		new Setting(more)
 			.setName("Markdown 栏宽度")
 			.setDesc("图文／PDF 双栏中左侧 Markdown 的初始比例，范围 42%–78%；英文／中文使用上方独立的英文栏宽度。")
 			.addSlider((slider) => slider
@@ -917,7 +953,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.mineruReaderSplitRatio = Math.max(0.42, Math.min(0.78, value));
 					await this.plugin.saveSettings();
 				}));
-		new Setting(containerEl)
+		new Setting(more)
 			.setName("PDF 渲染质量")
 			.setDesc("高清模式提高 Canvas 像素密度，文字和图表更清晰，但占用更多显存。")
 			.addDropdown((dropdown) => dropdown
@@ -928,9 +964,6 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.mineruReaderRenderQuality = value === "high" ? "high" : "standard";
 					await this.plugin.saveSettings();
 				}));
-		new Setting(containerEl)
-			.setName("图像重建策略")
-			.setDesc("当前保持代码规则的保守策略：只自动采用具有版面证据且通过契约验证的重建结果。原始正则和坐标阈值不开放，避免降低泛化能力。")
 	}
 
 	private getActionDefault(actionId: string): ActionExecutionDefault {
@@ -1152,37 +1185,6 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					this.plugin.settings.queryMessageLimit = Math.max(10, Math.min(100, parsed));
 					await this.plugin.saveSettings();
 				}));
-
-		this.createProviderSectionHeader(
-			containerEl,
-			"知识库问答笔记",
-			"此目录用于知识库查询的回答笔记。PDF 交互深读的学习笔记仍导出至 wiki/qa/。",
-		);
-		new Setting(containerEl)
-			.setName("笔记目录")
-			.setDesc("Vault 相对目录，默认 wiki/qa。留空时回退到默认值，路径不会超出当前 Vault。")
-			.addText((text) =>
-				text
-					.setPlaceholder("wiki/qa")
-					.setValue(this.plugin.settings.queryNotesFolder)
-					.onChange(async (value) => {
-						this.plugin.settings.queryNotesFolder = value.trim();
-						await this.plugin.saveSettings();
-					})
-			);
-
-		this.createProviderSectionHeader(
-			containerEl,
-			"维护与导出",
-			"核心范围由项目契约固定，避免用户设置造成原文包污染或跨目录链接冲突。",
-		);
-		new Setting(containerEl).setName("手动体检").setDesc("检查知识页的链接和属性，完成后查看报告和具体发现。")
-			.addButton(button => button.setButtonText("运行只读体检").onClick(() => this.plugin.openMaintenanceAction("vault-lint")));
-		new Setting(containerEl).setName("导出 Wiki 知识页").setDesc("将 Wiki 知识页导出为 OKF 包。外部目录中的论文、译文和配图保存在原处。")
-			.addButton(button => button.setButtonText("导出 OKF").onClick(() => this.plugin.openMaintenanceAction("okf-export")));
-		new Setting(containerEl)
-			.setName("体检范围")
-			.setDesc("内置只读体检检查 wiki/ 与 Vault 顶层 Markdown。papers/、Clippings/ 不参与断链、孤立页、属性和内容检查，仅检查跨根链接边界；papers/、wiki/、Clippings/ 三个主目录之间禁止创建 Obsidian 或 Markdown 链接。核心规则不可关闭。");
 
 		const cleanupOptions = this.createSettingsDisclosure(containerEl, "data-cleanup", "清理本地历史", "仅在需要重置或释放空间时展开");
 		new Setting(cleanupOptions)
@@ -1544,12 +1546,13 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 	}
 
 	private renderAnnotationColorSettings(containerEl: HTMLElement): void {
-		this.createProviderSectionHeader(containerEl, "颜色含义", "批注色块悬停时显示含义。留空沿用该颜色的默认值。");
+		this.createProviderSectionHeader(containerEl, "摘录颜色含义");
+		const palette = containerEl.createDiv("rar-settings-palette");
 		const settings = this.plugin.settings;
 		const inputs = new Map<AnnotationColor, HTMLInputElement>();
 		for (const color of Object.keys(ANNOTATION_COLORS) as AnnotationColor[]) {
 			const name = ANNOTATION_COLORS[color];
-			const row = new Setting(containerEl).setName(name);
+			const row = new Setting(palette).setName(name);
 			row.nameEl.addClass("rar-annotation-meaning-label");
 			row.nameEl.dataset.color = color;
 			row.addText(text => {
@@ -1560,6 +1563,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			});
 		}
 		const actions = new Setting(containerEl);
+		actions.settingEl.addClass("rar-palette-actions");
 		const persist = async (meanings: AnnotationColorMeanings) => {
 			const previous = settings.annotationColorMeanings;
 			const buttons = actions.controlEl.querySelectorAll("button");
@@ -1585,35 +1589,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		}));
 	}
 
-	private renderAnnotationSettings(containerEl: HTMLElement): void {
-		this.createSettingsPageHeader(
-			containerEl,
-			"批注",
-			"设置颜色含义、划选入口和 AI 解释。",
-			true,
-		);
-		new Setting(containerEl)
-			.setName("划选批注入口")
-			.setDesc("默认入口：在任意 Markdown 视图（阅读器、阅读模式、实时预览）划选文字，点击选区旁的浮动「批注」圆标即可打开批注面板。也可以为「批注所选文字」命令绑定自定义快捷键（如 Shift+S），划选后按键打开同一面板。")
-			.addButton((button) => button
-				.setButtonText("打开快捷键设置")
-				.onClick(() => {
-					const settingRoot = (this.app as unknown as {
-						setting?: {
-							open?: () => void;
-							openTabById?: (id: string) => void;
-						};
-					}).setting;
-					try {
-						settingRoot?.open?.();
-						settingRoot?.openTabById?.("hotkeys");
-						new Notice("在快捷键列表中搜索「批注所选文字」进行绑定");
-					} catch {
-						new Notice("请手动前往 设置 → 快捷键，搜索「批注所选文字」绑定");
-					}
-				}));
-		this.renderAnnotationColorSettings(containerEl);
-		this.createProviderSectionHeader(containerEl, "AI 解释");
+	private renderAnnotationModelChoice(containerEl: HTMLElement): ProviderProfile | undefined {
 		const verifiedProfiles = this.plugin.settings.providerProfiles.filter(
 			(profile) => profile.lastTest?.ok,
 		);
@@ -1626,18 +1602,35 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		};
 		const defaultId = this.plugin.paperProfileId(backendId,true);
 		const profile = verifiedProfiles.find(p=>p.id===defaultId);
-		new Setting(containerEl).setName("默认批注配置").addDropdown(drop => {
-			drop.addOption("auto","共用默认 API");
-			for (const item of verifiedProfiles) drop.addOption(item.id,item.name+" · "+item.model);
-			drop.setValue(verifiedProfiles.some(p=>p.id===backendId) ? backendId : "auto").onChange(selectBackend);
-		});
+		new Setting(containerEl).setName("默认批注配置")
+			.setDesc(profile ? profile.name + " · " + profile.model : "请先测试模型连接")
+			.addDropdown(drop => {
+				drop.addOption("auto", "共用默认 API");
+				for (const item of verifiedProfiles) drop.addOption(item.id, item.name + " · " + item.model);
+				const configured = this.plugin.getProviderProfile(backendId);
+				if (configured && !configured.lastTest?.ok) drop.addOption(backendId, configured.name + " · 待验证");
+				drop.setValue(configured ? backendId : "auto").onChange(selectBackend);
+			});
+		return profile;
+	}
+
+	private renderAnnotationSettings(containerEl: HTMLElement): void {
+		this.createSettingsPageHeader(
+			containerEl,
+			"批注",
+			"选择解释使用的模型，调整联网和回答长度。",
+			true,
+		);
+
+		const profile = this.renderAnnotationModelChoice(containerEl);
+		const defaultId = this.plugin.paperProfileId(undefined, true);
 		if (profile?.type === "openai" && supportsGptAnnotations(profile.model)) {
 			new Setting(containerEl).setName("批注联网").setDesc("可在批注弹窗为本次提问开启 GPT 原生搜索。");
 		} else this.renderAnnotationWebSearchSettings(containerEl,defaultId);
 		if (!profile) {
 			new Setting(containerEl)
 				.setName("配置不可用")
-				.setDesc("所选 Direct API 未通过连接测试，请重新测试或选择其他配置。");
+				.setDesc("请在「AI 与模型」中添加或测试模型连接。");
 			return;
 		}
 		this.createProviderSectionHeader(
@@ -1653,8 +1646,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					.setButtonText("编辑配置")
 					.onClick(() => {
 						this.plugin.providerEditorProfileId = profile.id;
-						this.activePage = "direct-api";
-						this.display();
+						this.navigateSettings("direct-api", "配置名称");
 					})
 			);
 		this.renderAnnotationTokenSetting(containerEl, true);
@@ -1967,33 +1959,11 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 	}
 
 	private renderDirectApiSettings(containerEl: HTMLElement): void {
-		this.createSettingsPageHeader(
-			containerEl,
-			"Direct API · 模型与连接",
-			"配置一次，供 PDF 交互深读、知识库问答、批注与轻量 Agent 选用。先填写连接信息，再选择模型并测试。",
-			true,
-		);
-		this.createProviderSectionHeader(
-			containerEl,
-			"Direct API 配置",
-			"先选择已有配置或新建配置，再按页面顺序填写供应商、凭据、endpoint 和模型。",
-		);
 		const profiles = this.plugin.settings.providerProfiles;
-		for (const [scene, label] of [["reading", "全文带读"], ["query", "库内问答"]] as const) {
-			new Setting(containerEl).setName(label + "使用的模型").addDropdown(drop => {
-				if (scene === "reading") drop.addOption("", "共用批注 API");
-				else drop.addOption("", "共用默认模型");
-				for (const profile of profiles.filter(item => item.lastTest?.ok)) drop.addOption(profile.id, profile.name + " · " + profile.model);
-				drop.setValue((scene === "reading" && this.plugin.settings.sceneProfiles.reading === "codex-cli" ? "" : this.plugin.settings.sceneProfiles[scene]) || "").onChange(async id => {
-					this.plugin.settings.sceneProfiles[scene] = id;
-					await this.plugin.saveSettings();
-				});
-			});
-		}
 		const selectedProfile = this.getEditorProviderProfile();
 		const profileSetting = new Setting(containerEl)
-			.setName("配置")
-			.setDesc(profiles.length ? "切换当前编辑的供应商配置。" : "尚未创建 Direct API 配置。");
+			.setName("模型连接")
+			.setDesc(selectedProfile ? `${selectedProfile.model || "待选择模型"} · ${selectedProfile.lastTest?.ok ? "已验证" : selectedProfile.lastTest ? "上次测试失败" : "待测试"}` : "添加连接后即可选择模型并测试。");
 		profileSetting.addDropdown((dropdown) => {
 			if (!profiles.length) dropdown.addOption("", "尚未创建");
 			profiles.forEach((profile) => {
@@ -2009,17 +1979,38 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		});
 		profileSetting.addButton((button) =>
 			button
-				.setButtonText("新增配置")
+				.setButtonText("添加连接")
 				.onClick(async () => {
 					const profile = makeProviderProfile("openai");
 					this.plugin.settings.providerProfiles.push(profile);
 					this.plugin.providerEditorProfileId = profile.id;
 					await this.plugin.saveSettings();
-					this.display();
+					this.navigateSettings("direct-api", "配置名称");
 				})
 		);
-		if (selectedProfile) {
-			profileSetting.addButton((button) =>
+		profileSetting.settingEl.addClass("agent-dashboard-provider-manager");
+
+		if (!this.app.secretStorage || typeof SecretComponent !== "function") {
+			const warning = containerEl.createDiv({ cls: "agent-dashboard-provider-warning" });
+			warning.createEl("strong", { text: "SecretStorage 不可用" });
+			warning.createEl("span", {
+				text: "请升级 Obsidian。插件不会回退到 data.json 明文保存 API Key。",
+			});
+		}
+
+		if (!selectedProfile) {
+			const empty = containerEl.createDiv({ cls: "agent-dashboard-provider-empty" });
+			const icon = empty.createSpan();
+			setIcon(icon, "plug-zap");
+			const copy = empty.createDiv();
+			copy.createEl("strong", { text: "尚无模型连接" });
+			copy.createEl("span", {
+				text: "创建后依次填写供应商、SecretStorage 凭据和 endpoint，再获取模型并测试连接。",
+			});
+		} else {
+			const editor = this.createSettingsDisclosure(containerEl, "api-editor", "编辑连接与凭据", selectedProfile.name);
+			this.renderProviderProfile(editor, selectedProfile);
+			new Setting(editor).setName("移除连接").addButton((button) =>
 				button
 					.setButtonText("移除当前")
 					.setWarning()
@@ -2038,27 +2029,18 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					})
 			);
 		}
-		profileSetting.settingEl.addClass("agent-dashboard-provider-manager");
-
-		if (!this.app.secretStorage || typeof SecretComponent !== "function") {
-			const warning = containerEl.createDiv({ cls: "agent-dashboard-provider-warning" });
-			warning.createEl("strong", { text: "SecretStorage 不可用" });
-			warning.createEl("span", {
-				text: "请升级 Obsidian。插件不会回退到 data.json 明文保存 API Key。",
+		this.createProviderSectionHeader(containerEl, "功能使用的模型");
+		this.renderAnnotationModelChoice(containerEl);
+		for (const [scene, label] of [["reading", "全文带读"], ["query", "库内问答"]] as const) {
+			new Setting(containerEl).setName(label + "使用的模型").addDropdown(drop => {
+				if (scene === "reading") drop.addOption("", "共用批注 API");
+				else drop.addOption("", "共用默认模型");
+				for (const profile of profiles.filter(item => item.lastTest?.ok)) drop.addOption(profile.id, profile.name + " · " + profile.model);
+				drop.setValue((scene === "reading" && this.plugin.settings.sceneProfiles.reading === "codex-cli" ? "" : this.plugin.settings.sceneProfiles[scene]) || "").onChange(async id => {
+					this.plugin.settings.sceneProfiles[scene] = id;
+					await this.plugin.saveSettings();
+				});
 			});
-		}
-
-		if (!selectedProfile) {
-			const empty = containerEl.createDiv({ cls: "agent-dashboard-provider-empty" });
-			const icon = empty.createSpan();
-			setIcon(icon, "plug-zap");
-			const copy = empty.createDiv();
-			copy.createEl("strong", { text: "从新增配置开始" });
-			copy.createEl("span", {
-				text: "创建后依次填写供应商、SecretStorage 凭据和 endpoint，再获取模型并测试连接。",
-			});
-		} else {
-			this.renderProviderProfile(containerEl, selectedProfile);
 		}
 		const requestOptions = this.createSettingsDisclosure(containerEl, "api-request", "请求参数", "高级 · 默认超时");
 		new Setting(requestOptions)
@@ -2160,20 +2142,12 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 	}
 
 	private createSettingsPageHeader(containerEl: HTMLElement, title: string, description: string, _showBack = false): void {
+		const entry = SETTINGS_ENTRIES.find(item => item.page === this.activePage)!;
+		const category = SETTINGS_CATEGORIES.find(item => item.id === entry.category)!;
+		if (category.page === this.activePage) return;
 		const header = containerEl.createDiv({ cls: "agent-dashboard-settings-page-header" });
-		const nav = header.createDiv({ cls: "rar-settings-breadcrumb" });
-		const back = nav.createEl("button", { cls: "agent-dashboard-settings-back", attr: { type: "button", "aria-label": "返回设置首页" } });
-		setIcon(back.createSpan(), "arrow-left"); back.createSpan({ text: "全部设置" });
-		back.addEventListener("click", () => this.navigateSettings("home"));
-		const entry = SETTINGS_ENTRIES.find(e => e.page === this.activePage);
-		nav.createSpan({ cls: "rar-settings-breadcrumb-category", text: SETTINGS_CATEGORIES.find(c => c.id === entry?.category)?.label || "设置" });
-		const jump = nav.createEl("select", { attr: { "aria-label": "切换设置页面" } });
-		for (const category of SETTINGS_CATEGORIES) {
-			const group = jump.createEl("optgroup", { attr: { label: category.label } });
-			SETTINGS_ENTRIES.filter(e => e.category === category.id).forEach(e => group.createEl("option", { text: e.title, value: e.page }));
-		}
-		jump.value = this.activePage;
-		jump.addEventListener("change", () => this.navigateSettings(jump.value as SettingsPage));
+		const back = header.createEl("button", { cls: "rar-settings-text-link", text: "‹ " + category.label, attr: { type: "button", "aria-label": "返回" + category.label } });
+		back.onclick = () => this.navigateSettings(category.page);
 		header.createEl("h2", { text: title, attr: { tabindex: "-1" } });
 		header.createEl("p", { text: description });
 		if (["codex", "claude", "opencode"].includes(this.activePage)) {
@@ -2186,24 +2160,9 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		const details = container.createEl("details", { cls: "rar-settings-disclosure", attr: { "data-disclosure": id } });
 		details.open = this.disclosureState.get(id) || false;
 		const summary = details.createEl("summary"); summary.createSpan({ text: title });
-		summary.createSpan({ cls: "rar-settings-disclosure-description", text: description });
+		if (description) summary.createSpan({ cls: "rar-settings-disclosure-description", text: description });
 		details.addEventListener("toggle", () => { if (details.isConnected) this.disclosureState.set(id, details.open); });
 		return details.createDiv({ cls: "rar-settings-disclosure-body" });
-	}
-
-	private createSettingsNavigationItem(containerEl: HTMLElement, entry: SettingsEntry): void {
-		const button = containerEl.createEl("button", { cls: "rar-settings-card", attr: {
-			type: "button", "aria-label": `打开${entry.title}设置`, "data-settings-target": entry.page,
-		} });
-		const icon = button.createSpan({ cls: "rar-settings-card-icon" }); setIcon(icon, entry.icon);
-		const copy = button.createDiv({ cls: "rar-settings-card-copy" });
-		copy.createEl("strong", { text: entry.title }); copy.createSpan({ text: entry.description });
-		const arrow = button.createSpan({ cls: "rar-settings-card-arrow" }); setIcon(arrow, "chevron-right");
-		const status = this.settingsStatus(entry.page);
-		const footer = button.createDiv({ cls: "rar-settings-card-footer" });
-		footer.createSpan({ cls: "rar-settings-card-category", text: SETTINGS_CATEGORIES.find(c => c.id === entry.category)!.label });
-		footer.createSpan({ cls: `rar-settings-card-status is-${status.tone || "muted"}`, text: status.text, attr: { title: status.text } });
-		button.addEventListener("click", () => this.navigateSettings(entry.page));
 	}
 
 	getEditorProviderProfile(): ProviderProfile | null {
