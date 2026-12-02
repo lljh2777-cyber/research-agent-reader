@@ -285,6 +285,7 @@ export class AnnotationPopover extends Component {
 		let generated: AnnotationExplanation | undefined;
 		let generating = false;
 		const footer = element.createDiv({ cls: "agent-annotation-footer" });
+		const dirtyHint = footer.createSpan({ cls: "agent-annotation-dirty-hint" });
 		const save = footer.createEl("button", { cls: "mod-cta", text: "保存", attr: { type: "button" } });
 		const refreshExplanation = () => {
 			if (!ai || !preview || !editAI) return;
@@ -323,6 +324,7 @@ export class AnnotationPopover extends Component {
 			const hasChanges = note.value !== (baseline?.manualText || "") || (ai?.value || "") !== (baseline?.aiText || "")
 				|| generated !== undefined;
 			element.dataset.dirty = String(hasChanges);
+			dirtyHint.setText(hasChanges ? "未保存更改 · Ctrl+Enter" : "");
 			const locked = this.saving || pending;
 			note.disabled = Boolean(locked);
 			if (ai) ai.disabled = Boolean(locked || generating || (!generated && !baseline?.aiText));
@@ -421,6 +423,11 @@ export class AnnotationPopover extends Component {
 		syncProfile();
 		const readGptChoices = (deep: boolean): GptChoices | undefined => gptPanel.hidden || !supportsGptAnnotations(model.value)
 			? undefined : { model: model.value, speed: speed.value, effort: deep ? expanded.value : brief.value, search: search.checked };
+		question?.addEventListener("keydown", event => {
+			if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+			event.preventDefault();
+			void explain(false);
+		});
 		generate?.addEventListener("click",()=>void explain(false)); expand?.addEventListener("click",()=>void explain(true));
 		const persistDraft = () => {
 			const draft: AnnotationDraft = { manualText: note.value, mark: "annotation" };

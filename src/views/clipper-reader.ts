@@ -94,18 +94,26 @@ export class ClipperReaderView extends ItemView {
 			this.layout = paper.bilingual ? this.layout ?? clipLayout(saved?.layout) ?? (saved?.position ? "bilingual" : "zh-CN") : "en";
 			const header = host.createDiv("rar-clip-header");
 			header.createEl("h2", { text: paper.title, attr: { title: paper.title } });
-			header.createEl("button", { text: "AI 带读全文" }).onclick = () => void this.plugin.startClippedReading(original).catch(e => new Notice(String(e)));
-			header.createEl("button", { text: "以本文开始学习" }).onclick = () => void this.plugin.startTopicFromSource(original).catch(e => new Notice(String(e)));
+			const controls = header.createDiv("rar-clip-controls");
+			let layoutButtons: Array<{ layout: ClipLayout; button: HTMLButtonElement }> = [];
+			if (paper.bilingual) {
+				const segmented = controls.createDiv({ cls: "rar-segmented", attr: { role: "group", "aria-label": "阅读方式" } });
+				for (const [value, text] of [["zh-CN", "中文"], ["en", "英文"], ["bilingual", "双语"]] as const) {
+					const btn = segmented.createEl("button", { text, attr: { type: "button", "data-clip-layout": value, "aria-pressed": String(value === this.layout) } });
+					btn.addEventListener("click", () => { void this.showLayout(value); }, { signal });
+					layoutButtons.push({ layout: value, button: btn });
+				}
+			}
+			const actions = controls.createDiv("rar-clip-actions");
+			const guideBtn = actions.createEl("button", { text: "AI 带读全文", attr: { type: "button" } });
+			guideBtn.onclick = () => void this.plugin.startClippedReading(original).catch(e => new Notice(String(e)));
+			const topicBtn = actions.createEl("button", { text: "以本文开始学习", attr: { type: "button" } });
+			topicBtn.onclick = () => void this.plugin.startTopicFromSource(original).catch(e => new Notice(String(e)));
 			const vault = (this.app.vault.adapter as {getBasePath?: () => string}).getBasePath?.();
 			const localPath = vault && clipperVaultFile(vault, dir.root, paper.folder, this.layout === "zh-CN" ? "paper.zh-CN.md" : "paper.md");
 			if (localPath && this.app.vault.getAbstractFileByPath(localPath)) {
-				header.createEl("button", { text: "选择对照文件…" }).onclick = () => this.plugin.chooseSplitReading(localPath, this.leaf);
-			}
-			if (paper.bilingual) {
-				const layouts = header.createEl("select", { attr: { "aria-label": "阅读方式" } });
-				for (const [value, text] of [["zh-CN", "中文 MD"], ["en", "英文 MD"], ["bilingual", "中英对照"]]) layouts.createEl("option", { value, text });
-				layouts.value = this.layout;
-				layouts.addEventListener("change", () => { const layout = clipLayout(layouts.value); if (layout) void this.showLayout(layout); }, { signal });
+				const splitBtn = actions.createEl("button", { text: "双栏对照…", attr: { type: "button", title: "选择对照文件…" } });
+				splitBtn.onclick = () => this.plugin.chooseSplitReading(localPath, this.leaf);
 			}
 			if (this.layout === "bilingual") {
 				const pairedHost = host.createDiv();
@@ -127,8 +135,8 @@ export class ClipperReaderView extends ItemView {
 					pairedHost.remove();
 					host.removeClass("rar-clip-paired");
 					this.layout = "en";
-					const selector = header.querySelector("select"); if (selector) selector.value = "en";
-					host.createEl("p", { text: "对照资料暂不可用，已打开英文原文。 " + String(error) });
+					for (const item of layoutButtons) item.button.setAttribute("aria-pressed", String(item.layout === "en"));
+					host.createEl("p", { cls: "rar-clip-fallback-notice", text: "对照资料暂不可用，已打开英文原文。 " + String(error) });
 				}
 			}
 			const language = this.layout === "zh-CN" ? "zh-CN" : "en";

@@ -80,8 +80,8 @@ export class ManualSplitReaderView extends ItemView {
 	}
 	private updateOrder(): void {
 		const reversed = this.state?.reversed === true, bar = this.contentEl.querySelector(".agent-split-tabs");
-		const left = bar?.querySelector('[data-split-file="left"]'), right = bar?.querySelector('[data-split-file="right"]'), swap = bar?.querySelector("[data-split-swap]"), exit = bar?.querySelector("[data-split-exit]");
-		if (left && right && swap && exit) bar!.append(...(reversed ? [right, swap, left, exit] : [left, swap, right, exit]));
+		const left = bar?.querySelector('[data-split-file="left"]'), right = bar?.querySelector('[data-split-file="right"]'), swap = bar?.querySelector("[data-split-swap]"), exit = bar?.querySelector("[data-split-exit]"), study = bar?.querySelector("[data-split-study]");
+		if (left && right && swap && exit) bar!.append(...(reversed ? [right, swap, left, exit] : [left, swap, right, exit]), ...(study ? [study] : []));
 		this.bilingual?.setReversed(reversed); this.applyPdfLayout?.();
 		(this.leaf as unknown as { updateHeader?: () => void }).updateHeader?.();
 	}
@@ -109,7 +109,7 @@ export class ManualSplitReaderView extends ItemView {
 		swap.addEventListener("click", () => { if (!swap.disabled) this.swap(); }, { signal });
 		const exit = bar.createEl("button", { text: "退出双栏", attr: { type: "button", "data-split-exit": "true" } });
 		exit.addEventListener("click", () => void this.host.openSplitSource(state.entry, this.leaf), { signal });
-		bar.createEl("button", { text: "以本文开始学习" }).addEventListener("click", () => {
+		bar.createEl("button", { text: "以本文开始学习", attr: { type: "button", "data-split-study": "true" } }).addEventListener("click", () => {
 			void this.host.startTopicFromSource(state.entry).catch(error => new Notice(String(error)));
 		}, { signal });
 		this.updateOrder();
@@ -171,7 +171,7 @@ export class ManualSplitReaderView extends ItemView {
 			const pane = panes.createEl("section", { cls: "agent-bilingual-pane", attr: { "aria-label": side === "left" ? "Markdown 正文" : "PDF 原文件", "data-split-side": side } });
 			const heading = pane.createDiv({ cls: "agent-bilingual-pane-heading" });
 			heading.createEl("strong", { text: side === "left" ? "Markdown 正文" : "PDF 原文件" });
-			const sync = heading.createEl("button", { text: "以本栏同步另一栏", attr: { type: "button", "data-split-sync": side } }); sync.addEventListener("click", () => { this.active = side; void synchronize(side); }, { signal });
+			const sync = heading.createEl("button", { text: "同步另一栏", attr: { type: "button", "data-split-sync": side, title: "以本栏同步另一栏" } }); sync.addEventListener("click", () => { this.active = side; void synchronize(side); }, { signal });
 			const annotate = heading.createEl("button", { text: "批注", attr: { type: "button", "data-split-annotate": side } }); annotate.addEventListener("mousedown", e => e.preventDefault(), { signal });
 			annotate.addEventListener("click", () => { const selection = document.defaultView?.getSelection(); if (!selection?.anchorNode || !scroller.contains(selection.anchorNode) || !selection.focusNode || !scroller.contains(selection.focusNode)) { message.setText("请先在本栏选择文字"); return; } void this.host.openSelectionAnnotation(); }, { signal });
 			const scroller = pane.createDiv({ cls: side === "left" ? "agent-bilingual-scroll markdown-reading-view" : "agent-bilingual-scroll agent-split-pdf-scroll", attr: { tabindex: "0" } });

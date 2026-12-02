@@ -454,20 +454,21 @@ export class MineruReaderView extends ItemView {
 			text: readerPackage.title,
 			attr: { title: readerPackage.title },
 		});
+		const controls = header.createDiv({ cls: "agent-dashboard-mineru-top-controls" });
 		if (readerPackage.sourceKind === "jats" && this.plugin.activateReadingWorkspace) {
-			const read = header.createEl("button", { text: "交互深读", attr: { "data-jats-action": "interactive" } });
+			const read = controls.createEl("button", { text: "交互深读", attr: { "data-jats-action": "interactive" } });
 			this.onWorkspaceEvent(read, "click", () => { void this.plugin.activateReadingWorkspace!({ domain: "paper", source: { kind: "structured", path: readerPackage.articlePath } }).catch(error => new Notice(String(error))); });
 		}
-		const layout = header.createEl("select", { cls: "agent-dashboard-reader-layout", attr: { "aria-label": "双栏阅读模式" } });
+		const layout = controls.createEl("select", { cls: "agent-dashboard-reader-layout", attr: { "aria-label": "双栏阅读模式" } });
 		layout.createEl("option", { value: "reference", text: "正文＋图文／PDF" });
 		const bilingual = layout.createEl("option", { value: "bilingual", text: "英文＋中文" });
 		bilingual.disabled = !isBilingualEntry(readerPackage.articlePath) && !this.plugin.chooseSplitReading;
 		if (!isBilingualEntry(readerPackage.articlePath)) bilingual.textContent = "英文＋中文（选择文件…）";
 		layout.value = this.readerState.bilingual ? "bilingual" : "reference";
 		this.onWorkspaceEvent(layout, "change", () => this.switchReaderLayout(layout.value === "bilingual"));
-		if (this.plugin.chooseSplitReading) { const choose = header.createEl("button", { text: "选择双栏文件…", attr: { type: "button" } }); this.onWorkspaceEvent(choose, "click", () => this.plugin.chooseSplitReading!(readerPackage.articlePath, this.leaf)); }
+		if (this.plugin.chooseSplitReading) { const choose = controls.createEl("button", { text: "选择双栏文件…", attr: { type: "button" } }); this.onWorkspaceEvent(choose, "click", () => this.plugin.chooseSplitReading!(readerPackage.articlePath, this.leaf)); }
 		if (readerPackage.sourceKind === "jats" && this.plugin.openJatsWiki) {
-			const wiki = header.createEl("button", { text: "论文笔记", attr: { "data-jats-action": "wiki" } });
+			const wiki = controls.createEl("button", { text: "论文笔记", attr: { "data-jats-action": "wiki" } });
 			this.onWorkspaceEvent(wiki, "click", () => { void this.plugin.openJatsWiki!(readerPackage.articlePath.split("/")[1]).catch(error => new Notice(String(error))); });
 		}
 	}

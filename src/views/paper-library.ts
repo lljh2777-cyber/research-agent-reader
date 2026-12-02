@@ -1,5 +1,5 @@
 import { LibraryAttentionList, type PendingCenterHost } from "./pending-center";
-import { FuzzySuggestModal, ItemView, Modal, type TFile, type WorkspaceLeaf } from "obsidian";
+import { FuzzySuggestModal, ItemView, Modal, setIcon, type TFile, type WorkspaceLeaf } from "obsidian";
 import { associationLabel, filterLibrary, LibraryBrowserController, libraryRowContext, paperStateLabel, sourceFormatLabel, type LibraryFilter } from "../library/browser";
 import type { LibraryReadResult } from "../library/reader";
 import type { LibraryObjectSummary, LibraryPaper } from "../library/types";
@@ -39,6 +39,8 @@ export class PaperLibraryView extends ItemView {
 	private attention?: LibraryAttentionList;
 	private filter: LibraryFilter | "attention" = "all";
 	private selectedKey = "";
+	private sidebarCollapsed = false;
+	private sidebarWidth = 320;
 	private topicSelection?: Set<string>;
 	private startTopic?: HTMLButtonElement;
 	private selectionAfterScan?: { kind: string; id: string };
@@ -46,6 +48,8 @@ export class PaperLibraryView extends ItemView {
 	private action?: AbortController;
 	private closed = false;
 	private message = "";
+	private body?: HTMLElement;
+	private filterButtons = new Map<LibraryFilter | "attention", HTMLButtonElement>();
 	private list?: HTMLElement;
 	private detail?: HTMLElement;
 	private status?: HTMLElement;
@@ -63,13 +67,15 @@ export class PaperLibraryView extends ItemView {
 	getViewType(): string { return PAPER_LIBRARY_VIEW_TYPE; }
 	getDisplayText(): string { return "文献库"; }
 	getIcon(): string { return "library-big"; }
-	getState(): Record<string, unknown> { return { query: this.query, filter: this.filter, selectedKey: this.selectedKey }; }
+	getState(): Record<string, unknown> { return { query: this.query, filter: this.filter, selectedKey: this.selectedKey, sidebarCollapsed: this.sidebarCollapsed, sidebarWidth: this.sidebarWidth }; }
 	async setState(raw: unknown): Promise<void> {
 		if (this.editingRecord) return;
 		const state = raw as Record<string, unknown> | undefined;
 		this.query = typeof state?.query === "string" ? state.query.slice(0, 500) : "";
 		this.filter = ["all", "sources", "metadata", "sessions", "issues", "attention"].includes(String(state?.filter)) ? state!.filter as typeof this.filter : "all";
 		this.selectedKey = typeof state?.selectedKey === "string" ? state.selectedKey.slice(0, 2048) : "";
+		this.sidebarCollapsed = state?.sidebarCollapsed === true;
+		this.sidebarWidth = typeof state?.sidebarWidth === "number" && Number.isFinite(state.sidebarWidth) ? Math.max(220, Math.min(540, Math.round(state.sidebarWidth))) : 320;
 		this.renderShell();
 	}
 	async onOpen(): Promise<void> {
@@ -111,12 +117,26 @@ export class PaperLibraryView extends ItemView {
 	private renderShell(): void {
 		if (this.closed) return;
 		this.attention?.dispose(); this.attention = undefined;
+		this.filterButtons.clear();
 		this.contentEl.empty(); this.contentEl.addClass("rar-library");
-		const header = this.contentEl.createDiv("rar-library-header"), heading = header.createDiv();
-		heading.createEl("h1", { text: "文献库" }); heading.createEl("p", { text: "找到资料，继续阅读，回看已保存的笔记。", cls: "rar-library-muted" });
+		const top = this.contentEl.createDiv("rar-library-top");
+		const header = top.createDiv("rar-library-header");
+		const heading = header.createDiv("rar-library-heading");
+		if (this.filter !== "attention") {
+			const sidebarToggle = heading.createEl("button", { cls: "rar-library-sidebar-toggle", attr: { type: "button", "aria-label": "切换文献列表栏", "aria-expanded": String(!this.sidebarCollapsed), title: this.sidebarCollapsed ? "展开文献列表" : "收起文献列表" } });
+			setIcon(sidebarToggle, "panel-left");
+			sidebarToggle.onclick = () => {
+				this.sidebarCollapsed = !this.sidebarCollapsed;
+				sidebarToggle.setAttribute("aria-expanded", String(!this.sidebarCollapsed));
+				sidebarToggle.title = this.sidebarCollapsed ? "展开文献列表" : "收起文献列表";
+				this.body?.classList.toggle("is-sidebar-collapsed", this.sidebarCollapsed);
+				this.saveView();
+			};
+		}
+		heading.createEl("h1", { text: "文献库" });
 		const actions = header.createDiv("rar-library-actions");
 		this.addButton = this.button(actions, "添加文献", () => this.host.openPaperIntake());
-		this.button(actions, "管理文献库", () => this.host.openLibraryManagement());
+		this.addButton.addClass("mod-cta");
 		if (this.filter !== "attention") {
 			this.button(actions, this.topicSelection ? "取消选择" : "选择文献学习", () => {
 				this.topicSelection = this.topicSelection ? undefined : new Set();
@@ -129,27 +149,97 @@ export class PaperLibraryView extends ItemView {
 		}
 		this.button(actions, "摘录", () => this.host.openExcerptBrowser());
 		this.spaceButton = this.button(actions, "阅读空间", () => { void this.run(signal => { signal.throwIfAborted(); return this.host.activateLearningSpace({ kind: "document" }); }); });
-		this.refreshButton = this.button(actions, "刷新文献库", () => { if (this.editingRecord) return; this.message = ""; void this.browser.refresh(); });
+		this.button(actions, "管理文献库", () => this.host.openLibraryManagement());
+		this.refreshButton = this.button(actions, "刷新", () => { if (this.editingRecord) return; this.message = ""; void this.browser.refresh(); });
+		this.refreshButton.title = "刷新文献库";
 		this.cancelButton = this.button(actions, "取消扫描", () => { if (this.action) this.action.abort(); else this.browser.cancel(); });
-		const tools = this.contentEl.createDiv("rar-library-tools");
-		const search = tools.createEl("input", { type: "search", placeholder: "搜索标题、DOI、citekey 或路径", attr: { "aria-label": "搜索文献库", maxlength: "500" } });
+		const tools = top.createDiv("rar-library-tools");
+		const search = tools.createEl("input", { type: "search", placeholder: "搜索标题、DOI、citekey 或路径…", attr: { "aria-label": "搜索文献库", maxlength: "500" } });
 		search.value = this.query; search.oninput = () => { this.query = search.value; this.attention?.setQuery(this.query); this.limit = 40; this.renderResults(); this.saveView(); };
-		const filter = tools.createEl("select", { attr: { "aria-label": "筛选文献记录" } });
-		for (const [value, text] of [["all", "全部记录"], ["metadata", "仅书目"], ["sources", "有可读全文"], ["sessions", "有阅读会话"], ["issues", "待关联或有缺口"], ["attention", "需处理"]]) filter.createEl("option", { value, text });
-		filter.value = this.filter; filter.onchange = () => { if (this.editingRecord || this.action) { filter.value = this.filter; return; } this.filter = filter.value as typeof this.filter; this.limit = 40; this.renderShell(); this.saveView(); };
+		const filters = tools.createDiv({ cls: "rar-library-filters", attr: { role: "group", "aria-label": "筛选文献记录" } });
+		for (const [value, text] of [["all", "全部"], ["sources", "可读全文"], ["metadata", "仅书目"], ["sessions", "阅读会话"], ["issues", "待关联"], ["attention", "需处理"]] as const) {
+			const pill = filters.createEl("button", { text, attr: { type: "button", "data-library-filter": value, "aria-pressed": String(this.filter === value) } });
+			pill.onclick = () => {
+				if (this.filter === value || this.editingRecord || this.action) return;
+				this.filter = value;
+				this.limit = 40;
+				this.renderShell();
+				this.saveView();
+			};
+			this.filterButtons.set(value, pill);
+		}
 		if (this.filter === "attention") {
 			this.refreshButton.hidden = true;
 			this.cancelButton.hidden = true;
-			this.attention = new LibraryAttentionList(this.contentEl.createEl("section", { attr: { "aria-label": "需处理" } }), this.host);
+			const attentionHost = this.contentEl.createDiv("rar-library-attention-scroll");
+			this.attention = new LibraryAttentionList(attentionHost.createEl("section", { attr: { "aria-label": "需处理" } }), this.host);
 			this.attention.open(); this.attention.setQuery(this.query);
 			return;
 		}
-		this.status = this.contentEl.createDiv({ cls: "rar-library-status", attr: { role: "status", "aria-live": "polite" } });
-		const body = this.contentEl.createDiv("rar-library-body"), sidebar = body.createDiv("rar-library-sidebar");
+		this.status = top.createDiv({ cls: "rar-library-status", attr: { role: "status", "aria-live": "polite" } });
+		const body = this.body = this.contentEl.createDiv("rar-library-body");
+		body.classList.toggle("is-sidebar-collapsed", this.sidebarCollapsed);
+		body.style.setProperty("--rar-library-sidebar-width", this.sidebarWidth + "px");
+		const sidebar = body.createDiv("rar-library-sidebar");
 		this.summary = sidebar.createDiv("rar-library-summary");
 		this.list = sidebar.createDiv({ cls: "rar-library-list", attr: { "aria-label": "文献与待关联记录" } });
+		this.list.addEventListener("keydown", event => this.onListKeyDown(event));
+		const splitter = body.createDiv({ cls: "rar-library-splitter", attr: { role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "调整文献列表宽度", "aria-valuemin": "220", "aria-valuemax": "540", "aria-valuenow": String(this.sidebarWidth) } });
+		let dragging = false;
+		const setWidth = (next: number) => {
+			this.sidebarWidth = Math.max(220, Math.min(540, Math.round(next)));
+			body.style.setProperty("--rar-library-sidebar-width", this.sidebarWidth + "px");
+			splitter.setAttribute("aria-valuenow", String(this.sidebarWidth));
+		};
+		splitter.addEventListener("pointerdown", event => {
+			if (event.button !== 0 || this.sidebarCollapsed) return;
+			event.preventDefault(); dragging = true; splitter.setPointerCapture(event.pointerId);
+		});
+		splitter.addEventListener("pointermove", event => {
+			if (!dragging) return;
+			const rect = body.getBoundingClientRect();
+			setWidth(event.clientX - rect.left);
+		});
+		const stopDrag = () => { if (!dragging) return; dragging = false; this.saveView(); };
+		splitter.addEventListener("pointerup", stopDrag);
+		splitter.addEventListener("pointercancel", stopDrag);
+		splitter.addEventListener("lostpointercapture", stopDrag);
+		splitter.addEventListener("keydown", event => {
+			if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+			event.preventDefault();
+			setWidth(this.sidebarWidth + (event.key === "ArrowLeft" ? -20 : 20));
+			this.saveView();
+		});
 		this.detail = body.createEl("section", { cls: "rar-library-detail", attr: { "aria-label": "文献详情" } });
 		this.renderResults();
+	}
+	private onListKeyDown(event: KeyboardEvent): void {
+		if (!this.list || this.editingRecord || this.action) return;
+		if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+			const rows = [...this.list.querySelectorAll<HTMLButtonElement>(".rar-library-row")];
+			if (!rows.length) return;
+			event.preventDefault();
+			const current = rows.findIndex(r => r.dataset.paperKey === this.selectedKey);
+			const nextIdx = current < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+			const target = rows[nextIdx];
+			if (target?.dataset.paperKey) {
+				this.selectedKey = target.dataset.paperKey;
+				this.message = "";
+				this.renderResults();
+				this.saveView();
+				const nextEl = [...this.list.querySelectorAll<HTMLButtonElement>(".rar-library-row")].find(r => r.dataset.paperKey === target.dataset.paperKey);
+				nextEl?.focus();
+			}
+		} else if (event.key === "Enter" && !this.topicSelection && this.selectedKey) {
+			const active = this.contentEl.doc.activeElement;
+			if (active instanceof HTMLButtonElement && active.classList.contains("rar-library-row") && active.dataset.paperKey === this.selectedKey) {
+				const selected = this.browser.state.result?.papers.find(p => p.key === this.selectedKey);
+				if (selected && paperReadingFiles(selected).length) {
+					event.preventDefault();
+					void this.run(signal => this.host.openLibraryPaper(selected, signal));
+				}
+			}
+		}
 	}
 	private renderResults(): void {
 		if (this.filter === "attention" || this.closed || !this.list || !this.detail || !this.status || !this.summary) return;
@@ -167,10 +257,16 @@ export class PaperLibraryView extends ItemView {
 		this.cancelButton!.hidden = !this.browser.busy && !this.action;
 		this.cancelButton!.setText(this.action ? "取消打开" : "取消扫描");
 		this.cancelButton!.disabled = !this.action && state.phase !== "loading";
+		const filterLabels: Record<LibraryFilter | "attention", string> = { all: "全部", sources: "可读全文", metadata: "仅书目", sessions: "阅读会话", issues: "待关联", attention: "需处理" };
+		for (const [key, btn] of this.filterButtons) {
+			if (key === "attention") { btn.setText(filterLabels[key]); continue; }
+			const count = data ? filterLibrary(data.papers, "", key).length : null;
+			btn.setText(count === null ? filterLabels[key] : `${filterLabels[key]} (${count})`);
+		}
 		this.status.empty();
 		const phase = state.phase === "loading" ? "正在读取本地文献记录…" : state.phase === "failed" ? "读取失败：" + state.error : state.phase === "cancelled" ? "扫描已取消" : "";
 		if (phase) this.status.createDiv({ text: phase + (data ? "；以下保留上次读取结果。" : "") });
-		if (data && state.phase === "ready") this.status.createDiv({ text: `${data.papers.length} 条文献及待关联记录 · 本次读取 ${data.stats.filesRead} 个文件${data.complete ? "" : " · 部分内容未能完整读取"}` });
+		if (data && state.phase === "ready") this.status.createDiv({ text: `${data.papers.length} 条记录 · 读取 ${data.stats.filesRead} 个文件${data.complete ? "" : " · 部分内容未完整读取"}` });
 		if (this.message) this.status.createDiv({ text: this.message });
 		if (data?.readIssues.length) {
 			const issues = this.status.createEl("details"); issues.createEl("summary", { text: `查看 ${data.readIssues.length} 条读取提示` });
@@ -190,7 +286,9 @@ export class PaperLibraryView extends ItemView {
 			this.startTopic.setText(`以所选文献开始学习（${count}）`);
 			this.startTopic.disabled = !count || this.browser.busy || Boolean(this.action) || this.editingRecord;
 		}
-		this.summary.setText(`${papers.length} 条匹配记录`); this.list.empty();
+		this.summary.setText(`${papers.length} 条匹配记录`);
+		const prevScroll = this.list.scrollTop;
+		this.list.empty();
 		for (const paper of papers.slice(0, this.limit)) {
 			const row = this.button(this.list, "", () => {
 				if (this.editingRecord || this.action) return;
@@ -203,12 +301,25 @@ export class PaperLibraryView extends ItemView {
 			row.disabled = this.editingRecord || Boolean(this.action);
 			row.className = "rar-library-row"; row.dataset.paperKey = paper.key; row.setAttribute("aria-pressed", String(this.topicSelection ? this.topicSelection.has(paper.key) : paper.key === this.selectedKey));
 			row.createSpan({ text: (this.topicSelection ? this.topicSelection.has(paper.key) ? "☑ " : "☐ " : "") + paper.title, cls: "rar-library-row-title" });
-			row.createSpan({ text: associationLabel(paper), cls: "rar-library-muted" });
-			row.createSpan({ text: paperStateLabel(paper.readingState), cls: "rar-library-muted" });
-			row.createSpan({ text: libraryRowContext(paper), cls: "rar-library-row-context" });
+			const meta = row.createSpan("rar-library-row-badges");
+			const formats = [...new Set(paperReadingFiles(paper).map(f => f.label))];
+			if (formats.length) {
+				for (const fmt of formats.slice(0, 3)) meta.createSpan({ text: fmt, cls: "rar-library-badge" });
+			} else {
+				meta.createSpan({ text: "仅书目", cls: "rar-library-badge is-muted" });
+			}
+			if (paper.readingState && paper.readingState !== "unmarked") {
+				meta.createSpan({ text: paperStateLabel(paper.readingState), cls: "rar-library-badge is-state" });
+			}
+			if (paper.association !== "identified") {
+				meta.createSpan({ text: associationLabel(paper), cls: "rar-library-badge is-warn" });
+			}
+			const ctx = libraryRowContext(paper);
+			if (ctx) row.createSpan({ text: ctx, cls: "rar-library-row-context" });
 		}
 		if (papers.length > this.limit) this.button(this.list, "显示更多记录", () => { this.limit += 40; this.renderResults(); });
 		if (!papers.length && state.phase !== "loading") this.list.createEl("p", { text: data?.papers.length ? "没有匹配结果，可修改关键词或筛选。" : "还没有可展示的文献记录。可通过上方“添加文献”查询并保存。", cls: "rar-library-muted" });
+		this.list.scrollTop = prevScroll;
 		const selected = data?.papers.find(paper => paper.key === this.selectedKey);
 		this.detail.empty();
 		if (selected) this.renderPaper(selected, data!);

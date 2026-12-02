@@ -36,15 +36,16 @@ export class TopicStudyView extends ItemView {
 	private profileId = ""; private closed = false; private renderer = new Component(); private renderId = 0;
 	private restoring: Promise<void> = Promise.resolve();
 	private mapSelection?: string; private focusMap = false;
+	private mapSplit = 0.5;
 	private exportModal?: TopicExportModal;
 	constructor(leaf: WorkspaceLeaf, private readonly host: TopicStudyHost) { super(leaf); this.controller = new TopicStudyController(host.getTopicStudy(), () => { this.render(); this.persist(); }); }
 	getViewType(): string { return TOPIC_STUDY_VIEW_TYPE; }
 	getDisplayText(): string { return "学习导图"; }
 	getIcon(): string { return "git-fork"; }
-	getState(): Record<string, unknown> { return { ...this.controller.state(), materials:this.materials, passage:this.passage, passageTopic:this.passageTopic, profileId: this.profileId }; }
+	getState(): Record<string, unknown> { return { ...this.controller.state(), materials:this.materials, passage:this.passage, passageTopic:this.passageTopic, profileId: this.profileId, mapSplit: this.mapSplit }; }
 	async setState(raw: unknown): Promise<void> {
 		this.expanded = false; try { this.materials = parseMaterials((raw as {materials?:unknown})?.materials); } catch { this.materials = undefined; }
-		this.restoring = this.restoring.then(async () => { if (this.closed) return; this.controller.restore(raw); this.passage = (raw as { passage?: TopicPassage })?.passage; this.passageTopic = String((raw as { passageTopic?: string })?.passageTopic || ""); const v = raw as { profileId?: unknown } | undefined; this.profileId = typeof v?.profileId === "string" ? v.profileId.slice(0, 200) : ""; await this.controller.refresh(); this.render(); }); await this.restoring;
+		this.restoring = this.restoring.then(async () => { if (this.closed) return; this.controller.restore(raw); this.passage = (raw as { passage?: TopicPassage })?.passage; this.passageTopic = String((raw as { passageTopic?: string })?.passageTopic || ""); const v = raw as { profileId?: unknown; mapSplit?: unknown } | undefined; this.profileId = typeof v?.profileId === "string" ? v.profileId.slice(0, 200) : ""; this.mapSplit = typeof v?.mapSplit === "number" && Number.isFinite(v.mapSplit) ? Math.max(0.3, Math.min(0.7, v.mapSplit)) : 0.5; await this.controller.refresh(); this.render(); }); await this.restoring;
 	}
 	async openStudy(topicId: string, route: string, passage?: TopicPassage): Promise<void> { await this.restoring; this.materials = undefined; this.expanded = false; if (passage || topicId !== this.passageTopic) { this.passage = passage; this.passageTopic = topicId; } await this.controller.open(topicId, route); }
 	async onOpen(): Promise<void> { this.renderer.load(); this.render(); }
@@ -82,7 +83,13 @@ export class TopicStudyView extends ItemView {
 		const c = this.controller, s = c.study!, root = this.contentEl.createDiv("rar-study-page");
 		this.materials ||= s.nodes.slice(-1)[0]?.attempts.slice(-1)[0]?.evidence?.materials || s.session.materials || {mode:"free",papers:[]};
 		const heading = root.createDiv("rar-study-map-heading");
-		heading.createEl("h1", { text: "学习导图" });
+		const titleGroup = heading.createDiv("rar-study-map-title-group");
+		const back = this.button(titleGroup, "", "back-topics", () => {
+			void this.host.activateLearningSpace({ kind: "topic", sessionId: c.topicId }).catch(e => { c.message = String(e); this.render(); });
+		}, c.busy);
+		setIcon(back.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-left");
+		back.createSpan({ text: "主题学习" });
+		titleGroup.createEl("h1", { text: "学习导图" });
 		const layout = this.host.getTopicLayout();
 		const modes = heading.createDiv({ cls: "rar-study-layout", attr: { role: "group", "aria-label": "问答展示方式" } });
 		for (const [mode, label, icon] of [["side", "左右并排", "columns-2"], ["inline", "节点下方", "list-tree"]] as const) {
@@ -127,8 +134,25 @@ export class TopicStudyView extends ItemView {
 			this.exportModal?.close(); this.exportModal = new TopicExportModal(this.app,this.host.getTopicExports(),c.topicId,c.route,c.ui.selectedId,p=>this.host.openTopicExport(p)); this.exportModal.open();
 		}, c.busy);
 		if (layout === "side" || !this.expanded) {
+			if (showSide) columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
 			this.renderMap(map);
-			if (showSide && c.selected) this.renderAnswer(columns.createDiv("rar-study-conversation"), c.selected);
+			if (showSide && c.selected) {
+				const splitter = columns.createDiv({ cls: "rar-study-splitter", attr: { role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "调整导图与问答宽度", "aria-valuemin": "30", "aria-valuemax": "70", "aria-valuenow": String(Math.round(this.mapSplit * 100)) } });
+				let dragging = false;
+				const applySplit = (next: number) => {
+					this.mapSplit = Math.max(0.3, Math.min(0.7, next));
+					columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
+					splitter.setAttribute("aria-valuenow", String(Math.round(this.mapSplit * 100)));
+				};
+				splitter.addEventListener("pointerdown", e => { if (e.button !== 0) return; e.preventDefault(); dragging = true; splitter.setPointerCapture(e.pointerId); });
+				splitter.addEventListener("pointermove", e => { if (!dragging) return; const rect = columns.getBoundingClientRect(); if (rect.width) applySplit((e.clientX - rect.left) / rect.width); });
+				const stopSplit = () => { if (!dragging) return; dragging = false; this.persist(); };
+				splitter.addEventListener("pointerup", stopSplit);
+				splitter.addEventListener("pointercancel", stopSplit);
+				splitter.addEventListener("lostpointercapture", stopSplit);
+				splitter.addEventListener("keydown", e => { if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return; e.preventDefault(); applySplit(this.mapSplit + (e.key === "ArrowLeft" ? -0.04 : 0.04)); this.persist(); });
+				this.renderAnswer(columns.createDiv("rar-study-conversation"), c.selected);
+			}
 			return;
 		}
 		const groups = new Map<string | null, TopicStudyNode[]>();
@@ -157,7 +181,7 @@ export class TopicStudyView extends ItemView {
 		button?.focus({ preventScroll: true });
 		if (!this.expanded || this.host.getTopicLayout() === "inline") button?.scrollIntoView({ block: "nearest" });
 		const answer = this.contentEl.querySelector<HTMLElement>(".rar-study-body > .rar-study-conversation");
-		const map = answer?.previousElementSibling;
+		const map = answer?.parentElement?.querySelector<HTMLElement>(":scope > .rar-study-map-panel");
 		if (answer && map && answer.getBoundingClientRect().top >= map.getBoundingClientRect().bottom) {
 			const heading = answer.querySelector("h3");
 			heading?.focus({ preventScroll: true }); heading?.scrollIntoView({ block: "nearest" });
@@ -172,7 +196,13 @@ export class TopicStudyView extends ItemView {
 		const labels = { done: "讲解已返回", failed: "生成失败", cancelled: "生成已取消", interrupted: "请求未完成／已中断" };
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
 		article.createEl("p", { text: labels[node.status] + " · " + scopeNames[evidence?.materials.mode || "free"], cls: "rar-study-muted" });
-		for (const [i,cite] of (evidence?.citations || []).entries()) this.button(article, "[" + (i+1) + "] " + cite.kind + " · " + cite.title + (cite.page ? " · 第 " + cite.page + " 页" : ""), "citation", () => { void this.host.openTopicCitation(cite).catch(e=>{c.message=String(e);this.render();}); });
+		if (evidence?.citations?.length) {
+			const citations = article.createDiv("rar-study-citations");
+			for (const [i,cite] of evidence.citations.entries()) {
+				const btn = this.button(citations, "[" + (i+1) + "] " + cite.kind + " · " + cite.title + (cite.page ? " · 第 " + cite.page + " 页" : ""), "citation", () => { void this.host.openTopicCitation(cite).catch(e=>{c.message=String(e);this.render();}); });
+				btn.dataset.citationKind = cite.kind;
+			}
+		}
 		if (node.status === "done") {
 			const content = article.createDiv("rar-study-answer"), serial = this.renderId;
 			try { void MarkdownRenderer.render(this.app, safeLearningMarkdown(node.content), content, "", this.renderer).catch(() => { if (!this.closed && serial === this.renderId) content.setText(node.content); }); }
@@ -238,7 +268,7 @@ export class TopicStudyView extends ItemView {
 				}
 				svg.appendChild(line);
 			}
-			const card = canvas.createDiv("rar-study-map-node"); card.style.left = point.x + "px"; card.style.top = point.y + "px"; card.dataset.studyNode = node.id;
+			const card = canvas.createDiv("rar-study-map-node"); card.style.left = point.x + "px"; card.style.top = point.y + "px"; card.dataset.studyNode = node.id; card.dataset.understanding = node.understanding?.state || "unmarked";
 			const b = this.button(card, node.title, "map-select", () => this.toggleNode(node.id), c.busy);
 			b.setAttribute("aria-expanded", String(this.expanded && c.ui.selectedId === node.id));
 			b.title = node.title;
@@ -246,6 +276,26 @@ export class TopicStudyView extends ItemView {
 			if (node.branchId) this.button(card, c.ui.collapsed.includes(node.branchId) ? `展开支线（其余 ${point.hiddenCount} 轮）` : "折叠支线", "collapse", () => c.toggle(node.branchId!), c.busy);
 		}
 		viewport.scrollLeft = c.ui.mapX; viewport.scrollTop = c.ui.mapY;
+		let pan: { id: number; x: number; y: number; left: number; top: number } | undefined;
+		viewport.addEventListener("pointerdown", event => {
+			if (event.button !== 0 || (event.target instanceof Element && event.target.closest("button, a, input, select, textarea"))) return;
+			pan = { id: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
+			viewport.classList.add("is-panning");
+			viewport.setPointerCapture(event.pointerId);
+		});
+		viewport.addEventListener("pointermove", event => {
+			if (!pan || event.pointerId !== pan.id) return;
+			viewport.scrollLeft = pan.left - (event.clientX - pan.x);
+			viewport.scrollTop = pan.top - (event.clientY - pan.y);
+		});
+		const stopPan = (event: PointerEvent) => {
+			if (!pan || event.pointerId !== pan.id) return;
+			pan = undefined;
+			viewport.classList.remove("is-panning");
+		};
+		viewport.addEventListener("pointerup", stopPan);
+		viewport.addEventListener("pointercancel", stopPan);
+		viewport.addEventListener("lostpointercapture", () => { pan = undefined; viewport.classList.remove("is-panning"); });
 		const selected = positions.get(c.ui.selectedId);
 		if (selected && (this.focusMap || this.mapSelection !== undefined && this.mapSelection !== c.ui.selectedId)) {
 			const x = selected.x * c.ui.zoom, y = selected.y * c.ui.zoom, width = LEARNING_MAP.width * c.ui.zoom, height = LEARNING_MAP.height * c.ui.zoom;

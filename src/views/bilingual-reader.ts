@@ -63,7 +63,8 @@ export class BilingualReader extends Component {
 		const headings: Record<BilingualLanguage, OutlineHeading[]> = { en: [], "zh-CN": [] };
 		let detachOutline: (() => void) | undefined;
 		const canSync = doc.syncAvailable;
-		toolbar.createEl("span", { text: canSync ? "双语对照 · 按段落联动" : "双语阅读 · 段落对应未确认，两栏独立滚动" });
+		const statusLabel = toolbar.createEl("span", { cls: "agent-bilingual-mode-label", text: canSync ? "段落联动" : "独立滚动", attr: { title: canSync ? "双语对照 · 按段落联动" : "双语阅读 · 段落对应未确认，两栏独立滚动" } });
+		statusLabel.dataset.syncAvailable = String(canSync);
 		const linkedLabel = toolbar.createEl("label", { cls: "agent-bilingual-linked" });
 		this.linkedInput = linkedLabel.createEl("input", { attr: { type: "checkbox", "aria-label": "双栏联动" } });
 		linkedLabel.createSpan({ text: "双栏联动" }); this.linkedInput.checked = this.state.linked; this.linkedInput.disabled = !canSync;
@@ -71,12 +72,12 @@ export class BilingualReader extends Component {
 		const hoverLabel = toolbar.createEl("label", { cls: "agent-bilingual-linked", attr: { title: "高亮已有结构配对的正文段落，不滚动另一栏" } });
 		const hoverInput = hoverLabel.createEl("input", { attr: { type: "checkbox", "aria-label": "悬停段落对照" } });
 		hoverInput.disabled = true;
-		hoverLabel.createSpan({ text: "悬停段落对照" });
+		hoverLabel.createSpan({ text: "悬停对照" });
 		const hoverHint = toolbar.createSpan({ cls: "agent-bilingual-status", attr: { role: "status", hidden: "" } });
 		this.message = toolbar.createSpan({ cls: "agent-bilingual-sync-message", attr: { role: "status" } });
-		const status = toolbar.createEl("span", { text: STATUS[doc.status] + (doc.humanReview === "reviewed" ? " · 人工审阅记录已存在" : " · 人工审阅未确认"), cls: "agent-bilingual-status" });
+		const status = toolbar.createEl("span", { text: STATUS[doc.status] + (doc.humanReview === "reviewed" ? " · 已审阅" : " · 未审阅"), cls: "agent-bilingual-status agent-bilingual-review-badge" });
 		status.setAttribute("title", doc.stale ? "译文英语来源已过期" : "结构对应不代表译文含义已经核验");
-		if (!this.options.hideOrdinary) { const ordinary = toolbar.createEl("button", { text: "返回单语图文", attr: { type: "button" } }); ordinary.addEventListener("click", this.options.ordinary, { signal }); }
+		if (!this.options.hideOrdinary) { const ordinary = toolbar.createEl("button", { text: "单语图文", attr: { type: "button", title: "返回单语图文" } }); ordinary.addEventListener("click", this.options.ordinary, { signal }); }
 		if (doc.issues.length) host.createEl("p", { text: doc.issues.join("；"), cls: "agent-bilingual-issues", attr: { role: "status" } });
 		const workspace = host.createDiv({ cls: "agent-bilingual-workspace" });
 		let ratio = Math.max(0.3, Math.min(0.7, this.options.ratio ?? 0.5));
@@ -87,7 +88,7 @@ export class BilingualReader extends Component {
 			const file = doc.files[language], pane = workspace.createEl("section", { cls: "agent-bilingual-pane", attr: { "aria-label": language === "en" ? "英文原文" : "中文译文", "data-bilingual-language": language, "data-split-side": language === "en" ? "left" : "right" } });
 			const heading = pane.createDiv({ cls: "agent-bilingual-pane-heading" }); heading.createEl("strong", { text: language === "en" ? "英文原文" : "中文译文", attr: { title: file.path } });
 			heading.createSpan({ text: file.path.split("/").pop(), cls: "agent-split-file-name", attr: { title: file.path } });
-			const sync = heading.createEl("button", { text: "以本栏同步另一栏", attr: { type: "button", "data-bilingual-sync": language } }); sync.disabled = !canSync;
+			const sync = heading.createEl("button", { text: "同步另一栏", attr: { type: "button", "data-bilingual-sync": language, title: "以本栏同步另一栏" } }); sync.disabled = !canSync;
 			sync.addEventListener("click", () => { this.activate(language); this.synchronize(language); }, { signal });
 			const annotate = heading.createEl("button", { text: "批注", attr: { type: "button", "data-bilingual-annotate": language } });
 			annotate.disabled = !this.options.annotate;
