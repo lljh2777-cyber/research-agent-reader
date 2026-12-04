@@ -320,18 +320,45 @@ plugin.taskRuns = [
 	{
 		id: "run-complete",
 		actionId: "synthesis",
+		label: "Completed task",
 		status: "done",
 		startedAt: "2026-07-26T00:00:00Z",
 	},
 	{
 		id: "run-active",
 		actionId: "synthesis",
+		label: "Active task",
 		status: "running",
 		startedAt: "2026-07-26T01:00:00Z",
 	},
 ];
 assert.strictEqual(plugin.getRunningTaskRun("synthesis").id, "run-active");
 assert.strictEqual(plugin.getRunningTaskRun("vault-lint"), null);
+{
+	const { DashboardView } = require("./reading-test-helpers").loadReading("views/dashboard.ts", { obsidian: obsidianStub });
+	const stops = new Map(), requested = [];
+	const row = {
+		createSpan() { return this; },
+		createEl(tag, options) {
+			const child = Object.create(this);
+			if (tag === "button" && options.attr?.["aria-label"]) stops.set(options.attr["aria-label"], child);
+			return child;
+		},
+	};
+	const host = Object.create(plugin);
+	host.stopTaskRun = id => { requested.push(id); return true; };
+	const dashboard = new DashboardView({}, host);
+	dashboard.history = { open: true };
+	dashboard.historyRows = { empty: () => stops.clear(), createDiv: () => row };
+	dashboard.refreshTasks();
+	assert.deepEqual([...stops.keys()], ["停止Active task"]);
+	const stop = stops.get("停止Active task");
+	assert.equal(stop.disabled, false);
+	stop.onclick();
+	assert.equal(stops.get("停止Active task").disabled, true);
+	stop.onclick();
+	assert.deepEqual(requested, ["run-active"]);
+}
 plugin.taskRuns = [];
 
 assert.ok(
@@ -345,10 +372,6 @@ assert.ok(
 assert.ok(!pluginSource.includes('id: "open-code-practice"'));
 assert.ok(!pluginSource.includes("runCodePractice("));
 assert.ok(!pluginSource.includes("openSynthesisHandoff"));
-assert.ok(
-	pluginSource.includes('isRunning ? "运行中 · 点击停止"') && pluginSource.includes('this.plugin.stopTaskRun(run.id)'),
-	"running Dashboard actions should expose a manual stop control",
-);
 
 const priorMessages = Array.from({ length: 12 }, (_, index) => ({
 	role: index % 2 === 0 ? "user" : "assistant",
