@@ -2,6 +2,7 @@ import { learningBlockRanges } from "../learning/curated-block";
 import { createHash } from "node:crypto";
 import { tokenizeForLexicalRetrieval } from "../query/lexical-retrieval";
 import { isArticleAnnotationPath } from "../runtime/library-directories";
+import { noteIdentifiers } from "../papers/note-identity";
 import { EMBEDDING_MODEL, KNOWLEDGE_FOLDERS, type EvidenceRole, type KnowledgeChunk, type KnowledgeDocument } from "./types";
 
 export const contentHash = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -63,16 +64,24 @@ export function lexicalChunks(chunks: KnowledgeChunk[], query: string): Array<Kn
 		return { ...chunk, score };
 	}).filter((chunk) => chunk.score > 0).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
 }
+export function queryDois(query: string): string[] {
+	const matches = query.match(/\b10\.\d{4,9}\/(?:[^\s()[\]（）。，；！？、]|\([^\s()]*\))+/gi) ?? [];
+	return matches.map(value => value.replace(/[.,;]+$/, "").toLowerCase());
+}
 /** Identity constraints come from the user's question, never from an LLM's expanded keywords. */
-export function paperScope(query: string, docs: KnowledgeDocument[], explicit?: string[]): string[] | null {
+export function paperScope(query: string, docs: KnowledgeDocument[], explicit?: string[], dois = queryDois(query)): string[] | null {
+	if (dois.length) {
+		return docs.filter(doc => (doc.category ?? knowledgeCategory(doc.path)) === "sources"
+			&& (!explicit || explicit.includes(doc.path)) && dois.includes(noteIdentifiers({ doi: doc.doi }).doi || ""))
+			.map(doc => doc.path);
+	}
 	if (explicit) return [...new Set(explicit.filter((file) => docs.some((doc) => doc.path === file)))];
 	const lower = query.toLowerCase(); const sources = docs.filter(doc => (doc.category ?? knowledgeCategory(doc.path)) === "sources");
 	const years = [...lower.matchAll(/\b([a-z][a-z-]+)\s*(?:et\s+al\.?\s*)?[,， ]*\s*((?:19|20)\d{2})\b/g)].filter(([, author]) => !STOP.has(author) && !["since", "before", "after", "year", "published"].includes(author));
-	const dois = lower.match(/10\.\d{4,9}\/[^\s\]）)]+/g) || [];
 	const matched = sources.filter((doc) => lower.includes(doc.path.split("/").slice(-1)[0].slice(0, -3).toLowerCase()) ||
-		(doc.title.length > 20 && lower.includes(doc.title.toLowerCase())) || dois.some((doi) => doi.replace(/[.,;]+$/, "") === doc.doi.toLowerCase()) ||
+		(doc.title.length > 20 && lower.includes(doc.title.toLowerCase())) ||
 		years.some(([, author, year]) => doc.year === year && (doc.path.split("/").slice(-1)[0].toLowerCase().startsWith(author + "_") || new RegExp("\\b" + author + "\\b", "i").test(doc.authors))));
-	if (!matched.length) return years.length || dois.length ? [] : null;
+	if (!matched.length) return years.length ? [] : null;
 	const paths = new Set(matched.map((doc) => doc.path));
 	// Keep paper-specific searches on source notes. Multi-paper method/synthesis pages
 	// are useful expansion routes, but can mix claims from unrelated papers.

@@ -20,6 +20,9 @@ async function main() {
 	assert.deepEqual(paperScope("compare Alpha 2020 and Beta 2021", [paper, other]), [paper.path, other.path]);
 	assert.deepEqual(paperScope("Gamma 2019 的数据", [paper, other]), []);
 	assert.deepEqual(paperScope("10.1234/example", [paper, other]), [paper.path]);
+	assert.deepEqual(paperScope("10.1234/example Beta 2021", [paper, other]), [paper.path]);
+	assert.deepEqual(paperScope("10.1234/example", [paper, other], [other.path]), []);
+	assert.deepEqual(paperScope("(https://doi.org/10.1234/B(1)).", [{ ...paper, doi: "doi: 10.1234/b(1)" }]), [paper.path]);
 	assert.equal(paperScope("什么是细胞", [paper, other]), null);
 	assert.equal(paperScope("papers published in 2020", [paper, other]), null);
 	assert(!inKnowledgeScope("wiki/qa/generated.md")); assert(!inKnowledgeScope("papers/key/article.md"));

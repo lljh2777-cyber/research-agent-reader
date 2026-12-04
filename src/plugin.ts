@@ -143,7 +143,7 @@ import { ReadingAssistantModal } from "./views/reading-assistant";
 import { readReadingOutcomes } from "./reading/outcomes";
 import { resolveAssistantAction, safeAssistantExportPath } from "./assistant/action-results";
 import type { AssistantExecution } from "./assistant/types";
-import { inKnowledgeScope, contentHash as assistantHash } from "./retrieval/chunks";
+import { inKnowledgeScope, queryDois, contentHash as assistantHash } from "./retrieval/chunks";
 import type { PaperIngestFlowOptions } from "./agent/paper-ingest-flow";
 import { VaultLintService } from "./services/vault-lint";
 import { makeVaultSourcePathResolver, readVaultEvidencePackets } from "./services/vault-evidence";
@@ -4232,14 +4232,17 @@ export default class AgentDashboardPlugin extends Plugin {
 				const root = noteDirectory(this.app);
 				const roots = [...new Set(["wiki", root])];
 				const prefixes = roots.flatMap(dir => KNOWLEDGE_FOLDERS.map(folder => dir + "/" + folder));
+				const identityQuery = context?.question || query;
+				const hasDoi = queryDois(identityQuery).length > 0;
 				let paperPaths: string[] | undefined;
-				if (context && /本文|这篇|本研究|作者/.test(context.question) && !/比较|对比|跨论文|相比/.test(context.question)) {
+				if (!hasDoi && context && /本文|这篇|本研究|作者/.test(context.question) && !/比较|对比|跨论文|相比/.test(context.question)) {
 					const key = context.source.path.replace(/\\/g, "/").match(/papers\/([^/]+)\/article\.md$/)?.[1];
 					paperPaths = (await readKnowledgeDocuments(this.app, context.signal)).filter(doc => doc.category === "sources" &&
 						(key && roots.some(dir => doc.path === dir + "/sources/" + key + ".md") || doc.title.toLowerCase() === context.source.title.toLowerCase())).map(doc => doc.path);
 				}
-				const trace = this.settings.knowledgeRetrievalMode === "lexical" ? await this.getLexicalRetriever().retrieve(query, [], { allowedPrefixes: prefixes })
-					: knowledgeTrace(await this.searchKnowledge(query, { identityQuery: context?.question || query, paperPaths, signal: context?.signal, limit: 4 }));
+				const trace = this.settings.knowledgeRetrievalMode === "lexical" && !hasDoi
+					? await this.getLexicalRetriever().retrieve(query, [], { allowedPrefixes: prefixes })
+					: knowledgeTrace(await this.searchKnowledge(query, { identityQuery, paperPaths, signal: context?.signal, limit: 4 }));
 				const evidence = await this.readVaultEvidencePacket(trace);
 				return { evidence: evidence.filter(item => inKnowledgeScope(item.path, root)).slice(0, 4).map((item) => ({ id: "vault-" + readingHash(item.path).slice(0, 12), kind: "vault" as const,
 					path: item.path, label: item.path.split("/").slice(-1)[0], text: item.content.slice(0, 6000), role: item.role, heading: item.heading, origins: item.origins, sourceHash: item.hash, start: item.start, end: item.end })),

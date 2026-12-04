@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { chunkDocument, lexicalChunks, paperScope } from "./chunks";
+import { chunkDocument, lexicalChunks, paperScope, queryDois } from "./chunks";
 import { EMBEDDING_MODEL, INDEX_VERSION, type IndexStatus, type KnowledgeChunk, type KnowledgeDocument, type KnowledgeHit, type KnowledgeResult, type RetrievalMode, type RetrievalModels, type SearchOptions, type VectorSnapshot, type VectorStorage } from "./types";
 
 export function reciprocalRankFusion(lists: KnowledgeChunk[][], limit = 64): KnowledgeChunk[] {
@@ -73,14 +73,19 @@ export class KnowledgeRetrievalService {
 	}
 	private async searchSnapshot(rawQuery: string, options: SearchOptions): Promise<KnowledgeResult> {
 		const query = rawQuery.trim().slice(0, 1000); const signal = options.signal; signal?.throwIfAborted(); await this.load();
-		const { docs, chunks: all } = await this.corpus(signal); const scope = paperScope(options.identityQuery || query, docs, options.paperPaths);
+		const { docs, chunks: all } = await this.corpus(signal);
+		const identityQuery = options.identityQuery || query, dois = queryDois(identityQuery);
+		const scope = paperScope(identityQuery, docs, options.paperPaths, dois);
 		const chunks = scope ? all.filter((chunk) => scope.includes(chunk.path)) : all;
 		const warnings: string[] = []; const indexed = chunks.filter((chunk) => this.snapshot?.vectors.has(chunk.vectorKey));
 		const base = { warnings, scope, documents: docs.length, indexedChunks: indexed.length, totalChunks: chunks.length };
 		if (!query || scope && !scope.length) return { ...base, mode: "lexical", hits: [], warnings: ["未找到指定论文的来源笔记，未扩大到其他论文"] };
 		const ideas = /研究思路|研究方向|启发|设想|research ideas/i.test(options.identityQuery || query);
 		const eligible = chunks.filter((chunk) => ideas || !["navigation", "speculation"].includes(chunk.role));
-		const lexical = lexicalChunks(eligible, query); let mode = this.mode(); let candidates: KnowledgeChunk[] = lexical.slice(0, 64);
+		let lexical = lexicalChunks(eligible, query);
+		// A DOI in frontmatter identifies the source even when no body token matches.
+		if (dois.length && !lexical.length) lexical = eligible.map(chunk => ({ ...chunk, score: 0 }));
+		let mode = this.mode(); let candidates: KnowledgeChunk[] = lexical.slice(0, 64);
 		if (mode === "hybrid") {
 			if (indexed.length < chunks.length) warnings.push(`向量已覆盖 ${indexed.length}/${chunks.length} 个片段；新增或变化内容仍参加关键词检索，请更新索引`);
 			if (!indexed.length) { mode = "rerank"; warnings.push("尚无可用向量，本轮使用关键词＋重排"); }

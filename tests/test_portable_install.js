@@ -171,3 +171,57 @@ test("configured knowledge notes supply verified reading evidence without admitt
 	});
 	assert.deepEqual(current.evidence.map(item => item.path), [source]);
 });
+
+for (const entry of ["knowledge search", "deep reading lexical search"]) {
+	test(entry + " cites only the requested DOI from the configured notes directory", async () => {
+		const { root, plugin, TFile } = install(entry);
+		const notes = "独立笔记", doi = "10.99999/qzrv.dxk731", control = "10.99999/qzrv.dxk732", missing = "10.99999/qzrv.dxk733";
+		const targetPath = notes + "/sources/field-record.md", controlPath = notes + "/sources/control-record.md";
+		const targetQuote = "The copper tracer arrived after thirty-seven minutes.";
+		const controlQuote = "The copper tracer arrived after ninety-one minutes.";
+		const cases = [
+			[targetPath, "https://doi.org/" + doi.toUpperCase(), targetQuote],
+			[controlPath, control, controlQuote],
+			["Outside/sources/field-record.md", doi, "The copper tracer arrived after nine hundred minutes."],
+		];
+		const files = cases.map(([name, id, quote]) => {
+			const frontmatter = { title: "Coastal tracer study", doi: id };
+			write(root, name, "---\ntitle: Coastal tracer study\ndoi: " + id + "\n---\n# Observations\n" + quote + "\n");
+			return Object.assign(new TFile(), { path: name, basename: path.posix.basename(name, ".md"), extension: "md", stat: fs.statSync(path.join(root, name)), frontmatter });
+		});
+		Object.assign(plugin.app.vault, {
+			getMarkdownFiles: () => files, getAbstractFileByPath: name => files.find(file => file.path === name),
+			cachedRead: file => fs.promises.readFile(path.join(root, file.path), "utf8"),
+		});
+		plugin.app.metadataCache.getFileCache = file => ({ frontmatter: file.frontmatter });
+		await plugin.loadSettings();
+		await plugin.configureLibraryDirectories({ papers: "文献原件", notes });
+		plugin.settings.knowledgeRetrievalMode = "lexical";
+		plugin.getReadingWorkspace();
+		async function citations(question, keywords = question) {
+			if (entry === "knowledge search") {
+				const result = await plugin.searchKnowledge(keywords, keywords === question ? {} : { identityQuery: question });
+				const packets = await plugin.readVaultEvidencePacket({ knowledge_passages: result.hits, knowledge: { scope: result.scope } });
+				return packets.map(p => [p.path, p.content]);
+			}
+			const result = await plugin.readingEngine.vaultSearch(keywords, {
+				question, source: { kind: "article", path: "文献原件/实测.md", title: "Notes from the coast" }, signal: new AbortController().signal,
+			});
+			return result.evidence.map(e => [e.path, e.text]);
+		}
+		for (const [question, keywords, expected, quote] of [
+			[doi, doi, targetPath, targetQuote],
+			[doi + " copper tracer", doi + " copper tracer", targetPath, targetQuote],
+			["https://doi.org/" + doi.toUpperCase(), "copper tracer", targetPath, targetQuote],
+			[doi + " 本文 control-record", "copper tracer", targetPath, targetQuote],
+			[control, control, controlPath, controlQuote],
+		]) {
+			const hits = await citations(question, keywords);
+			assert.deepEqual(hits.map(([name]) => name), [expected], question);
+			assert.ok(hits[0][1].includes(quote), question);
+		}
+		for (const question of [missing, missing + " copper tracer", missing + " 本文 field-record"]) {
+			assert.deepEqual(await citations(question), [], question);
+		}
+	});
+}
