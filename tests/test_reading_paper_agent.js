@@ -34,7 +34,7 @@ async function productionEntries() {
  const Plugin=loadReading("plugin.ts",{obsidian,electron:{}}).default;
  const plugin=Object.create(Plugin.prototype);
  const profiles=["annotation-api","B"].map(id=>({id,name:id,model:id+"-model",type:"openai-compatible",capabilities:{vision:true},lastTest:{ok:true}}));
- Object.assign(plugin,{app:{vault:{adapter:new FileSystemAdapter()}},manifest:{},settings:{...settings,providerProfiles:profiles},
+ Object.assign(plugin,{app:{vault:{adapter:new FileSystemAdapter(),configDir:".study-settings"}},manifest:{id:"research-agent-reader"},settings:{...settings,providerProfiles:profiles},
   openPaperBody:async()=>false,activateReadingWorkspace:async()=>{},createReadingBackend:()=>{audit.cliConstructions++;throw Error("unexpected CLI backend");}});
  const invoked=[];
  let timeout=false, planningResponses=0;
