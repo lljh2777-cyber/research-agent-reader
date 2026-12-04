@@ -82,8 +82,14 @@ function fixture() {
 	assert.equal((await load(a)).colorRanges, undefined);
 	// Older color-only records can contain an excerpt note without a personal annotation mark.
 	const legacy = files.get(b.annotationPath);
-	legacy.data = legacy.data.replace(/"excerptMarkedAt":"[^"]+",/, "")
+	const startMarker = "<!-- agent-dashboard:annotation-start " + b.id + " -->";
+	const endMarker = "<!-- agent-dashboard:annotation-end " + b.id + " -->";
+	const start = legacy.data.indexOf(startMarker), end = legacy.data.indexOf(endMarker, start);
+	assert.ok(start >= 0 && end > start);
+	const block = legacy.data.slice(start, end)
+		.replace(/"excerptMarkedAt":"[^"]+",/, "")
 		.replace("<!-- agent-dashboard:manual-start -->", "<!-- agent-dashboard:manual-start -->\nExcerpt memo");
+	legacy.data = legacy.data.slice(0, start) + block + legacy.data.slice(end);
 	assert.equal(await service.clearExcerptColor(selection(text)), 2);
 	const cleared = await load(b);
 	assert.equal(cleared.excerptMarkedAt, b.createdAt);

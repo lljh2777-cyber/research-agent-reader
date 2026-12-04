@@ -38,6 +38,8 @@ papers/                            # Literature root (user-configurable)
 wiki/                              # Personal knowledge notes
 ```
 
+The library discovers loose Markdown and PDF files under the selected literature directory, including nested folders. The default is `papers/`. The default collection index is `papers/index.md`. Managed PDF, JATS and MinerU packages retain their own layout and validation rules. Personal annotations on papers in the literature directory are stored beside the source. Authored Wiki notes can also use inline annotation links.
+
 `papers/`, `wiki/`, and `Clippings/` are treated as isolated content roots—avoid creating wikilinks or Markdown links directly across these roots. The built-in vault health check audits `wiki/` and top-level Markdown files, applying only a lightweight cross-root boundary check to `papers/` and `Clippings/`.
 
 <details>
@@ -81,6 +83,7 @@ For the simplified product architecture and interaction conventions, see [Reader
 
 - **Obsidian Desktop `1.11.4` or later**. Mobile is not supported because the plugin uses Node.js APIs and can launch explicitly configured local processes.
 - Core reading, library browsing, and local annotations require **no AI account**, **no Python**, and **no external toolkit**.
+- The optional agent action that creates an article Wiki note requires a standalone Node.js executable on PATH.
 - The plugin does not download, install, or update external scripts, agent CLIs, models, or other dependencies. Missing optional tools are reported cleanly and never block the reader or built-in health check.
 
 ## Installation
@@ -88,7 +91,7 @@ For the simplified product architecture and interaction conventions, see [Reader
 ### Release install
 
 1. Download `main.js`, `manifest.json`, and `styles.css` from [Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2).
-2. Place all three files into `<vault>/.obsidian/plugins/research-agent-reader/`.
+2. Place all three files into `<vault>/.obsidian/plugins/research-agent-reader/`. If you use a custom Obsidian configuration folder, substitute its name for `.obsidian`.
 3. Enable **Research Agent Reader** under **Settings → Community plugins**. To update an existing install, disable the plugin, replace the three files, and re-enable it.
 
 ### Beta install (BRAT)

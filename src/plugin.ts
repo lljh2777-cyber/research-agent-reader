@@ -533,6 +533,8 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.registerEditorExtension(this.annotationHighlights.editor.extension);
 		this.lastContextFile = this.app.workspace.getActiveFile();
 		const rawSessions = await this.loadSettings();
+		setLibraryDirectories(this.app, this.settings.libraryDirectories);
+		useVaultClippings(this.app);
 		if (Array.isArray(rawSessions) && rawSessions.length) {
 			await this.cleanupQueryAnswerFiles(rawSessions);
 		}
@@ -1157,8 +1159,6 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.settings.readingTime = normalizeReadingTime(storedSettings.readingTime);
 		try { this.settings.libraryDirectories = libraryDirectories(storedSettings.libraryDirectories); }
 		catch { this.settings.libraryDirectories = undefined; }
-		setLibraryDirectories(this.app, this.settings.libraryDirectories);
-		useVaultClippings(this.app);
 		this.settings.annotationColorMeanings = normalizeAnnotationColorMeanings(storedSettings.annotationColorMeanings);
 		this.settings.fulltextUnpaywallEnabled=storedSettings.fulltextUnpaywallEnabled===true;
 		this.settings.fulltextUnpaywallEmail=typeof storedSettings.fulltextUnpaywallEmail==="string"?storedSettings.fulltextUnpaywallEmail.slice(0,254):"";
@@ -2854,14 +2854,15 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (!this.knowledgeService) {
 			const adapter = this.app.vault.adapter; if (!(adapter instanceof FileSystemAdapter)) throw new Error("向量检索需要桌面文件系统");
 			this.knowledgeModels = new BgeModels(() => String(this.app.secretStorage?.getSecret(this.settings.knowledgeSecretId) || "").trim());
-			this.knowledgeService = new KnowledgeRetrievalService((signal) => readKnowledgeDocuments(this.app, signal), new FileVectorStorage(path.join(adapter.getBasePath(), this.manifest.dir || ".obsidian/plugins/research-agent-reader")), this.knowledgeModels, () => this.settings.knowledgeRetrievalMode);
+			this.knowledgeService = new KnowledgeRetrievalService((signal) => readKnowledgeDocuments(this.app, signal), new FileVectorStorage(this.readingPluginDirectory()), this.knowledgeModels, () => this.settings.knowledgeRetrievalMode);
 		}
 		return this.knowledgeService;
 	}
 	searchKnowledge(query: string, options: SearchOptions = {}) { return this.getKnowledgeService().search(query, options); }
 	private readingPluginDirectory(): string {
 		const adapter = this.app.vault.adapter; if (!(adapter instanceof FileSystemAdapter)) throw new Error("知识整理需要桌面文件系统");
-		return path.join(adapter.getBasePath(), this.manifest.dir || ".obsidian/plugins/research-agent-reader");
+		const location = this.manifest.dir || path.join(this.app.vault.configDir, "plugins", this.manifest.id);
+		return path.join(adapter.getBasePath(), location);
 	}
 	subscribeClipperChanges(listener: () => boolean): () => void {
 		return subscribeLibraryChanges(this.app.vault, listener);
@@ -4225,7 +4226,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (!this.readingWorkspace) {
 			const adapter = this.app.vault.adapter;
 			if (!(adapter instanceof FileSystemAdapter)) throw new Error("交互深读需要桌面文件系统");
-			this.readingWorkspace = new ReadingWorkspaceService(this.app, adapter.getBasePath(), path.join(adapter.getBasePath(), this.manifest.dir || ".obsidian/plugins/research-agent-reader"));
+			this.readingWorkspace = new ReadingWorkspaceService(this.app, adapter.getBasePath(), this.readingPluginDirectory());
 			this.readingEngine = new ReadingEngine(this.readingWorkspace, session => session.source.kind === "code" ? this.createReadingBackend(session) : this.createPaperBackend(session.backend), async (query, context) => {
 				const prefixes = ["sources", "concepts", "methods", "datasets", "synthesis", "mocs", "projects", "entities", "code", "r", "linux"].map((folder) => "wiki/" + folder);
 				let paperPaths: string[] | undefined;

@@ -38,6 +38,8 @@ papers/                            # 文献根目录（可自定义）
 wiki/                              # 个人知识笔记
 ```
 
+文献库会在所选文献目录及其子目录中查找普通 Markdown 和 PDF。默认目录为 `papers/`，`papers/index.md` 是默认文献索引。托管 PDF、JATS 和 MinerU 原文包继续使用各自的目录结构和校验规则。文献目录内的个人批注保存在原文旁，个人编写的 Wiki 笔记也可使用行内批注链接。
+
 `papers/`、`wiki/` 与 `Clippings/` 视为彼此隔离的内容根，请勿跨根建立双向链接或 Markdown 链接。内置的知识库体检主要审计 `wiki/` 与顶层 Markdown，对 `papers/` 和 `Clippings/` 仅执行轻量的跨根边界检查。
 
 <details>
@@ -81,6 +83,7 @@ papers/<citekey>/
 
 - **Obsidian 桌面端 `1.11.4` 及以上版本**。由于依赖 Node.js API 且支持启动用户显式配置的本机进程，暂不支持移动端。
 - 核心阅读、文献库管理与本地批注**不需要 AI 账号、Python 或任何外部工具包**。
+- 通过可选的 Agent 入库操作新建文章 Wiki 笔记时，系统 PATH 中需要有独立的 Node.js 可执行文件。
 - 插件不会自行下载、安装或更新任何外部脚本、CLI 工具、模型或依赖；缺少可选工具时仅提示不可用，不影响阅读器与内置体检正常运行。
 
 ## 安装方式
@@ -88,7 +91,7 @@ papers/<citekey>/
 ### Release 安装
 
 1. 从 [Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2) 下载 `main.js`、`manifest.json`、`styles.css`。
-2. 将三个文件放入 `<vault>/.obsidian/plugins/research-agent-reader/`。
+2. 将三个文件放入 `<vault>/.obsidian/plugins/research-agent-reader/`。如已在 Obsidian 中自定义配置目录，请将 `.obsidian` 换成实际目录名。
 3. 在 Obsidian 的 **设置 → 第三方插件** 中启用 **Research Agent Reader**。更新已有安装时，先禁用插件、替换这三个文件后再重新启用。
 
 ### Beta 安装（BRAT）

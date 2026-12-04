@@ -1,6 +1,6 @@
 """Reproduce pinned public CC BY sources outside the repo/Vault. No overwrites or cleanup.
 
-Windows: D:\\python\\python.exe -X utf8 scripts/capture-reading-quality.py <new-source-root>
+Windows: python -X utf8 scripts/capture-reading-quality.py <new-source-root>
 Requires PyMuPDF 1.27.2.3 only when creating pdf-text.json; does not install dependencies.
 """
 from pathlib import Path

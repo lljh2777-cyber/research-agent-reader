@@ -13,6 +13,7 @@ import type { ReadingEvidence, ReadingImage, ReadingSource } from "./types";
 import { validateSourcePackageFile } from "../sources/reading-guard";
 import { openStructuredDocument } from "./structured-document";
 import { currentVaultSource } from "./source-picker";
+import { MINERU_PACKAGE_MARKERS } from "../papers/catalog-reader";
 
 interface PdfPage {
 	getTextContent(): Promise<{ items: Array<{ str?: string; hasEOL?: boolean }> }>;
@@ -98,7 +99,7 @@ export class ReadingDocumentLoader {
 			rawPath = path.relative(this.vaultRoot, await currentVaultSource(this.vaultRoot, rawPath)).split(path.sep).join("/");
 			const folder = path.posix.dirname(rawPath);
 			const managed = /^papers\/[^/]+\/article\.md$/.test(rawPath)
-				&& ["_extraction", "_source", "mineru-result.json"].some(name => this.app.vault.getAbstractFileByPath(folder + "/" + name));
+				&& ["_source", ...MINERU_PACKAGE_MARKERS].some(name => this.app.vault.getAbstractFileByPath(folder + "/" + name));
 			if (!managed && /\.md$/i.test(rawPath) && !/[:\\]/.test(rawPath) && rawPath.split("/").every(part => part && !part.startsWith("."))) {
 				const file = this.app.vault.getAbstractFileByPath(rawPath);
 				if (!(file instanceof TFile)) throw new Error("批注论文 Markdown 不存在");

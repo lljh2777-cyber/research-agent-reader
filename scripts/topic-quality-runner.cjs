@@ -177,7 +177,7 @@ function startInObsidian(app, options) {
  const plugin = app.plugins.plugins['research-agent-reader'], selected = plugin?.getVerifiedProviderProfiles().find(p => p.id === profileId);
  if (!selected) fail('Select an already verified model profile');
  const profile = profileInfo(selected, loaded.runtime), vault = app.vault.adapter.getBasePath();
- const deployed = path.join(vault, plugin.manifest.dir || '.obsidian/plugins/research-agent-reader', 'main.js');
+ const deployed = path.join(vault, plugin.manifest.dir || path.join(app.vault.configDir, 'plugins', plugin.manifest.id), 'main.js');
  if (plugin.manifest.version !== loaded.plan.pluginVersion || io.sha(fs.readFileSync(deployed)) !== loaded.plan.pluginHash) fail('Deployed plugin differs from prepared runtime baseline');
  const directory = io.privateTarget(outputDirectory, [planDirectory, vault]); fs.mkdirSync(directory);
  const store = diskStore(directory);

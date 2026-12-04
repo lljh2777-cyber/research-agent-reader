@@ -28,6 +28,53 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 	put(plugin, "reading-sessions/" + session.id + ".json", session);
 	put(vault, "wiki/sources/paper.md", frontmatter({ title: m.identity.title, doi: "https://doi.org/" + m.identity.identifiers.doi }));
 	const v = readonly(vault), p = readonly(plugin);
+	await check("mixed paper folders preserve independent PDFs and only the managed index is reserved", async () => {
+		const local = f.storage();
+		put(local, "Shelf/index.md", "# Index of marine diversity");
+		put(local, "Shelf/Series/paper.md", "# Waves");
+		put(local, "Shelf/Series/tides.md", "# Tides");
+		put(local, "Shelf/Series/coast.pdf", "%PDF-1.4\nCoastal measurements\n%%EOF");
+		put(local, "papers/index.md", "# Package index");
+		const scan = paperDirectory => readPaperLibrary(readonly(local), readonly(f.storage()), { ...options, paperDirectory });
+		const result = await scan("Shelf");
+		assert.deepEqual(result.readIssues, []);
+		assert.deepEqual(result.papers.map(paper => paper.objects.map(item => item.id)).sort(), [
+			["Shelf/Series/coast.pdf"], ["Shelf/Series/paper.md"], ["Shelf/Series/tides.md"], ["Shelf/index.md"],
+		]);
+		assert.deepEqual((await scan("papers")).papers, []);
+	});
+	await check("folder access failure does not hide other papers or classify private package contents as loose sources", async () => {
+		const st = f.storage(), ps = f.storage();
+		put(st, "Shelf/Closed/placeholder.md", "unreadable");
+		put(st, "Shelf/Coast/1998/Expedition.md", "# Expedition");
+		put(st, "Shelf/Package/_extraction/manifest.json", "{}");
+		put(st, "Shelf/Package/article.md", "Package body");
+		put(st, "Shelf/_translations/staging.md", "Working draft");
+		const reader = readonly(st);
+		const result = await readPaperLibrary({
+			...reader, list: async dir => {
+				if (dir === "Shelf/Closed") throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+				return reader.list(dir);
+			},
+		}, readonly(ps), { ...options, paperDirectory: "Shelf" });
+		assert.deepEqual(result.papers.flatMap(paper => paper.objects.map(item => item.id)), ["Shelf/Coast/1998/Expedition.md"]);
+		assert.deepEqual(result.readIssues.map(issue => issue.path), ["Shelf/Closed"]);
+	});
+	await check("the figures reader opens an ordinary article.md and keeps incomplete extraction packages on the verified path", async () => {
+		class TFile {}
+		const { ReaderDocumentLoader } = loadReading("reader/document-loader.ts", { obsidian: { TFile, normalizePath: p => p } });
+		const name = "papers/Survey/article.md", file = Object.assign(new TFile(), { path: name, extension: "md", stat: { size: 26 } });
+		const paths = new Set([name]);
+		const app = { vault: { adapter: { exists: async p => paths.has(p) }, getAbstractFileByPath: p => p === name ? file : null, cachedRead: async () => "# Tide pools\nCoast survey." } };
+		const loader = new ReaderDocumentLoader(app);
+		assert.equal((await loader.load(name)).sourceKind, "markdown");
+		for (const marker of ["_extraction", "mineru-result.json", "_source"]) {
+			paths.add("papers/Survey/" + marker);
+			// The real MinerU loader requires a disk-backed vault even when the article is indexed.
+			await assert.rejects(loader.load(name), marker === "_source" ? /结构化包入口无效/ : /可信的桌面文件系统根路径/);
+			paths.delete("papers/Survey/" + marker);
+		}
+	});
 	await check("a JATS annotation file can sit beside its article while other unregistered files still fail verification", async () => {
 		const root = articlePath.slice(0, articlePath.lastIndexOf("/"));
 		const extra = (name, directory = false) => ({ ...v, list: async dir => (await v.list(dir)).concat(dir === root ? [{ name, directory }] : []) });

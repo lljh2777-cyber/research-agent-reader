@@ -53,10 +53,6 @@ assert.doesNotMatch(pluginSource, /hotkeys:\s*\[/);
 assert.match(pluginSource, /event\.ctrlKey\s*\|\|\s*event\.metaKey/);
 assert.match(pluginSource, /event\.shiftKey/);
 assert.match(pluginSource, /"mouseover"/);
-assert.match(
-	pluginSource,
-	/a\.internal-link\[data-href\*="\/annotations\/"\]\[data-href\*="#\^ann-"\]/,
-);
 assert.match(serviceSource, /wiki\/annotations/);
 assert.match(serviceSource, /#\^\$\{record\.id\}/);
 assert.match(serviceSource, /isTableCell:\s*block\.matches\("td, th"\)/);
@@ -104,6 +100,9 @@ assert.match(popoverSource, /private clampPosition/);
 assert.match(popoverSource, /if \(this\.manualPosition\)/);
 assert.doesNotMatch(popoverSource, /text:\s*"关闭"/);
 assert.match(styles, /a\.internal-link\[data-href\*="\/annotations\/"\]/);
+for (const suffix of [".annotations", ".批注", ".annotations.md", ".批注.md"]) {
+	assert.ok(styles.includes('[data-href*="' + suffix + '#^ann-"]'), suffix);
+}
 assert.match(styles, /\.agent-annotation-header[\s\S]*cursor:\s*grab/);
 assert.match(styles, /\.agent-annotation-popover\.is-dragging[\s\S]*cursor:\s*grabbing/);
 
@@ -145,4 +144,36 @@ assert.deepStrictEqual(
 	[],
 );
 
-console.log("DASHBOARD_ANNOTATIONS_TEST_OK");
+async function checkAnnotationLinks() {
+	class Link {
+		constructor(href) { this.dataset = { href }; }
+		closest(selector) { return selector === "a.internal-link" ? this : null; }
+	}
+	global.Element = Link;
+	plugin.app = {};
+	const opened = [];
+	plugin.annotationService = {
+		loadAnnotation: async (target, id) => ({ target, id }),
+		openAnnotationDocument: async record => opened.push(record),
+	};
+	for (const [target, handled] of [
+		["wiki/annotations/legacy", true],
+		["Field work/中文 survey.md.annotations", true],
+		["Field work/tide.pdf.批注.md", true],
+		["Field work/ordinary", false],
+	]) {
+		let prevented = false, stopped = false;
+		await plugin.handleAnnotationLinkClick({
+			target: new Link(target + "#^ann-123"), button: 0, shiftKey: true,
+			preventDefault() { prevented = true; }, stopPropagation() { stopped = true; },
+		});
+		assert.equal(prevented, handled);
+		assert.equal(stopped, handled);
+	}
+	assert.deepEqual(opened, [
+		{ target: "wiki/annotations/legacy", id: "ann-123" },
+		{ target: "Field work/中文 survey.md.annotations", id: "ann-123" },
+		{ target: "Field work/tide.pdf.批注", id: "ann-123" },
+	]);
+}
+checkAnnotationLinks().then(() => console.log("DASHBOARD_ANNOTATIONS_TEST_OK")).catch(error => { console.error(error); process.exitCode = 1; });

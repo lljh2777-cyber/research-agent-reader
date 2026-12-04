@@ -1,8 +1,10 @@
 import * as esbuild from "esbuild";
+import { fileURLToPath } from "node:url";
 
 const watch = process.argv.includes("--watch");
 
 const buildOptions = {
+	absWorkingDir: fileURLToPath(new URL(".", import.meta.url)),
 	entryPoints: ["src/main.ts"],
 	bundle: true,
 	external: ["obsidian", "electron", "@codemirror/state", "@codemirror/view"],

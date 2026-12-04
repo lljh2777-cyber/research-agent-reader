@@ -2,6 +2,7 @@ import { clipperDoi, clipSource, isClipperPath, type ClipperDirectory } from "./
 import * as path from "node:path";
 import { parseAcquisitionInput } from "../fulltext/contracts";
 import { SourceCatalog } from "../papers/catalog";
+import { MINERU_PACKAGE_MARKERS } from "../papers/catalog-reader";
 import { bytesDigest, objectDigest, safeCitekey } from "../papers/identity";
 import { noteIdentifiers } from "../papers/note-identity";
 import { loadSourcePackage } from "../sources/package";
@@ -194,49 +195,55 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		if (!item) { item = await readVaultPdf(v, name); addSource(item); }
 		return item;
 	};
-	const paperDirectory = options.paperDirectory;
-	if (paperDirectory && safeVaultFile(paperDirectory)) {
-		try {
-			for (const entry of await v.list(paperDirectory)) {
-				const name = paperDirectory + "/" + entry.name;
-				if (entry.name.startsWith(".")) continue;
-				try {
-					if (!entry.directory) {
-						if (isArticleAnnotationPath(name)) annotationFiles.add(name);
-						else if (/\.pdf$/i.test(name)) await readPdf(name);
-						else if (/\.md$/i.test(name) && entry.name !== "index.md") await readMarkdown(name);
-						continue;
-					}
-					const files = await v.list(name);
-					for (const file of files) if (!file.directory && isArticleAnnotationPath(file.name)) annotationFiles.add(name + "/" + file.name);
-					if (files.some(f => f.directory && (f.name === "_source" || f.name === "_extraction"))) continue;
-					const hasOriginal = files.some(f => !f.directory && f.name === "paper.md");
-					const original = clippedFolders.get(name) || (hasOriginal ? await readMarkdown(name + "/paper.md") : undefined);
-					if (original && !isClipperPath(original.id)) {
-						if (files.some(f => !f.directory && f.name === "translation.json")) {
-							const manifest = await v.read(name + "/translation.json");
-							if (manifest) {
-								try {
-									const doi = clipperDoi(JSON.parse(decode(manifest))?.doi);
-									if (doi && original.identifiers.doi && doi !== original.identifiers.doi) issue("sources", name, "剪藏清单与原文 DOI 不一致", false);
-									else if (doi) original.identifiers.doi = doi;
-								} catch { issue("sources", name + "/translation.json", "剪藏清单无法解析", false); }
-							}
-						}
-						if (files.some(f => !f.directory && f.name === "paper.zh-CN.md")) {
-							const translated = await readMarkdown(name + "/paper.zh-CN.md");
-							translated.companionOf = original.id;
-							original.source.bilingual = true;
-						}
-					}
-					const pdfs = files.filter(f => !f.directory && /\.pdf$/i.test(f.name));
-					for (const file of pdfs) {
-						const pdf = await readPdf(name + "/" + file.name);
-						if (original && pdfs.length === 1) pdf.companionOf = original.id;
-					}
-				} catch (error) { issue("sources", name, error, false); }
+	const paperDirectory = options.paperDirectory ?? "papers";
+	const folders = safeVaultFile(paperDirectory) ? [paperDirectory] : [];
+	for (const folder of folders) {
+		let entries: Awaited<ReturnType<LibraryReadStorage["list"]>>;
+		try { entries = await v.list(folder); }
+		catch (error) { issue("sources", folder, error); continue; }
+		const files = entries.filter(entry => !entry.directory && !entry.name.startsWith("."));
+		for (const { name } of files) if (isArticleAnnotationPath(name)) annotationFiles.add(folder + "/" + name);
+		if (["_source", ...MINERU_PACKAGE_MARKERS].some(marker => entries.some(entry => entry.name === marker))) continue;
+
+		const hasOriginal = files.some(file => file.name === "paper.md");
+		let original = clippedFolders.get(folder);
+		if (!original && hasOriginal) {
+			const name = folder + "/paper.md";
+			try { original = await readMarkdown(name); }
+			catch (error) { issue("sources", name, error, false); }
+		}
+		for (const entry of entries) {
+			if (entry.directory && !entry.name.startsWith(".") && entry.name !== "_translations" && !(hasOriginal && entry.name === "images")) {
+				folders.push(folder + "/" + entry.name);
 			}
-		} catch (error) { issue("sources", paperDirectory, error); }
+		}
+		const pdfs = files.filter(file => /\.pdf$/i.test(file.name));
+		const markdownFiles = files.filter(file => /\.md$/i.test(file.name) && !isArticleAnnotationPath(file.name));
+		const pairPdf = folder !== paperDirectory && pdfs.length === 1
+			&& markdownFiles.every(file => file.name === "paper.md" || file.name === "paper.zh-CN.md");
+		for (const file of files) {
+			const name = folder + "/" + file.name;
+			try {
+				if (file.name === "translation.json" && original && !isClipperPath(original.id)) {
+					const manifest = await v.read(name);
+					if (!manifest) continue;
+					const doi = clipperDoi(JSON.parse(decode(manifest))?.doi);
+					if (doi && original.identifiers.doi && doi !== original.identifiers.doi) issue("sources", name, "剪藏清单与原文 DOI 不一致", false);
+					else if (doi) original.identifiers.doi = doi;
+				} else if (/\.pdf$/i.test(file.name)) {
+					const pdf = await readPdf(name);
+					if (original && pairPdf) pdf.companionOf = original.id;
+				} else if (/\.md$/i.test(file.name) && !isArticleAnnotationPath(file.name) && file.name !== "paper.md"
+					&& name !== "papers/index.md") {
+					if (file.name === "paper.zh-CN.md" && original && isClipperPath(original.id)) continue;
+					const item = await readMarkdown(name);
+					if (file.name === "paper.zh-CN.md" && original) {
+						item.companionOf = original.id;
+						original.source.bilingual = true;
+					}
+				}
+			} catch (error) { issue("sources", name, error, false); }
+		}
 	}
 	const noteRoots = [...new Set(["wiki", ...(safeVaultFile(options.noteDirectory) ? [options.noteDirectory] : [])])];
 	for (const root of noteRoots) await walk(root + "/sources", "notes", async name => {

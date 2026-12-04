@@ -64,23 +64,25 @@ function select(sourcePath, content, selectedText, occurrence = 0) {
 }
 
 async function main() {
-	for (const sourcePath of ["papers/example/article.md", "Clippings/example.md"]) {
+	const settings = { libraryDirectories: { papers: "Research & 资料/原文", notes: "My notes" } };
+	for (const sourcePath of ["papers/example/article.md", "Clippings/example.md", "Research & 资料/原文/2026/Field [B].md", "Imported/Expedition/paper.md"]) {
 		const source = "# Results\n\nFirst result: the selected passage.\n\n<!-- note -->\nSecond result: the selected passage.\n<!-- agent-dashboard:annotation-start quoted -->\n";
 		const state = memoryVault(sourcePath, source);
-		const service = new AnnotationService(state.app, {});
+		const service = new AnnotationService(state.app, { settings });
 		const selection = select(sourcePath, source, "the selected passage", 1);
 		const beforeHash = createHash("sha256").update(source).digest("hex");
 		const record = await service.createAnnotation(selection, { manualText: "Independent note" });
 		assert.equal(state.entries.get(sourcePath).text, source);
 		assert.equal(createHash("sha256").update(state.entries.get(sourcePath).text).digest("hex"), beforeHash);
 		assert.ok(state.writes.every((name) => name === sourcePath + ".annotations.md"));
+		assert.ok(!state.entries.get(record.annotationPath).text.includes("[[" + sourcePath.slice(0, -3)));
 		assert.doesNotMatch(state.entries.get(record.annotationPath).text, /\[\[(?:papers|Clippings)\//i);
 		assert.doesNotMatch(state.entries.get(record.annotationPath).text, /<!-- note -->/);
 		assert.equal((state.entries.get(record.annotationPath).text.match(/<!-- agent-dashboard:annotation-start /g) || []).length, 1);
 		assert.equal(record.sourceAnchor.start, selection.sourceStart);
 
 		// Reload the service and serialized record, then reopen the exact occurrence.
-		const reloaded = new AnnotationService(state.app, {});
+		const reloaded = new AnnotationService(state.app, { settings });
 		const found = await reloaded.findAnnotationForSelection(selection);
 		assert.equal(found.id, record.id);
 		assert.equal(found.manualText, "Independent note");

@@ -467,6 +467,9 @@ async function testRetrievalDispatcher() {
 	const toolkitDir = fs.mkdtempSync(path.join(os.tmpdir(), "rar-toolkit-"));
 	try {
 		plugin.settings = { toolkitRoot: toolkitDir, pythonExecutable: process.execPath, knowledgeRetrievalMode: "lexical" };
+		const ownVault = path.join(toolkitDir, "knowledge-base");
+		fs.mkdirSync(ownVault);
+		plugin.app = { vault: { adapter: { getBasePath: () => ownVault } } };
 		const missingTrace = await plugin.runVaultRetrievalPreflight("run-2", "问题", []);
 		assert.equal(missingTrace.engine, "in-plugin-lexical");
 		assert.equal(missingTrace.retriever_fallback, undefined);
@@ -506,6 +509,11 @@ async function testRetrievalDispatcher() {
 		assert.match(String(failedTrace.retriever_fallback.reason), /工具链检索失败/);
 		assert.match(String(failedTrace.retriever_fallback.reason), /Python 进程退出码 1/);
 		assert.equal(lexicalCalls.length, 3);
+		plugin.app.vault.adapter.getBasePath = () => path.join(toolkitDir, "other-vault");
+		const other = await plugin.runVaultRetrievalPreflight("run-5", "问题", []);
+		assert.equal(other.engine, "in-plugin-lexical");
+		assert.equal(other.retriever_fallback, undefined);
+		assert.equal(lexicalCalls.length, 4);
 	} finally {
 		console.log("RETRIEVAL_DISPATCHER_FIXTURE_RETAINED: " + toolkitDir);
 	}

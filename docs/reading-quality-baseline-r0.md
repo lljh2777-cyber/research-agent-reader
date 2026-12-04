@@ -60,13 +60,13 @@ instructionsHash: f5b1584ca2aa57435a27aa70d85b63bc312720a3901745a4654a816785b389
 
 ## 复现与导出
 
-在项目根目录执行。下列目录是仓库外的开发材料目录，输出文件必须使用未占用的名字；不写正式 Vault，不覆盖或清理已有文件。
+在项目根目录执行。示例使用仓库旁的 `reader-quality` 目录，请选择位于仓库与 Obsidian 库外的工作目录。导出文件使用新名字。Windows 示例使用 PATH 中的 Python，macOS 和 Linux 可使用 `python3`。
 
 ```powershell
-D:\python\python.exe -X utf8 scripts/capture-reading-quality.py E:/research-reader/quality-baseline-20260911/sources
-node scripts/reading-quality-baseline.cjs verify E:/research-reader/quality-baseline-20260911/sources
-node scripts/reading-quality-baseline.cjs inputs E:/research-reader/quality-baseline-20260911/sources E:/research-reader/quality-baseline-20260911/model-inputs-new.json
-node scripts/reading-quality-baseline.cjs review E:/research-reader/quality-baseline-20260911/sources E:/research-reader/quality-baseline-20260911/review-new.md
+python -X utf8 scripts/capture-reading-quality.py ../reader-quality/sources
+node scripts/reading-quality-baseline.cjs verify ../reader-quality/sources
+node scripts/reading-quality-baseline.cjs inputs ../reader-quality/sources ../reader-quality/model-inputs.json
+node scripts/reading-quality-baseline.cjs review ../reader-quality/sources ../reader-quality/review.md
 pnpm test:quality-baseline
 ```
 

@@ -112,12 +112,15 @@ function yamlString(value: string): string {
 	return JSON.stringify(value);
 }
 
-export function usesDetachedAnnotations(sourcePath: string): boolean {
-	return isTranslationPath(sourcePath) || /^(papers|Clippings)\//i.test(normalizePath(sourcePath));
+export function usesDetachedAnnotations(sourcePath: string, paperDirectory?: string): boolean {
+	const normalized = normalizePath(sourcePath);
+	return isTranslationPath(normalized) || /^(papers|Clippings)\//i.test(normalized)
+		|| /(?:^|\/)paper\.md$/.test(normalized)
+		|| Boolean(paperDirectory && normalized.startsWith(paperDirectory + "/"));
 }
 
-function sourceReference(sourcePath: string): string {
-	if (!usesDetachedAnnotations(sourcePath)) return `[[${sourcePath.replace(/\.md$/i, "")}]]`;
+function sourceReference(sourcePath: string, paperDirectory?: string): string {
+	if (!usesDetachedAnnotations(sourcePath, paperDirectory)) return `[[${sourcePath.replace(/\.md$/i, "")}]]`;
 	const fence = "`".repeat(Math.max(0, ...(sourcePath.match(/`+/g) || []).map((run) => run.length)) + 1);
 	return `${fence} ${sourcePath} ${fence}`;
 }
@@ -653,7 +656,8 @@ export class AnnotationService {
 		const sourceFile = this.app.vault.getAbstractFileByPath(selection.sourcePath);
 		if (!(sourceFile instanceof TFile)) throw new Error("原始 Markdown 文件不存在");
 		const color = annotationColor(draft.color);
-		const detached = !!color || usesDetachedAnnotations(sourceFile.path) || !!selection.bilingual || selection.detached === true || markdownNeedsDetached(selection.selectedText);
+		const detached = !!color || usesDetachedAnnotations(sourceFile.path, this.plugin.settings?.libraryDirectories?.papers)
+			|| !!selection.bilingual || selection.detached === true || markdownNeedsDetached(selection.selectedText);
 		const content = await this.app.vault.read(sourceFile);
 		if (selection.bilingual || isTranslationPath(selection.sourcePath)) prepareExcerpt(selection, content);
 		const location = this.relocateSelection(content, selection);
@@ -1295,7 +1299,7 @@ export class AnnotationService {
 			`${META_PREFIX}${serializedMeta} -->`,
 			"",
 			record.pdfExcerpt ? `原文：\n\n<pre>${escaped(record.selectedText)}</pre>\n` : markdownNeedsDetached(record.selectedText) ? `${quoteLabel(record)}：\n\n<pre>${escaped(displayText)}</pre>\n` : `- ${quoteLabel(record)}：${record.selectedText}`,
-			`- 来源：${sourceReference(record.sourcePath)}`,
+			`- 来源：${sourceReference(record.sourcePath, this.plugin.settings?.libraryDirectories?.papers)}`,
 			record.section ? `- 章节：${record.section}` : "",
 			...(record.color ? [`- 颜色标注：${ANNOTATION_COLORS[record.color]}（个人阅读标记）`] : []),
 			`- 创建：${record.createdAt}`,
@@ -1338,7 +1342,7 @@ export class AnnotationService {
 			"",
 			`# ${this.sourceTitle(record.sourcePath)}批注`,
 			"",
-			`来源：${sourceReference(record.sourcePath)}`,
+			`来源：${sourceReference(record.sourcePath, this.plugin.settings?.libraryDirectories?.papers)}`,
 			"",
 			block,
 			"",

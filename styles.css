@@ -3145,7 +3145,8 @@ body.theme-dark,
 		transition-duration: 0.01ms;
 	}
 }
-.markdown-rendered a.internal-link[data-href*="/annotations/"][data-href*="#^ann-"] {
+.markdown-rendered a.internal-link[data-href*="/annotations/"][data-href*="#^ann-"],
+.markdown-rendered a.internal-link:is([data-href*=".annotations#^ann-"], [data-href*=".批注#^ann-"], [data-href*=".annotations.md#^ann-"], [data-href*=".批注.md#^ann-"]) {
 	border-bottom: 2px solid color-mix(in srgb, var(--interactive-accent), transparent 35%);
 	border-radius: 2px;
 	background: color-mix(in srgb, var(--interactive-accent), transparent 88%);
@@ -3154,7 +3155,8 @@ body.theme-dark,
 	cursor: pointer;
 }
 
-.markdown-rendered a.internal-link[data-href*="/annotations/"][data-href*="#^ann-"]:hover {
+.markdown-rendered a.internal-link[data-href*="/annotations/"][data-href*="#^ann-"]:hover,
+.markdown-rendered a.internal-link:is([data-href*=".annotations#^ann-"], [data-href*=".批注#^ann-"], [data-href*=".annotations.md#^ann-"], [data-href*=".批注.md#^ann-"]):hover {
 	background: color-mix(in srgb, var(--interactive-accent), transparent 78%);
 	color: var(--text-normal);
 }

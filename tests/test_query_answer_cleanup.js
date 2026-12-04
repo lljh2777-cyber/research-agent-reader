@@ -43,16 +43,22 @@ async function fixture(t, stored) {
 	Object.assign(host, {
 		manifest: { dir: "plugin" }, app: {
 			vault: { adapter: new FileSystemAdapter(), on: noop },
-			workspace: { getActiveFile: () => null, on: noop, onLayoutReady: noop },
+			workspace: { getActiveFile: () => null, on: noop, offref: noop, onLayoutReady: noop },
 		},
 		addChild: x => x, registerObsidianProtocolHandler: noop, registerView: name => order.push(name),
 		addCommand: noop, registerEvent: noop, registerDomEvent: noop, registerMarkdownPostProcessor: noop,
+		registerEditorExtension: extension => assert.ok(Array.isArray(extension) && extension.length > 0),
 		addRibbonIcon: noop, addStatusBarItem: () => ({ setText: noop }), addSettingTab: () => order.push("settings-tab"),
 		getAcquisitionService: () => ({ ready: noop }), getJatsWikiService: () => ({ ready: noop }),
 	});
-	const originalDocument = globalThis.document;
+	const originalDocument = globalThis.document, originalWindow = globalThis.window;
 	globalThis.document = {};
-	t.after(() => { globalThis.document = originalDocument; });
+	globalThis.window = { setInterval, clearInterval, setTimeout, clearTimeout };
+	t.after(() => {
+		host.stopReadingClock?.();
+		globalThis.window = originalWindow;
+		globalThis.document = originalDocument;
+	});
 	const answers = path.join(root, "task-output", "query-answers");
 	const dir = id => path.join(answers, id);
 	async function write(id, name = "message-one.md") {

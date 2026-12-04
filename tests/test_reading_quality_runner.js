@@ -25,6 +25,18 @@ const rawAnswer = (text = "2 mg [Q01-E1], [Q01-V1]", finish = "stop") => ({ mode
 function fakeExecute(raw = rawAnswer(), after) { return async (request, hooks) => { const wire = { url: profile.baseUrl + "/chat/completions", method: "POST", body: { model: request.model, messages: request.messages, max_tokens: request.maxTokens, stream: false } }; hooks.onRequest(wire); hooks.onResponse({ status: 200, text: JSON.stringify(raw) }); after?.(hooks, wire); return { text: raw.choices[0].message.content, raw }; }; }
 const run = (store, execute = fakeExecute(), controller = new AbortController()) => r.runCases({ plan, inputs: plan.inputs, profile, execute, store, signal: controller.signal, mode: "simulated" });
 (async () => {
+	if (process.argv[2]) await test("offline preparation selects Python through PATH and verifies all pinned visuals", () => {
+		const { prepare } = require("../scripts/prepare-reading-quality.cjs");
+		const sources = path.resolve(process.argv[2]), searchPath = process.env.PATH;
+		try {
+			process.env.PATH = root;
+			assert.throws(() => prepare(sources, path.join(root, "no-python")), error =>
+				error.code === "ENOENT" && error.path === (process.platform === "win32" ? "python" : "python3"));
+		} finally { process.env.PATH = searchPath; }
+		const result = prepare(sources, path.join(root, "pinned-plan"));
+		assert.equal(result.questions, 18);
+		assert.equal(result.decodedVisuals, 5);
+	});
 	await test("frozen plan hashes and inputs", () => { assert.equal(r.loadPlan(planDirectory, plan.planHash).inputs[0].inputHash, q.inputHash); assert.throws(() => r.loadPlan(planDirectory, "0".repeat(64))); });
 	await test("input tampering and reference injection rejected", () => { const bad = structuredClone(plan); bad.inputs[0].expectedPoints = ["SECRET RUBRIC"]; const { inputHash, ...input } = bad.inputs[0]; bad.inputs[0].inputHash = io.sha(JSON.stringify(input)); const { planHash, ...base } = bad; bad.planHash = io.sha(JSON.stringify(base)); const folder = path.join(root, "bad-plan"); fs.mkdirSync(folder); io.save(folder, "plan.json", bad); assert.throws(() => r.loadPlan(folder, bad.planHash), /reference leakage/); });
 	await test("image bytes and provenance bound to frozen input", () => { const prepared = r.prepareRequest(q, [image], () => bytes, profile); assert.equal(prepared.visuals[0].sha256, io.sha(bytes)); assert.ok(prepared.request.messages[1].content.some(c => c.image_url?.url.endsWith(bytes.toString("base64")))); assert.ok(!JSON.stringify(prepared.request).includes("expectedPoints")); assert.throws(() => r.prepareRequest(q, [image], () => Buffer.alloc(bytes.length), profile), /changed/); assert.throws(() => r.prepareRequest(q, [], () => bytes, profile)); assert.throws(() => r.prepareRequest(q, [image], () => bytes, { ...profile, vision: false })); });

@@ -42,13 +42,14 @@ check(/THIRD_PARTY_NOTICES\.md/.test(readme), "README links to third-party notic
 
 const sourceFiles = execFileSync("git", [
 	"ls-files",
+	"-z",
 	"--cached",
 	"--others",
 	"--exclude-standard",
 ], {
 	cwd: root,
 	encoding: "utf8",
-}).split(/\r?\n/).filter(Boolean);
+}).split("\0").filter(Boolean);
 const publicTextExtensions = new Set([
 	".css", ".js", ".cjs", ".json", ".md", ".mjs", ".ts", ".yaml", ".yml",
 ]);
@@ -65,6 +66,10 @@ const sourceText = sourceFiles
 	.join("\n");
 const privateMarkers = ["Thomas" + " Wade", "THOMAS" + "~1", "paper-" + "knowledge-base"];
 check(!privateMarkers.some((marker) => sourceText.toLowerCase().includes(marker.toLowerCase())), "Public sources contain no private workspace identity or path");
+const installText = ["main.js", "manifest.json", "styles.css"].filter(name => fs.existsSync(path.join(root, name))).map(read).join("\n");
+check(!privateMarkers.some(marker => installText.toLowerCase().includes(marker.toLowerCase())), "Install assets contain no known private workspace markers");
+check(!/-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/.test(installText), "Install assets contain no private key headers");
+check(!/\/\/[#@] sourceMappingURL=/.test(installText), "Install assets omit development source maps");
 check(!/shell\s*:\s*true/.test(sourceText), "Process launches do not enable shell mode");
 check(!/child_process[^\n]*\.exec\s*\(/.test(sourceText), "Public sources do not use string-based child_process.exec");
 

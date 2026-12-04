@@ -49,7 +49,7 @@ Reading-view annotations are stored in a Markdown file named
 `<source filename>.annotations.md` alongside each source. Legacy files under `wiki/annotations/` remain readable. Authored Wiki source text links to a stable annotation block ID, while
 the plugin intercepts normal, Ctrl/Cmd, and Shift clicks for the popover,
 archived knowledge targets, and the underlying annotation document.
-`papers/` 与 `Clippings/` 使用独立批注及原文选区定位，不改写来源文件；重新划选
+`papers/`、`Clippings/`、自选文献目录与 Paper Clipper 原文使用独立批注及原文选区定位。重新划选
 同一文字会读取已有批注。来源路径保存为普通属性及行内代码，避免跨内容根链接。
 
 Validated MinerU packages can be opened in a dedicated main-area reader. Its
@@ -59,15 +59,15 @@ main-area leaf; stale duplicate reader leaves are detached before the selected
 article is loaded. A compact identity row shows the vault-relative `article.md`
 path and the complete article title. Figure-rail thumbnails use a fixed preview
 viewport so wide, tall, and reconstructed assets remain inside their buttons.
-Vault-relative folders configured under “文献阅读器” are intercepted when an
-ordinary Markdown file opens. A standalone Markdown or HTML image followed by
+For ordinary Markdown, choose the text-and-figures layout from the file’s
+reading-mode menu. A standalone Markdown or HTML image followed by
 one adjacent paragraph becomes a figure anchor: the left pane suppresses the
 image and caption, while the right pane keeps the original remote or Vault-local
 asset and displays the caption with a deterministic `Fig. n` label. Existing
 labels in alt text, captions, or asset URLs win; unlabeled figures receive the
-next unused display number. This adaptation never rewrites the Clipping source
-file and does not weaken validated MinerU package checks. “打开原始 Markdown”
-uses a one-shot bypass so users can still edit a configured source directly.
+next unused display number. Ordinary Markdown opens in Obsidian’s native
+editor by default. The figures view reads the source in place and uses the
+package validator for managed MinerU sources.
 The PDF pane uses a continuous, lazily rendered
 page stream: scrolling updates the retained page-number control, while page
 selection, zoom, layout boxes, and figure anchors remain synchronized without

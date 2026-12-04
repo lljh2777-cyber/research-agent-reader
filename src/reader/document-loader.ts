@@ -4,6 +4,7 @@ import { MineruPackageLoader } from "../mineru/package-loader";
 import type { MineruReaderPackage } from "../mineru/types";
 import { buildMarkdownReaderPackage } from "./clipping-markdown";
 import { FileSourceStorage } from "../sources/storage";
+import { MINERU_PACKAGE_MARKERS } from "../papers/catalog-reader";
 import { loadJatsDocument } from "./jats-document";
 import { adaptReaderDocument } from "./document";
 
@@ -23,11 +24,15 @@ export class ReaderDocumentLoader {
 			if(!/--jats--/.test(sourceRoot)||articlePath!==sourceRoot+"/article.md")throw new Error("PDF 原文包尚无 Markdown 投影，或结构化包入口无效");
 			const adapter=this.app.vault.adapter as typeof this.app.vault.adapter&{getBasePath?():string};if(!adapter.getBasePath)throw new Error("JATS 读取需要桌面文件系统");return loadJatsDocument(new FileSourceStorage(adapter.getBasePath()),sourceRoot.split("/")[1]);
 		}
-		if (/^papers\/[^/]+\/article\.md$/i.test(articlePath)) {
-			return adaptReaderDocument(await this.mineruLoader.load(articlePath));
+		if (sourceRoot && articlePath.toLowerCase() === sourceRoot.toLowerCase() + "/article.md") {
+			for (const marker of MINERU_PACKAGE_MARKERS) {
+				if (await this.app.vault.adapter.exists(sourceRoot + "/" + marker, true)) {
+					return adaptReaderDocument(await this.mineruLoader.load(articlePath));
+				}
+			}
 		}
 		const file = this.app.vault.getAbstractFileByPath(articlePath);
-		if (!(file instanceof TFile) || file.extension !== "md") {
+		if (!(file instanceof TFile) || file.extension.toLowerCase() !== "md") {
 			throw new Error(`未找到 Markdown 文档：${articlePath}`);
 		}
 		if (file.stat.size > MAX_MARKDOWN_BYTES) {

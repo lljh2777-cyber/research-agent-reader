@@ -2,7 +2,7 @@
 // Offline preparation. Only pinned public sources enter the plan; rubrics stay out.
 const fs = require("node:fs"), path = require("node:path"), { execFileSync } = require("node:child_process");
 const baseline = require("./reading-quality-baseline.cjs"), io = require("./reading-quality-io.cjs");
-function prepare(sourceRoot, output, python = process.platform === "win32" ? "D:/python/python.exe" : "python3") {
+function prepare(sourceRoot, output, python = process.platform === "win32" ? "python" : "python3") {
 	const spec = require("../tests/fixtures/reading-quality/r0-v1.json"), checked = baseline.inspect(spec, baseline.fileReader(sourceRoot));
 	const directory = io.privateTarget(output, [sourceRoot]); fs.mkdirSync(directory); fs.mkdirSync(path.join(directory, "images"));
 	const requests = [...new Map(checked.modelInputs.flatMap(q => q.visuals).map(v => [v.sourceFile + ":" + (v.page || "image"), { kind: v.kind, sourceFile: v.sourceFile, sourceSha256: v.sourceSha256, ...(v.page ? { page: v.page } : {}) }])).values()];

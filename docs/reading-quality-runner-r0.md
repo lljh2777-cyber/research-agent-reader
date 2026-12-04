@@ -20,20 +20,24 @@
 在项目根目录执行准备命令；父目录须已存在，输出目录必须是新名字。
 
 ```powershell
-node scripts/prepare-reading-quality.cjs E:/research-reader/quality-baseline-20260911/sources E:/research-reader/quality-baseline-20260911/qa-plan-new
+node scripts/prepare-reading-quality.cjs ../reader-quality/sources ../reader-quality/qa-plan
 pnpm test:quality-runner
 ```
 
-Windows 默认 Python 为 `D:/python/python.exe`，Linux 为 `python3`；可通过第三个参数明确指定解释器。精确 PyMuPDF 版本用于固定页面渲染，版本不符会停止。
+Windows 默认从 PATH 查找 `python`，macOS 和 Linux 查找 `python3`。使用独立虚拟环境时，可将解释器路径作为第三个参数。固定页面渲染需要 PyMuPDF `1.27.2.3`。
+
+准备好固定来源后，执行 `node tests/test_reading_quality_runner.js ../reader-quality/sources` 可同时检查解释器缺失的错误路径和实际离线渲染。
 
 准备完成后，在目标 Obsidian 的开发控制台执行以下代码。替换路径、准备工具输出的 `planHash` 和自己已验证的配置 ID。密钥不出现在代码里。`require` 只加载纯 Node 运行器，离线准备器依赖 esbuild，不应在 Obsidian 中运行。
 
 ```javascript
-const qa = require('E:/research-reader/research-agent-reader/scripts/reading-quality-runner.cjs');
+const path = require('node:path');
+const qa = require(path.join('替换为仓库绝对路径', 'scripts', 'reading-quality-runner.cjs'));
+const work = '替换为 reader-quality 的绝对路径';
 qa.startInObsidian(app, {
-  planDirectory: 'E:/research-reader/quality-baseline-20260911/qa-plan-new',
+  planDirectory: path.join(work, 'qa-plan'),
   planHash: '替换为准备命令输出的完整摘要',
-  outputDirectory: 'E:/research-reader/quality-baseline-20260911/qa-run-new',
+  outputDirectory: path.join(work, 'qa-run'),
   profileId: '替换为已验证的配置 ID',
   questionIds: ['D04', 'S02', 'C04'],
   maxTokens: 2200
@@ -47,7 +51,7 @@ qa.startInObsidian(app, {
 导出报告不调用模型：
 
 ```powershell
-node scripts/report-reading-quality.cjs E:/research-reader/quality-baseline-20260911/qa-run-new E:/research-reader/quality-baseline-20260911/qa-review-new.md E:/research-reader/quality-baseline-20260911/qa-plan-new
+node scripts/report-reading-quality.cjs ../reader-quality/qa-run ../reader-quality/qa-review.md ../reader-quality/qa-plan
 ```
 
 报告先核验保存的请求、响应与图像摘要，正文包含固定问题、首次回答、对应原文片段、引用格式观察及人工复核空栏。图像从**实际请求正文**恢复到同名 `-assets` 目录并嵌入报告，不用计划中的图像描述冒充提交凭据。模型文字和原文片段放在动态长度代码围栏中，避免其中的 Markdown 被误当作报告结构。请将报告与其图像目录一并保留；原始运行记录另行保留。

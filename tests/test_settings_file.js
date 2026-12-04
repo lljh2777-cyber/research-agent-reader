@@ -19,6 +19,8 @@ async function run() {
 	assert.deepEqual(await desktopSettingsFile(dir).load(), before);
 
 	const filename = path.join(dir, "data.json");
+	await fs.writeFile(filename, "\uFEFF" + JSON.stringify(before), "utf8");
+	assert.deepEqual(await desktopSettingsFile(dir).load(), before, "UTF-8 settings with a byte-order mark retain their values");
 	await fs.writeFile(filename, "{");
 	await assert.rejects(file.load(), /已有设置/);
 	await assert.rejects(file.save({ settings: {} }), /尚未读入/);

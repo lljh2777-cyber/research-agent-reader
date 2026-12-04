@@ -16,20 +16,29 @@ const vaultRoot = explicitOutput
 	? path.resolve(explicitOutput)
 	: fs.mkdtempSync(path.join(os.tmpdir(), "research-agent-reader-test-vault-"));
 const pluginInstallRoot = path.join(vaultRoot, ".obsidian", "plugins", "research-agent-reader");
+const artifacts = ["main.js", "manifest.json", "styles.css"];
+for (const artifact of artifacts) {
+	if (!fs.statSync(path.join(pluginRoot, artifact), { throwIfNoEntry: false })?.isFile()) {
+		throw new Error("Missing " + artifact + ". Run pnpm build before preparing a test Vault.");
+	}
+}
+if (fs.lstatSync(vaultRoot, { throwIfNoEntry: false })?.isSymbolicLink()) {
+	throw new Error("Choose a new or empty ordinary Vault directory.");
+}
+fs.mkdirSync(vaultRoot, { recursive: true });
+if (fs.readdirSync(vaultRoot).length) throw new Error("Choose a new or empty Vault directory: " + vaultRoot);
+// Claim the configuration directory before writing, including on concurrent runs.
+fs.mkdirSync(path.join(vaultRoot, ".obsidian"));
+fs.mkdirSync(pluginInstallRoot, { recursive: true });
 
 function writeUtf8(relativePath, content) {
 	const target = path.join(vaultRoot, ...relativePath.split("/"));
 	fs.mkdirSync(path.dirname(target), { recursive: true });
-	fs.writeFileSync(target, content, "utf8");
+	fs.writeFileSync(target, content, { encoding: "utf8", flag: "wx" });
 }
 
-for (const artifact of ["main.js", "manifest.json", "styles.css"]) {
-	const source = path.join(pluginRoot, artifact);
-	if (!fs.existsSync(source)) {
-		throw new Error(`Missing ${artifact}. Run pnpm build before preparing a test Vault.`);
-	}
-	fs.mkdirSync(pluginInstallRoot, { recursive: true });
-	fs.copyFileSync(source, path.join(pluginInstallRoot, artifact));
+for (const artifact of artifacts) {
+	fs.copyFileSync(path.join(pluginRoot, artifact), path.join(pluginInstallRoot, artifact), fs.constants.COPYFILE_EXCL);
 }
 
 writeUtf8(".obsidian/community-plugins.json", `${JSON.stringify(["research-agent-reader"], null, 2)}\n`);
@@ -46,10 +55,10 @@ This disposable Vault was generated from the standalone repository. It contains 
 4. Confirm that the left pane contains body text without the image or caption.
 5. Confirm that the right pane shows the image, inferred label \`Fig. 1\`, and its caption.
 6. Open \`papers/Plain Markdown paper.md\`; it should also remain a normal tab until you explicitly choose a reading mode.
-7. Select a sentence in the reading pane: a floating 批注 chip should appear next to the selection (the pane header also has a 批注 button). Open it, type a short note, and save without an AI backend. Confirm \`wiki/annotations/\` contains the note and the original Markdown remains unchanged. Regular Wiki editing keeps its existing inline annotation behavior; a hotkey can be assigned to 批注所选文字.
+7. Select a sentence in the reading pane: a floating 批注 chip should appear next to the selection (the pane header also has a 批注 button). Open it, type a short note, and save without an AI backend. Confirm the new note is saved in \`papers/Plain Markdown paper.md.annotations.md\` beside the unchanged source. Regular Wiki editing keeps its existing inline annotation behavior; a hotkey can be assigned to 批注所选文字.
 8. Run **Knowledge base health check**; it should work without Python or a toolkit path.
 9. Open Research Agent Reader settings. Core features should be described as available and the optional toolkit as unconfigured.
-10. Try an advanced AI action. It should show an actionable missing-toolkit message without breaking the reader.
+10. Open an AI explanation without a configured backend. Confirm the plugin explains which backend needs configuration and you can still save a personal note.
 11. Right-click \`Manual/English sample.md\` → 选择阅读方式… → 英文＋中文 Markdown (one option). In the directory tree confirm the current language is 英文原文, expand Manual and select \`中文样本.md\`, then open the pair. Search must retain folder ancestry; clearing search restores the tree. Also start from the Chinese file and confirm left English / right Chinese. Confirm each pane has file name, annotation and one-shot sync controls. The pair has no translation metadata: synchronization must say reading progress, and Chinese AI contrast must stop before any provider call.
 12. Click the 交换左右位置 icon between the file names. Confirm titles and contents exchange sides, source language and reading positions stay attached to each document, and swapping again returns the original order. Toggle linked scrolling, resize the divider, save independent excerpts and reload the plugin. Confirm both selected paths, displayed order and saved state return; canceling a file replacement must retain the pair. Add a local PDF if you also want to exercise Markdown＋PDF; this generated fixture does not include one.
 13. With linking off, click each sample's [1] citation and footnote return link. Only that pane may scroll; the file bar, linkage controls and both pane headers must stay visible. Repeat after swapping the panes. The references are synthetic navigation fixtures, not scientific evidence.
@@ -108,7 +117,7 @@ const tinyPng = Buffer.from(
 );
 const imagePath = path.join(vaultRoot, "Clippings", "assets", "figure.png");
 fs.mkdirSync(path.dirname(imagePath), { recursive: true });
-fs.writeFileSync(imagePath, tinyPng);
+fs.writeFileSync(imagePath, tinyPng, { flag: "wx" });
 
 const requiredFiles = [
 	".obsidian/plugins/research-agent-reader/main.js",

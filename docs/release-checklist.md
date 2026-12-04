@@ -27,7 +27,7 @@ Run `pnpm test-vault:prepare`, open the reported folder as a separate disposable
 By default the Vault is generated under `%TEMP%`, where system cleanup tools
 (Storage Sense, cleaner utilities) may purge files at any time — if the plugin
 folder or QA note disappears, regenerate it. For a QA Vault that survives
-cleanup runs, pass a path outside Temp:
+cleanup runs, pass a new or empty directory outside Temp. The command checks an explicit destination before writing.
 
 ```powershell
 pnpm test-vault:prepare --output "E:\path\to\test-vault"

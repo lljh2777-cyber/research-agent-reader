@@ -50,6 +50,15 @@ async function execute(f, behavior = {}, source = selected) {
   for (const baseUrl of ['http://example.com/v1', 'https://key@example.com/v1', 'https://example.com/v1?token=x']) assert.throws(() => runner.profileInfo({ ...selected, baseUrl }, loaded.runtime));
   assert.throws(() => runner.requestData({ images: [], webSearch: 'auto' }));
  });
+ await test('custom Obsidian configuration directory is used to verify the actual installed bundle', () => {
+  const vault = path.join(root, 'Research'), configDir = '.custom settings', id = 'research-agent-reader';
+  const installed = path.join(vault, configDir, 'plugins', id);
+  fs.mkdirSync(installed, { recursive: true });
+  fs.writeFileSync(path.join(installed, 'main.js'), 'different build');
+  const plugin = { manifest: { id, version: loaded.plan.pluginVersion }, getVerifiedProviderProfiles: () => [selected] };
+  const app = { plugins: { plugins: { [id]: plugin } }, vault: { configDir, adapter: { getBasePath: () => vault } } };
+  assert.throws(() => runner.startInObsidian(app, { planDirectory: prepared.directory, planHash: prepared.planHash, profileId: selected.id }), /Deployed plugin differs/);
+ });
  let complete;
  await test('actual topic service and adapter: nine sequential first answers with sibling isolation', async () => {
   complete = fixture('complete'); const { summary, calls } = await execute(complete);

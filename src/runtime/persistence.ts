@@ -247,7 +247,7 @@ export function desktopSettingsFile(directory: string) {
 	return {
 		async load(): Promise<unknown> {
 			try {
-				const saved: unknown = JSON.parse(await fs.readFile(filename, "utf8"));
+				const saved: unknown = JSON.parse((await fs.readFile(filename, "utf8")).replace(/^\uFEFF/, ""));
 				if (!saved || typeof saved !== "object" || Array.isArray(saved)) throw new Error("无效的设置格式");
 				readyToSave = true;
 				return saved;
