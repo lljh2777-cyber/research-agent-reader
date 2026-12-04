@@ -5,9 +5,10 @@ export const EMBEDDING_MODEL = "BAAI/bge-m3";
 export const RERANK_MODEL = "BAAI/bge-reranker-v2-m3";
 export const DIMENSIONS = 1024;
 export const INDEX_VERSION = 1;
-export const KNOWLEDGE_PREFIXES = ["sources", "concepts", "methods", "datasets", "synthesis", "mocs", "projects", "entities", "code", "r", "linux"].map((name) => "wiki/" + name + "/");
+export const KNOWLEDGE_FOLDERS = ["sources", "concepts", "methods", "datasets", "synthesis", "mocs", "projects", "entities", "code", "r", "linux"];
+export const KNOWLEDGE_PREFIXES = KNOWLEDGE_FOLDERS.map(name => "wiki/" + name + "/");
 export interface KnowledgeDocument {
-	path: string; title: string; text: string; hash: string; aliases: string[];
+	path: string; category?: string; title: string; text: string; hash: string; aliases: string[];
 	doi: string; year: string; authors: string; origins: string[]; depth: string; basis: string;
 }
 export interface KnowledgeChunk {

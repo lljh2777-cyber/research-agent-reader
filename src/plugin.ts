@@ -272,7 +272,7 @@ import { BgeModels } from "./retrieval/models";
 import { FileVectorStorage } from "./retrieval/store";
 import { readKnowledgeDocuments } from "./retrieval/vault";
 import { knowledgeTrace } from "./retrieval/trace";
-import type { SearchOptions } from "./retrieval/types";
+import { KNOWLEDGE_FOLDERS, type SearchOptions } from "./retrieval/types";
 import type {
 	CliModelDiscoveryResult,
 	CodexExecutionConfig,
@@ -3294,7 +3294,8 @@ export default class AgentDashboardPlugin extends Plugin {
 				if (!this.getVerifiedProviderProfiles().some(p => p.id === profileId)) throw new Error("请选择已通过连接测试的 Direct API 模型");
 				return this.createReadingBackend({ ...session, backend: profileId }, false);
 			}, search: (query, options) => this.searchKnowledge(query, options),
-			readFile: async filename => { if (!inKnowledgeScope(filename)) throw new Error("来源不在正式知识范围"); const file = this.app.vault.getAbstractFileByPath(filename); if (!(file instanceof TFile)) throw new Error("知识来源已缺失"); return this.app.vault.read(file); },
+			noteRoot: () => noteDirectory(this.app),
+			readFile: async filename => { if (!inKnowledgeScope(filename, noteDirectory(this.app))) throw new Error("来源不在正式知识范围"); const file = this.app.vault.getAbstractFileByPath(filename); if (!(file instanceof TFile)) throw new Error("知识来源已缺失"); return this.app.vault.read(file); },
 			learning: (session, nodeId, signal) => this.getLearningLibrary().find(session, [nodeId], signal),
 			outcomes: session => readReadingOutcomes(this.app, session, this.getCurationService()),
 			resolveAction: async (sessionId, action) => {
@@ -4228,17 +4229,19 @@ export default class AgentDashboardPlugin extends Plugin {
 			if (!(adapter instanceof FileSystemAdapter)) throw new Error("交互深读需要桌面文件系统");
 			this.readingWorkspace = new ReadingWorkspaceService(this.app, adapter.getBasePath(), this.readingPluginDirectory());
 			this.readingEngine = new ReadingEngine(this.readingWorkspace, session => session.source.kind === "code" ? this.createReadingBackend(session) : this.createPaperBackend(session.backend), async (query, context) => {
-				const prefixes = ["sources", "concepts", "methods", "datasets", "synthesis", "mocs", "projects", "entities", "code", "r", "linux"].map((folder) => "wiki/" + folder);
+				const root = noteDirectory(this.app);
+				const roots = [...new Set(["wiki", root])];
+				const prefixes = roots.flatMap(dir => KNOWLEDGE_FOLDERS.map(folder => dir + "/" + folder));
 				let paperPaths: string[] | undefined;
 				if (context && /本文|这篇|本研究|作者/.test(context.question) && !/比较|对比|跨论文|相比/.test(context.question)) {
 					const key = context.source.path.replace(/\\/g, "/").match(/papers\/([^/]+)\/article\.md$/)?.[1];
-					paperPaths = (await readKnowledgeDocuments(this.app, context.signal)).filter((doc) => doc.path.startsWith("wiki/sources/") &&
-						(key && doc.path === "wiki/sources/" + key + ".md" || doc.title.toLowerCase() === context.source.title.toLowerCase())).map((doc) => doc.path);
+					paperPaths = (await readKnowledgeDocuments(this.app, context.signal)).filter(doc => doc.category === "sources" &&
+						(key && roots.some(dir => doc.path === dir + "/sources/" + key + ".md") || doc.title.toLowerCase() === context.source.title.toLowerCase())).map(doc => doc.path);
 				}
 				const trace = this.settings.knowledgeRetrievalMode === "lexical" ? await this.getLexicalRetriever().retrieve(query, [], { allowedPrefixes: prefixes })
 					: knowledgeTrace(await this.searchKnowledge(query, { identityQuery: context?.question || query, paperPaths, signal: context?.signal, limit: 4 }));
 				const evidence = await this.readVaultEvidencePacket(trace);
-				return { evidence: evidence.filter((item) => prefixes.some((prefix) => item.path.startsWith(prefix + "/"))).slice(0, 4).map((item) => ({ id: "vault-" + readingHash(item.path).slice(0, 12), kind: "vault" as const,
+				return { evidence: evidence.filter(item => inKnowledgeScope(item.path, root)).slice(0, 4).map((item) => ({ id: "vault-" + readingHash(item.path).slice(0, 12), kind: "vault" as const,
 					path: item.path, label: item.path.split("/").slice(-1)[0], text: item.content.slice(0, 6000), role: item.role, heading: item.heading, origins: item.origins, sourceHash: item.hash, start: item.start, end: item.end })),
 					label: String(trace.retrieval_label || "关键词检索"), warnings: (trace as RetrievalTrace).knowledge?.warnings || [] };
 			});

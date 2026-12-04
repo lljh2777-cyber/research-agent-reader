@@ -6,6 +6,7 @@ import type { ReadingSession } from "./types";
 import { codeFence } from "../code-reading/quote";
 import { readingCitations } from "./presentation";
 import { validReadingQuote } from "./session";
+import { noteDirectory } from "../runtime/library-directories";
 
 export function safeReadingMarkdown(text: string, evidenceIds: string[] = []): string {
 	// Adjacent evidence markers otherwise look like Markdown reference links.
@@ -23,12 +24,12 @@ export function readingPathCode(value: string): string {
 	return fence + " " + value.replace(/[\r\n]/g, " ") + " " + fence;
 }
 export type ReadingExportScope = "node" | "branch" | "session";
-export interface ReadingExportOptions { related?: string[]; revisionOf?: string; created?: string; }
+export interface ReadingExportOptions { related?: string[]; noteRoot?: string; revisionOf?: string; created?: string; }
 export interface ReadingExportRecord { path: string; hash: string; text: string; created: string; }
 export interface ReadingExportReview { key: string; hash: string; text: string; history: ReadingExportRecord[]; duplicate?: ReadingExportRecord; revisionOf?: string; }
-export const safeRelatedPath = (path: string): boolean => inKnowledgeScope(path) && !/[\\[\]|#%<>:\r\n]/.test(path) && !path.split("/").some(part => !part);
+export const safeRelatedPath = (path: string, noteRoot?: string): boolean => inKnowledgeScope(path, noteRoot) && !/[\\[\]|#%<>:\r\n]/.test(path) && !path.split("/").some(part => !part);
 export function readingNodeContentHash(node: ReadingSession["nodes"][number]): string { return contentHash(JSON.stringify([node.title, node.question, node.content, validReadingQuote(node), node.evidence, ...(node.acceptedCorrectionId || node.correction ? [node.acceptedCorrectionId, node.correction] : []), ...(node.web ? [node.web] : []), ...(node.codeQuote ? [node.codeQuote] : [])])); }
-const relatedPaths = (options: ReadingExportOptions): string[] => [...new Set((options.related || []).filter(safeRelatedPath))].sort();
+const relatedPaths = (options: ReadingExportOptions): string[] => [...new Set((options.related || []).filter(file => safeRelatedPath(file, options.noteRoot)))].sort();
 const wikiLink = (path: string): string => "[[" + path.replace(/\.md$/i, "") + "]]";
 export function readingExportNodes(session: ReadingSession, scope: ReadingExportScope, nodeId: string): ReadingSession["nodes"] {
 	const selected = session.nodes.find((node) => node.id === nodeId);
@@ -111,9 +112,10 @@ export async function readingExportHistory(app: App, key: string): Promise<Readi
 	return records.sort((a, b) => b.created.localeCompare(a.created) || b.path.localeCompare(a.path));
 }
 export async function reviewReadingExport(app: App, session: ReadingSession, scope: ReadingExportScope, nodeId: string, options: ReadingExportOptions = {}): Promise<ReadingExportReview> {
-	const key = readingExportKey(session, scope, nodeId); const hash = readingExportHash(session, scope, nodeId, options);
+	const scoped = { ...options, noteRoot: noteDirectory(app) };
+	const key = readingExportKey(session, scope, nodeId); const hash = readingExportHash(session, scope, nodeId, scoped);
 	const history = await readingExportHistory(app, key); const duplicate = history.find(record => record.hash === hash); const revisionOf = history[0]?.path;
-	return { key, hash, history, duplicate, revisionOf, text: readingExportContent(session, scope, nodeId, { ...options, revisionOf }) };
+	return { key, hash, history, duplicate, revisionOf, text: readingExportContent(session, scope, nodeId, { ...scoped, revisionOf }) };
 }
 let exportQueue: Promise<unknown> = Promise.resolve();
 export function exportReading(app: App, session: ReadingSession, scope: ReadingExportScope, nodeId: string, options: ReadingExportOptions & { expectedHash?: string; relatedHashes?: Record<string, string> } = {}, prepared?: (receipt: { path: string; hash: string; reused: boolean }) => Promise<void>): Promise<{ path: string; warning?: string; reused?: boolean }> {
@@ -123,7 +125,7 @@ export function exportReading(app: App, session: ReadingSession, scope: ReadingE
 	const operation = exportQueue.then(async () => {
 		const review = await reviewReadingExport(app, snapshot, scope, nodeId, chosen);
 		if (chosen.expectedHash && review.hash !== chosen.expectedHash) throw new Error("导出内容已变化，请重新查看预览");
-		for (const path of relatedPaths(chosen)) {
+		for (const path of relatedPaths({ ...chosen, noteRoot: noteDirectory(app) })) {
 			const file = app.vault.getAbstractFileByPath(path);
 			if (!(file instanceof TFile)) throw new Error("关联笔记已移动或缺失，请刷新候选：" + path);
 			if (chosen.relatedHashes?.[path] && contentHash(await app.vault.cachedRead(file)) !== chosen.relatedHashes[path]) throw new Error("关联笔记已变化，请重新查找关联：" + path);

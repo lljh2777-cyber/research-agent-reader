@@ -4,6 +4,7 @@ import { TFile, type App } from "obsidian";
 import type { RetrievalTrace, VaultEvidencePacket } from "../query/direct-query-service";
 import { contentHash, inKnowledgeScope } from "../retrieval/chunks";
 import { ROLE_LABELS } from "../retrieval/types";
+import { noteDirectory } from "../runtime/library-directories";
 
 const MAX_EVIDENCE_PACKETS = 8;
 const MAX_EVIDENCE_TOTAL_CHARS = 48_000;
@@ -62,7 +63,7 @@ export async function readVaultEvidencePackets(
 		const groups = new Map<string, VaultEvidencePacket>(); const texts = new Map<string, string>();
 		for (const hit of trace.knowledge_passages.slice(0, 20)) {
 			if (!hit || typeof hit.path !== "string" || !Array.isArray(hit.origins)) continue;
-			if (!inKnowledgeScope(hit.path) || trace.knowledge?.scope && !trace.knowledge.scope.includes(hit.path)) continue;
+			if (!inKnowledgeScope(hit.path, noteDirectory(app)) || trace.knowledge?.scope && !trace.knowledge.scope.includes(hit.path)) continue;
 			const file = resolveVaultFile(app, hit.path); if (!file) continue;
 			let raw = texts.get(hit.path); if (raw === undefined) { try { raw = await app.vault.cachedRead(file); texts.set(hit.path, raw); } catch { continue; } }
 			if (overlapsLearningBlock(raw, hit.start, hit.end) || contentHash(raw) !== hit.hash || !Number.isInteger(hit.start) || !Number.isInteger(hit.end) || hit.start < 0 || hit.end > raw.length || hit.end <= hit.start || hit.end - hit.start > 2000) continue;

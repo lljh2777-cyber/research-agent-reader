@@ -9,16 +9,17 @@ const { validateAssistantRun } = loadReading("assistant/store.ts");
 const { ASSISTANT_CAPABILITIES, parseAssistantStep } = loadReading("assistant/capabilities.ts");
 const { contentHash } = loadReading("retrieval/chunks.ts");
 const step = (tool, args) => JSON.stringify({ step: { tool, arguments: args } });
-function fixture() {
+function fixture(root = "wiki") {
 	const s = createReadingSession({ kind: "pdf", path: "a.pdf", fingerprint: "a".repeat(64), title: "Paper" }, "p", "m");
 	const n = addReadingNode(s, null); Object.assign(n, { status: "done", title: "Method", content: "Explanation", learningState: "revisit" });
 	n.evidence = [{ id: "text-1-0", kind: "paper", path: "a.pdf", label: "Page 1", text: "observed", page: 1 }];
-	const raw = "Original formal note"; const path = "wiki/sources/a.md";
+	const raw = "Original formal note"; const path = root + "/sources/a.md";
 	const hit = { id: "chunk", path, title: "A", text: raw, start: 0, end: raw.length, hash: contentHash(raw), heading: "", role: "evidence", depth: "abstract-level" };
 	let calls = 0; let impl = async () => step("final", { answer: "完成", citations: [] });
 	const backend = { name: "mock", model: "m", images: false, complete: async request => { calls++; request.onUsage?.({ input: 200, output: 50 }); return impl(request, calls); } };
 	const deps = { workspace: { ready: async () => {}, repository: { get: id => { assert.equal(id, s.id); return s; } }, document: async () => ({ source: s.source, evidence: n.evidence, verify: async () => {} }) }, backend: () => backend,
 		search: async () => ({ mode: "hybrid", warnings: [], hits: [hit] }), readFile: async p => { assert.equal(p, path); return raw; }, learning: async () => ({ matches: [], warnings: [] }), outcomes: async () => new Map([[n.id, [{ label: "已导出", path: "wiki/qa/a.md" }]]]) };
+	deps.noteRoot = () => root;
 	const storage = memoryStorage(); const service = new ReadingAssistantService(deps, storage);
 	return { s, n, deps, storage, service, path, backend, set: f => { impl = f; calls = 0; }, calls: () => calls };
 }
@@ -61,6 +62,11 @@ async function toolsFor(f) {
 	const args = { kind: "curation", nodeIds: [f.n.id], target: f.path, scope: "node" };
 	await assert.rejects(tools.execute("prepare_action", args), /检索/);
 	const hits = JSON.parse((await tools.execute("search_knowledge", { query: "Method" })).output).candidates;
+	const custom = fixture("Field notes"), { tools: customTools } = await toolsFor(custom);
+	const candidates = JSON.parse((await customTools.execute("search_knowledge", { query: "Method" })).output).candidates;
+	assert.deepEqual(candidates.map(item => item.path), [custom.path]);
+	const verified = JSON.parse((await customTools.execute("read_evidence", { ids: [candidates[0].id] })).output).sources;
+	assert.equal(verified[0].text, "Original formal note");
 	const action = await tools.execute("prepare_action", args); assert.match(action.output, /尚未执行/);
 	await tools.execute("prepare_action", args); assert.equal(run.actions.length, 1);
 	await tools.execute("prepare_action", { ...args, target: hits[0].id }); assert.equal(run.actions[1].target, f.path);

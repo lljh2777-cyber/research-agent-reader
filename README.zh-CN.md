@@ -40,6 +40,8 @@ wiki/                              # 个人知识笔记
 
 文献库会在所选文献目录及其子目录中查找普通 Markdown 和 PDF。默认目录为 `papers/`，`papers/index.md` 是默认文献索引。托管 PDF、JATS 和 MinerU 原文包继续使用各自的目录结构和校验规则。文献目录内的个人批注保存在原文旁，个人编写的 Wiki 笔记也可使用行内批注链接。
 
+知识检索会读取所选笔记目录下的 `sources/`、`methods/` 等正式分类，也能查找已有的 `wiki/` 笔记。阅读回答中的来源路径指向库内实际文件。
+
 `papers/`、`wiki/` 与 `Clippings/` 视为彼此隔离的内容根，请勿跨根建立双向链接或 Markdown 链接。内置的知识库体检主要审计 `wiki/` 与顶层 Markdown，对 `papers/` 和 `Clippings/` 仅执行轻量的跨根边界检查。
 
 <details>

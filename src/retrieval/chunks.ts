@@ -2,17 +2,25 @@ import { learningBlockRanges } from "../learning/curated-block";
 import { createHash } from "node:crypto";
 import { tokenizeForLexicalRetrieval } from "../query/lexical-retrieval";
 import { isArticleAnnotationPath } from "../runtime/library-directories";
-import { EMBEDDING_MODEL, KNOWLEDGE_PREFIXES, type EvidenceRole, type KnowledgeChunk, type KnowledgeDocument } from "./types";
+import { EMBEDDING_MODEL, KNOWLEDGE_FOLDERS, type EvidenceRole, type KnowledgeChunk, type KnowledgeDocument } from "./types";
 
 export const contentHash = (text: string): string => createHash("sha256").update(text).digest("hex");
-export const inKnowledgeScope = (file: string): boolean => KNOWLEDGE_PREFIXES.some((prefix) => file.startsWith(prefix)) && file.endsWith(".md") && !isArticleAnnotationPath(file) && !file.split("/").some((part) => part.startsWith("."));
+export function knowledgeCategory(file: string, noteRoot = "wiki"): string | undefined {
+	if (!file.endsWith(".md") || isArticleAnnotationPath(file) || file.split("/").some(part => !part || part.startsWith("."))) return;
+	const prefix = file.startsWith(noteRoot + "/") ? noteRoot + "/" : "wiki/";
+	if (!file.startsWith(prefix)) return;
+	const category = file.slice(prefix.length).split("/", 1)[0];
+	return KNOWLEDGE_FOLDERS.includes(category) ? category : undefined;
+}
+export const inKnowledgeScope = (file: string, noteRoot?: string): boolean => knowledgeCategory(file, noteRoot) !== undefined;
 const STOP = new Set("a an the of in on at to for with and or is are was were be been can could should would do does did what which how why when where this that these those it its by from as than into about all entire".split(" "));
 export function retrievalTerms(text: string): string[] { return tokenizeForLexicalRetrieval(text, 100).filter((term) => !STOP.has(term)).slice(0, 40); }
 export function evidenceRole(document: KnowledgeDocument, heading: string): EvidenceRole {
 	if (/发散|设想|研究建议|对我研究|开放问题|研究启发|可复用思路/.test(heading)) return "speculation";
 	if (/来源|核验范围|证据缺口|元数据|与现有文献|待.*验证/.test(heading)) return "provenance";
-	if (/\/mocs\/|\/projects\//.test(document.path) || /相关页面|链接|领域定位/.test(heading)) return "navigation";
-	if (/\/sources\//.test(document.path)) return "evidence";
+	const category = document.category ?? knowledgeCategory(document.path);
+	if (category === "mocs" || category === "projects" || /相关页面|链接|领域定位/.test(heading)) return "navigation";
+	if (category === "sources") return "evidence";
 	return "background";
 }
 export function retrievalPassageText(text: string): string { return text.replace(/!\[[^\]]*\]\([^\n]*?\)/g, "").replace(/!\[\[[^\]]*\]\]/g, "").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, label: string) => label || target).trim(); }
@@ -58,7 +66,7 @@ export function lexicalChunks(chunks: KnowledgeChunk[], query: string): Array<Kn
 /** Identity constraints come from the user's question, never from an LLM's expanded keywords. */
 export function paperScope(query: string, docs: KnowledgeDocument[], explicit?: string[]): string[] | null {
 	if (explicit) return [...new Set(explicit.filter((file) => docs.some((doc) => doc.path === file)))];
-	const lower = query.toLowerCase(); const sources = docs.filter((doc) => doc.path.startsWith("wiki/sources/"));
+	const lower = query.toLowerCase(); const sources = docs.filter(doc => (doc.category ?? knowledgeCategory(doc.path)) === "sources");
 	const years = [...lower.matchAll(/\b([a-z][a-z-]+)\s*(?:et\s+al\.?\s*)?[,， ]*\s*((?:19|20)\d{2})\b/g)].filter(([, author]) => !STOP.has(author) && !["since", "before", "after", "year", "published"].includes(author));
 	const dois = lower.match(/10\.\d{4,9}\/[^\s\]）)]+/g) || [];
 	const matched = sources.filter((doc) => lower.includes(doc.path.split("/").slice(-1)[0].slice(0, -3).toLowerCase()) ||

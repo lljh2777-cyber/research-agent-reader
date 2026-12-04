@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const { loadReading } = require("./reading-test-helpers");
 class TFile { constructor(path) { this.path = path; } }
 const { createReadingSession, addReadingNode, addReadingBranch } = loadReading("reading/session.ts");
-const { exportReading, readingExportContent, safeReadingMarkdown, reviewReadingExport, readingExportHash } = loadReading("reading/export.ts", { obsidian: { TFile } });
+const directories = loadReading("runtime/library-directories.ts");
+const { exportReading, readingExportContent, safeReadingMarkdown, reviewReadingExport, readingExportHash } = loadReading("reading/export.ts", { obsidian: { TFile }, "../runtime/library-directories": directories });
 const { contentHash } = loadReading("retrieval/chunks.ts");
 (async () => {
 	const session = createReadingSession({ kind: "article", path: "papers/a/article.md", fingerprint: "a".repeat(64), title: "学习论文" });
@@ -43,6 +44,15 @@ const { contentHash } = loadReading("retrieval/chunks.ts");
 	const associated = await exportReading(app, session, "session", node.id, options);
 	assert(files.get(associated.path).includes("[[wiki/sources/related]]")); assert(!files.get(associated.path).includes("[[papers/")); assert(!files.get(associated.path).includes("[[wiki/sources/../"));
 	files.set(linked, "关联已修改"); await assert.rejects(exportReading(app, session, "session", node.id, options), /关联笔记已变化/);
+	directories.setLibraryDirectories(app, { papers: "Articles", notes: "Field notes" });
+	const custom = "Field notes/methods/tide.md", outside = "Elsewhere/methods/tide.md";
+	files.set(custom, "Tide survey");
+	const selected = { related: [custom, outside], relatedHashes: { [custom]: contentHash("Tide survey") } };
+	const preview = await reviewReadingExport(app, session, "session", node.id, selected);
+	assert(preview.text.includes("[[Field notes/methods/tide]]"));
+	assert(!preview.text.includes(outside));
+	const saved = await exportReading(app, session, "session", node.id, { ...selected, expectedHash: preview.hash });
+	assert(files.get(saved.path).includes("[[Field notes/methods/tide]]"));
 	const hash = readingExportHash(session, "session", node.id); session.ui.zoom = 2; assert.equal(readingExportHash(session, "session", node.id), hash);
 	const beforeFailure = files.size; const oldCreate = app.vault.create; app.vault.create = async () => { throw new Error("disk full"); }; node.content += "changed";
 	await assert.rejects(exportReading(app, session, "session", node.id), /disk full/); assert.equal(files.size, beforeFailure); app.vault.create = oldCreate;

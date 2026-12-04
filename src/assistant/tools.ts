@@ -62,7 +62,7 @@ export class AssistantTools {
 				evidenceRead: references.length ? { tool: "read_evidence", arguments: { ids: references.slice(0, 3).map(ref => ref.id) } } : null };
 		} else if (tool === "search_knowledge") {
 			if (!String(args.query).trim()) throw new Error("请输入检索词"); const result = await this.deps.search(String(args.query), { signal: this.signal, limit: 4 });
-			value = { mode: result.mode, warnings: result.warnings, candidates: result.hits.filter(h => inKnowledgeScope(h.path)).slice(0, 6).map(hit => { const id = "K:" + contentHash(JSON.stringify([hit.path, hit.hash, hit.start, hit.end])).slice(0, 20); this.candidates.set(id, hit); this.paths.add(hit.path); return { id, path: hit.path, title: hit.title, heading: hit.heading, role: hit.role, preview: hit.text.slice(0, 200) }; }) };
+			value = { mode: result.mode, warnings: result.warnings, candidates: result.hits.filter(h => inKnowledgeScope(h.path, this.deps.noteRoot?.())).slice(0, 6).map(hit => { const id = "K:" + contentHash(JSON.stringify([hit.path, hit.hash, hit.start, hit.end])).slice(0, 20); this.candidates.set(id, hit); this.paths.add(hit.path); return { id, path: hit.path, title: hit.title, heading: hit.heading, role: hit.role, preview: hit.text.slice(0, 200) }; }) };
 		} else if (tool === "search_learning") {
 			const node = this.node(args.nodeId); value = { role: "学习记录，不能作为论文事实依据", ...await this.deps.learning(this.session, node.id, this.signal) };
 		} else if (tool === "outcomes") {
@@ -80,7 +80,7 @@ export class AssistantTools {
 						source = { kind: "paper", path: this.session.source.path, hash: this.session.source.fingerprint, label: original.label, text: original.text.slice(0, 5000), page: original.page, role: original.asset ? "本文图注/文字，图像尚未核对" : "本文原文", start: original.start, end: original.start === undefined ? undefined : original.start + Math.min(original.text.length, 5000) };
 						if (this.session.source.kind === "structured") { Object.assign(source, structuredReference(original, this.session.source, 5000)); matchStructuredReference(source, this.session.source, doc.evidence); }
 					} else {
-						if (!inKnowledgeScope(previous.path) || !previous.sourceHash || previous.start === undefined || previous.end === undefined) throw new Error("补充来源缺少可核对的位置或指纹");
+						if (!inKnowledgeScope(previous.path, this.deps.noteRoot?.()) || !previous.sourceHash || previous.start === undefined || previous.end === undefined) throw new Error("补充来源缺少可核对的位置或指纹");
 						const raw = await this.deps.readFile(previous.path); if (overlapsLearningBlock(raw, previous.start, previous.end) || contentHash(raw) !== previous.sourceHash || previous.start < 0 || previous.end > raw.length || previous.end <= previous.start) throw new Error("知识来源已变化");
 						source = { kind: "knowledge", path: previous.path, hash: previous.sourceHash, label: previous.label, role: previous.role || "来源层级未标注", text: raw.slice(previous.start, Math.min(previous.end, previous.start + 5000)), start: previous.start, end: Math.min(previous.end, previous.start + 5000) };
 					}

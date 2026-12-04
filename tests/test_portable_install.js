@@ -82,7 +82,7 @@ function install(name) {
 	const plugin = new installed.exports();
 	plugin.manifest = { ...JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8")), dir: relative };
 	plugin.app = { vault: { adapter: new FileSystemAdapter(), configDir, getMarkdownFiles: () => [] }, metadataCache: { resolvedLinks: {} } };
-	return { root, plugin, directory };
+	return { root, plugin, directory, TFile: obsidian.TFile };
 }
 
 test("the installed bundle opens an empty library and uses the active Obsidian configuration directory", async () => {
@@ -132,4 +132,42 @@ test("directory selection finds nested papers and reports a bad sibling by filen
 	assert.equal(result.complete, false);
 	const persisted = JSON.parse(fs.readFileSync(path.join(plugin.readingPluginDirectory(), "data.json"), "utf8"));
 	assert.deepEqual(persisted.settings.libraryDirectories, dirs);
+});
+
+test("configured knowledge notes supply verified reading evidence without admitting other vault files", async () => {
+	const { root, plugin, TFile } = install("Independent knowledge notes");
+	const notes = "海岸 Notes", source = notes + "/sources/expedition.md", other = "Private/sources/expedition.md";
+	const legacy = "wiki/methods/survey.md", sidecar = source + ".annotations.md";
+	const files = [source, other, legacy, sidecar].map(name => {
+		write(root, name, "# Survey\nTidal salinity gradients are strongest in the estuary.\n");
+		return Object.assign(new TFile(), {
+			path: name, name: path.posix.basename(name), basename: path.posix.basename(name, ".md"),
+			extension: "md", stat: fs.statSync(path.join(root, name)),
+		});
+	});
+	Object.assign(plugin.app.vault, {
+		getMarkdownFiles: () => files, getAbstractFileByPath: name => files.find(file => file.path === name),
+		cachedRead: file => fs.promises.readFile(path.join(root, file.path), "utf8"),
+	});
+	plugin.app.metadataCache.getFileCache = file => ({ frontmatter: file.path === source ? { doi: "10.1234/estuary" } : {} });
+	await plugin.loadSettings();
+	await plugin.configureLibraryDirectories({ papers: "Local publications", notes });
+	plugin.settings.knowledgeRetrievalMode = "lexical";
+	const scoped = await plugin.searchKnowledge("estuary", { identityQuery: "10.1234/estuary" });
+	assert.deepEqual(scoped.scope, [source]);
+	assert.deepEqual(scoped.hits.map(hit => hit.path), [source]);
+	const hit = scoped.hits[0];
+	const packet = await plugin.readVaultEvidencePacket({ knowledge_passages: [hit, { ...hit, path: other }, { ...hit, path: sidecar }] });
+	assert.deepEqual(packet.map(item => item.path), [source]);
+	assert.match(packet[0].content, /Tidal salinity gradients/);
+	assert.deepEqual(await plugin.readVaultEvidencePacket({ knowledge_passages: [{ ...hit, hash: "0".repeat(64) }] }), []);
+	plugin.getReadingWorkspace();
+	const evidence = await plugin.readingEngine.vaultSearch("estuary");
+	assert.deepEqual(evidence.evidence.map(item => item.path).sort(), [source, legacy].sort());
+	plugin.settings.knowledgeRetrievalMode = "rerank";
+	plugin.searchKnowledge = async (_query, options) => { assert.deepEqual(options.paperPaths, [source]); return scoped; };
+	const current = await plugin.readingEngine.vaultSearch("estuary", {
+		question: "本文如何测量盐度？", source: { path: "papers/expedition/article.md", title: "Field expedition" }, signal: new AbortController().signal,
+	});
+	assert.deepEqual(current.evidence.map(item => item.path), [source]);
 });

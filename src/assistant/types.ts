@@ -21,6 +21,7 @@ export interface AssistantDependencies {
 	workspace: ReadingWorkspaceService;
 	backend(session: ReadingSession, profileId: string): ReadingBackend;
 	search(query: string, options: SearchOptions): Promise<KnowledgeResult>;
+	noteRoot?(): string;
 	readFile(path: string): Promise<string>;
 	learning(session: ReadingSession, nodeId: string, signal: AbortSignal): Promise<{ matches: LearningMatch[]; warnings: string[] }>;
 	outcomes(session: ReadingSession): Promise<Map<string, { label: string; path: string }[]>>;

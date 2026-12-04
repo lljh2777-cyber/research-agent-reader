@@ -40,6 +40,8 @@ wiki/                              # Personal knowledge notes
 
 The library discovers loose Markdown and PDF files under the selected literature directory, including nested folders. The default is `papers/`. The default collection index is `papers/index.md`. Managed PDF, JATS and MinerU packages retain their own layout and validation rules. Personal annotations on papers in the literature directory are stored beside the source. Authored Wiki notes can also use inline annotation links.
 
+Knowledge search reads categories such as `sources/` and `methods/` under your selected notes directory and continues to find existing `wiki/` notes. Reading answers cite the files at their actual vault paths.
+
 `papers/`, `wiki/`, and `Clippings/` are treated as isolated content roots—avoid creating wikilinks or Markdown links directly across these roots. The built-in vault health check audits `wiki/` and top-level Markdown files, applying only a lightweight cross-root boundary check to `papers/` and `Clippings/`.
 
 <details>
