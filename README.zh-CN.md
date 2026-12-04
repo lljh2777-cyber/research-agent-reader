@@ -1,0 +1,143 @@
+# Research Agent Reader
+
+[English](README.md) | 简体中文
+
+Research Agent Reader 是一款桌面端 Obsidian 插件，面向以原文证据为基础的科研文献阅读与个人知识沉淀：整理文献、在多种 Markdown 与 PDF 布局中阅读、以不改写原文的方式做批注与摘录，并按需借助 AI 完成理解与笔记整理。
+
+> **当前版本：** `0.94.2`（桌面端受限试用，尚未上架 Obsidian 社区插件目录）。
+> 安装文件见 [GitHub Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2)，详细变更见 [0.94.2 发布说明](docs/releases/0.94.2.md)、[CHANGELOG](CHANGELOG.md) 与 [开发路线](docs/development-roadmap.md)。
+> 当前界面以简体中文为主，计划在首个稳定社区版之前补齐英文界面。
+
+## 核心能力
+
+- **工作台与阅读习惯**：首页通过「继续阅读」卡直接恢复上次文献与阅读位置；近 13 周本地「阅读时间」热力图记录专注时长，并汇总文献库、主题学习与待处理入口。
+- **文献库与入库**：一篇论文对应一条记录，兼容仅书目登记（DOI / PMID / PMCID / 支持的期刊链接）、本地 PDF、PMC / Unpaywall 全文获取、JATS XML、MinerU 原文包以及 Paper Clipper 剪藏目录；支持人工阅读状态、主要笔记与关联代码仓库。
+- **多形态文献阅读器**：支持专注的单栏编辑式阅读，也可切换为中英双栏（含可靠段落联动滚动）、Markdown + PDF 双栏或正文 + 配图/图注双栏；每篇文献独立记住上次打开的文件、栏宽布局与精确滚动/页码位置。详见 [手动双栏阅读](docs/manual-split-reading.md)。
+- **无侵入批注与五色摘录**：在 Markdown 或 PDF 中划选文字后，可通过扇形色盘快速标记五色摘录、撰写个人批注，或按需发起 AI 原句解释与连续追问。批注与摘录保存在独立的 `<原文件名>.annotations.md`（或 `wiki/annotations/`）中，不改写论文原文，并在界面中严格区分原文、摘录、个人备注与 AI 生成内容。详见 [批注颜色说明](docs/annotation-colors.md)。
+- **主题学习**：在独立导图工作台围绕概念、问题或一组论文展开学习，支持「左右并排」与「节点下方」两种问答展示方式；可随时在「自由讨论」「选定文献」「整个知识库」之间切换资料范围并沿当前分支继续追问，所有引用均可回跳至原文段落、PDF 页码或笔记。
+
+## 快速上手
+
+1. **安装并启用**：在 Obsidian 桌面端（`1.11.4+`）按 [安装说明](#安装方式) 放入插件文件并启用。
+2. **打开文献**：从工作台进入「文献库」打开论文，或在任意 Markdown / PDF 文件右键选择「选择阅读方式…」开启单栏或双栏阅读（普通 Markdown 不会被自动接管）。
+3. **批注与摘录**：划选任意文字即可上色摘录或添加个人批注。阅读、文献管理与本地批注均**无需 AI 账号**即可离线使用；如需启用 AI 解释或主题学习，可在 **设置 → Research Agent Reader** 中配置 Direct API 或本机 CLI 后端（详见 [设置说明](docs/settings.md)）。
+
+## 知识库目录组织
+
+插件直接在当前打开的 Obsidian 库中工作，由用户自行指定文献与笔记目录。以下为一种兼容 Paper Clipper 的典型组织方式：
+
+```text
+papers/                            # 文献根目录（可自定义）
+  <论文目录>/
+    paper.md                       # 英文原文 Markdown
+    paper.zh-CN.md                 # 中文译文（可选）
+    paper.md.annotations.md        # 英文原文的批注与摘录
+    paper.zh-CN.md.annotations.md  # 中文译文的批注与摘录
+    images/                        # 原文与译文共用的配图
+    <原文件名>.pdf                 # 同目录下的 PDF（可选）
+wiki/                              # 个人知识笔记
+```
+
+`papers/`、`wiki/` 与 `Clippings/` 视为彼此隔离的内容根，请勿跨根建立双向链接或 Markdown 链接。内置的知识库体检主要审计 `wiki/` 与顶层 Markdown，对 `papers/` 和 `Clippings/` 仅执行轻量的跨根边界检查。
+
+<details>
+<summary>已核验 MinerU 原文包目录结构（可选）</summary>
+
+```text
+papers/<citekey>/
+├─ article.md
+├─ mineru-result.json
+├─ images/
+└─ _extraction/
+   ├─ manifest.json
+   ├─ validation.json
+   ├─ viewer-index.json
+   ├─ visual-repair.json
+   ├─ visual-candidates.json   # 有界复核清单，永不自动应用
+   └─ source.pdf               # 可选，用于 PDF 局部裁切重建
+```
+
+原生 MinerU 入库会在原子暂存目录中生成版本化辅助文件，并在 `manifest.json` 中记录文件大小与 SHA-256 哈希以校验包完整性（并非出版商加密签名）。旧版无辅助文件的原文包会在内存中重建视图，出现不一致时安全回退至原始资源。
+
+</details>
+
+## 可选与进阶能力
+
+所有外部模型服务、本地 CLI 与扩展工具包均为可选项。
+
+| 能力模块 | 说明 | 详细文档 |
+| --- | --- | --- |
+| **设置与模型连接** | 常用入口、功能分类、全局搜索、Direct API 配置，以及原生/Tavily 联网检索。 | [设置说明](docs/settings.md) |
+| **本机 CLI 批注后端** | 调用本机已安装的 CodeBuddy、Qoder CLI CN 或 OpenCode 指定模型执行独立文字解释。 | [本机 CLI 批注](docs/cli-annotation-backends.md) |
+| **交互深读与阅读助手** | 面向 PDF、MinerU 与 JATS 的路线规划、主支线讨论、工具调用轨迹与结构化操作卡。 | [交互深读](docs/interactive-reading.md) · [阅读助手](docs/reading-assistant.md) |
+| **混合语义检索** | 可选本地向量索引，接入 SiliconFlow BGE 混合检索与重排。 | [知识库检索与索引](docs/semantic-retrieval.md) |
+| **知识整理与草稿** | 预览优先的摘录补充、人工修订历史以及受控的新知识页创建流程。 | [学习内容整理与修订](docs/knowledge-curation.md) |
+| **代码阅读** | 面向 Python / R 文件及小型项目的交互阅读，支持源码行号定位与独立学习笔记。 | [代码阅读](docs/code-reading.md) |
+| **Research Vault Toolkit** | 可选外部工作流工具包，支持批量深读、知识库检查与 OKF 导出（仅在显式配置或目录同时包含 `AGENTS.md` 与 `tool-library/scripts/run_vault_action.py` 时启用）。 | [可选工具包说明](docs/companion-toolkit.md) |
+
+关于当前精简后的产品主线与交互约定，请参阅 [精简开发约定](docs/reader-simplification.md)。
+
+## 运行要求
+
+- **Obsidian 桌面端 `1.11.4` 及以上版本**。由于依赖 Node.js API 且支持启动用户显式配置的本机进程，暂不支持移动端。
+- 核心阅读、文献库管理与本地批注**不需要 AI 账号、Python 或任何外部工具包**。
+- 插件不会自行下载、安装或更新任何外部脚本、CLI 工具、模型或依赖；缺少可选工具时仅提示不可用，不影响阅读器与内置体检正常运行。
+
+## 安装方式
+
+### Release 安装
+
+1. 从 [Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2) 下载 `main.js`、`manifest.json`、`styles.css`。
+2. 将三个文件放入 `<vault>/.obsidian/plugins/research-agent-reader/`。
+3. 在 Obsidian 的 **设置 → 第三方插件** 中启用 **Research Agent Reader**。更新已有安装时，先禁用插件、替换这三个文件后再重新启用。
+
+### Beta 安装（BRAT）
+
+安装社区插件 **BRAT**，添加仓库 `https://github.com/lljh2777-cyber/research-agent-reader` 并选择最新版本。Release 标签与 `manifest.json` 版本号严格一致（不带 `v` 前缀）。
+
+### 源码构建安装
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm build
+```
+
+将生成的 `main.js`、`manifest.json`、`styles.css` 复制到 `<vault>/.obsidian/plugins/research-agent-reader/` 后在 Obsidian 中启用。
+
+## 隐私、权限与信任边界
+
+Research Agent Reader **不包含任何客户端遥测（telemetry）**，也不加载广告。
+
+仅在用户显式配置或主动触发对应功能时，插件才会执行以下操作：
+
+- 读写当前打开的 Obsidian 库中的文件；
+- 读取用户手动指定的库外项目目录（全新安装时不会自动推断父目录）；
+- 启动用户显式配置的本机进程（`Codex CLI`、`Claude Code`、`OpenCode`、`CodeBuddy`、`Qoder CLI CN`、`MinerU`、`Python`、`R` 或 `Obsidian CLI`），沿用其已有认证；私有的临时启动描述文件或独立 OpenCode 缓存会保留在本地而不会自动删除；
+- 手动刷新模型目录时，向 CodeBuddy / Qoder CLI CN / OpenCode 查询可用模型列表及 Qoder CN 账号额度（不发送库内文本或 AI 任务）；
+- 向已配置的模型服务商发送选中的提示词、检索片段、显式附加的图片，或用于文献身份预检的 PDF 首页有界文本（本地 PDF 预检不发送绝对路径）；
+- 仅在用户明确确认后，将所选文档上传至已配置的 MinerU 服务进行转换；
+- 通过论文标识查询公开的 Europe PMC / Crossref 书目信息，并经直连 HTTPS 下载 PMC 或 Unpaywall 发现的开放 PDF（不附带 Cookie、API Key 或模型调用，下载目标与重定向均经过公网地址校验；启用 Unpaywall 时会发送 DOI 与用户填写的联系邮箱）；
+- 在本地 `data.json` 保存有界任务记录，并在 `.obsidian/plugins/research-agent-reader/task-output/dashboard-runs/` 保存已完成任务的完整输出（可通过「清除已完成任务」清理）。
+
+Direct API 密钥与可选的 MinerU Token 通过 **Obsidian SecretStorage** 引用，`data.json` 中仅保存密钥名称而非明文。请在使用前自行审阅所启用外部服务的条款与隐私政策。漏洞报告与详细信任边界见 [SECURITY.md](SECURITY.md)。
+
+## 本地开发
+
+```powershell
+pnpm install --frozen-lockfile
+pnpm typecheck
+pnpm build
+pnpm test
+pnpm verify:public
+```
+
+- `main.js` 为构建产物，不纳入版本控制。
+- 如需在本地启用私有 MinerU 回归样本，可在运行 `pnpm test` 前设置 `$env:AGENT_DASHBOARD_FIXTURE_WORKSPACE = "D:\path\to\research-workspace"`。
+- 运行 Obsidian CLI 诊断前请设置 `OBSIDIAN_VAULT_NAME`（可选 `OBSIDIAN_CLI_PATH`），随后执行 `pnpm obsidian:qa`。
+- 执行 `pnpm test-vault:prepare` 可生成包含当前构建插件与公开测试样本的临时验证库（详见 [公开发布检查清单](docs/release-checklist.md)）。
+- 检索基准测试可执行 `pnpm test:retrieval-benchmark`（详见 [检索基准说明](docs/retrieval-benchmark.md)）。
+
+## 许可协议
+
+MIT 协议，详见 [LICENSE](LICENSE)。第三方集成与开发工具声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
