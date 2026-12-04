@@ -34,7 +34,8 @@ test("the clean-vault command accepts a new or empty path from another working d
 		const run = spawnSync(process.execPath, [prepare, "--output", name], { cwd: sandbox, encoding: "utf8" });
 		assert.equal(run.status, 0, run.stderr);
 		const { vaultRoot, pluginInstallRoot } = JSON.parse(run.stdout);
-		assert.equal(vaultRoot, vault);
+		assert.equal(fs.realpathSync(vaultRoot), fs.realpathSync(vault));
+		assert.equal(pluginInstallRoot, path.join(vaultRoot, ".obsidian", "plugins", "research-agent-reader"));
 		assert.deepEqual(fs.readdirSync(pluginInstallRoot).sort(), assets.slice().sort());
 		for (const asset of assets) {
 			assert.deepEqual(fs.readFileSync(path.join(pluginInstallRoot, asset)), fs.readFileSync(path.join(repo, asset)));
