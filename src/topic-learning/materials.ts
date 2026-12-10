@@ -4,9 +4,18 @@ export interface TopicMaterials { mode: keyof typeof scopeNames; papers: string[
 export interface TopicCitation { kind: "论文原文" | "中文译文" | "原句摘录" | "个人批注" | "知识笔记" | "仅书目"; title: string; source: string; at: number; digest: string; text: string; page?: number }
 export interface TopicEvidence { materials: TopicMaterials; citations: TopicCitation[] }
 export const paperRefs = (p: LibraryPaper): string[] => p.objects.filter(o => ["record","source","note"].includes(o.kind)).map(o => o.kind + ":" + o.id);
+export function parseTopicFileRef(id: string): string | undefined {
+	if (!id.startsWith("file:") || id.length > 800) return;
+	const path = id.slice(5);
+	if (!/\.(?:md|pdf)$/i.test(path) || /\.(?:annotations|批注)\.md$/i.test(path) || /[\\:\x00-\x1f\x7f]/.test(path)
+		|| path.split("/").some(part => !part || part.startsWith(".") || /[. ]$/.test(part))) return;
+	return path;
+}
+export function isSafeTopicFileRef(id: string): boolean { return parseTopicFileRef(id) !== undefined; }
+
 export function parseMaterials(raw: unknown): TopicMaterials {
 	const v = raw as TopicMaterials;
-	if (!v || !Object.prototype.hasOwnProperty.call(scopeNames, v.mode) || !Array.isArray(v.papers) || v.papers.length > 100 || !v.papers.every(id => typeof id === "string" && /^(source|record|note):./.test(id) && id.length <= 800)) throw new Error("资料范围无效");
+	if (!v || !Object.prototype.hasOwnProperty.call(scopeNames, v.mode) || !Array.isArray(v.papers) || v.papers.length > 100 || !v.papers.every(id => typeof id === "string" && id.length <= 800 && (/^(source|record|note):./.test(id) || isSafeTopicFileRef(id)))) throw new Error("资料范围无效");
 	return { mode: v.mode, papers: [...new Set(v.papers)] };
 }
 export function parseEvidence(raw: unknown): TopicEvidence {

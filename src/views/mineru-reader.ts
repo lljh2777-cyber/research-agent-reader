@@ -45,6 +45,7 @@ interface MineruReaderHost extends PaperDiscussionHost {
 	app: App;
 	settings: DashboardSettings;
 	openReaderSourceMarkdown?(articlePath: string): Promise<void>;
+	startTopicFromSource?(path: string): Promise<void>;
 	activateReadingWorkspace?(entry: import("../reading/entry").ReadingEntry): Promise<void>;
 	openJatsWiki?(key: string): Promise<void>;
 	openSelectionAnnotation(): Promise<void>;
@@ -455,6 +456,10 @@ export class MineruReaderView extends ItemView {
 			attr: { title: readerPackage.title },
 		});
 		const controls = header.createDiv({ cls: "agent-dashboard-mineru-top-controls" });
+		if (this.plugin.startTopicFromSource) {
+			const study = controls.createEl("button", { text: "以本文开始学习", attr: { type: "button" } });
+			this.onWorkspaceEvent(study, "click", () => { void this.plugin.startTopicFromSource?.(readerPackage.articlePath).catch(error => new Notice(String(error))); });
+		}
 		if (readerPackage.sourceKind === "jats" && this.plugin.activateReadingWorkspace) {
 			const read = controls.createEl("button", { text: "交互深读", attr: { "data-jats-action": "interactive" } });
 			this.onWorkspaceEvent(read, "click", () => { void this.plugin.activateReadingWorkspace!({ domain: "paper", source: { kind: "structured", path: readerPackage.articlePath } }).catch(error => new Notice(String(error))); });

@@ -32,7 +32,7 @@ interface AnnotationPopoverOptions {
 	record?: AnnotationRecord;
 	historical?: AnnotationRecord[];
 	onArchive: (record: AnnotationRecord) => Promise<void>;
-	onStudyTopic?: (topic:string, path:string, passage?: TopicPassage) => void;
+	onStudyTopic?: (path: string, passage: TopicPassage) => void;
 	onOpenExcerpt?: (record: AnnotationRecord) => void;
 	onClose?: () => void;
 }
@@ -51,7 +51,7 @@ export class AnnotationPopover extends Component {
 	private record?: AnnotationRecord;
 	private readonly historical: AnnotationRecord[];
 	private readonly onArchive: (record: AnnotationRecord) => Promise<void>;
-	private readonly onStudyTopic?: (topic:string, path:string, passage?: TopicPassage)=>void;
+	private readonly onStudyTopic?: (path: string, passage: TopicPassage) => void;
 	private readonly onOpenExcerpt?: (record: AnnotationRecord) => void;
 	private readonly onClose?: () => void;
 	private element: HTMLDivElement | null = null;
@@ -217,6 +217,16 @@ export class AnnotationPopover extends Component {
 		const actions = body.createDiv({ cls: "agent-annotation-actions" });
 		const excerpt = baseline ? listedExcerpt(baseline) : false;
 		const detail = actions.createEl("button", { text: "AI解释", attr: { type: "button", "aria-expanded": "false" } });
+		if (this.onStudyTopic) {
+			const learn = actions.createEl("button", { text: "以选句开始主题学习", attr: { type: "button" } });
+			learn.onclick = () => {
+				const at = baseline?.sourceAnchor?.start ?? this.selection?.sourceStart;
+				const passage: TopicPassage = { source: source.sourcePath, quote: source.selectedText.slice(0, 1200), ...(source.pdfExcerpt
+					? { page: source.pdfExcerpt.page, digest: source.pdfExcerpt.digest || "" }
+					: { at: at === undefined ? undefined : String(at), digest: baseline?.excerpt?.digest || this.selection?.sourceRevision?.digest || "" }) };
+				if (this.requestClose()) this.onStudyTopic?.(source.sourcePath, passage);
+			};
+		}
 
 		const explanationPanel = body.createDiv({ cls: "agent-annotation-explanation" });
 		explanationPanel.hidden = !baseline?.aiText;
@@ -240,18 +250,9 @@ export class AnnotationPopover extends Component {
 		const info = body.createDiv({ cls: "agent-annotation-caption", attr: { role: "status" } });
 		info.hidden = true;
 		const showMessage = (message: string) => { info.hidden = !message; info.setText(message); this.position(); };
-		if (baseline || source.bilingual || this.onStudyTopic) {
+		if (baseline || source.bilingual) {
 			const details = body.createEl("details", { cls: "agent-annotation-details" });
 			details.createEl("summary", { text: source.bilingual ? "来源与原文" : "更多" });
-			if (this.onStudyTopic && !pdf) {
-				const learn = details.createEl("button", { text: "以选句开始主题学习", attr: { type: "button" } });
-				learn.onclick = () => {
-					const at = baseline?.sourceAnchor?.start ?? this.selection?.sourceStart;
-					const digest = baseline?.excerpt?.digest || this.selection?.sourceRevision?.digest;
-					const passage = at !== undefined && digest ? { source: source.sourcePath, at: String(at), digest, quote: source.selectedText.slice(0,1200) } : undefined;
-					if (this.requestClose()) this.onStudyTopic?.(quote.slice(0,160), source.sourcePath, passage);
-				};
-			}
 			if (baseline && excerpt && this.onOpenExcerpt) {
 				details.createEl("button", { text: "查看摘录" }).onclick = () => { if (this.requestClose()) this.onOpenExcerpt?.(baseline); };
 			}

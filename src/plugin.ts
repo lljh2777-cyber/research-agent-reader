@@ -31,7 +31,7 @@ import { ReadingModePicker, chooseReadingFile, chooseBilingualReadingFile, type 
 import { bilingualFileOrder } from "./reader/reading-file-tree";
 import { normalizeManualSplit, type ManualSplitState } from "./reader/manual-split";
 import { choosePaperReadingFile, clipperVaultFile, paperReadingFiles, type PaperReadingPlace } from "./reader/paper-files";
-import { documentLearningEntry, type LearningEntry } from "./learning/entry";
+import { documentLearningEntry, type LearningEntry, type TopicLearningEntry, type TopicPassage } from "./learning/entry";
 import { TopicLearningService } from "./topic-learning/service";
 import { TopicSessionStore } from "./topic-learning/store";
 import { TopicLearningView, TOPIC_LEARNING_VIEW_TYPE } from "./views/topic-learning";
@@ -119,6 +119,7 @@ import {
 	hasPlaintextCredentialFields,
 	normalizeTaskRunArtifacts,
 	normalizeStoredTaskRuns,
+	normalizeTopicDefaultProfileId,
 	sanitizeSettingsForStorage,
 } from "./runtime/persistence";
 import {
@@ -156,7 +157,7 @@ import { CodePracticeView } from "./views/code-practice";
 import { subscribeLibraryChanges } from "./library/clipper-changes";
 import { clipperDirectory, hasCurrentReadingFile, isClipperPath, useVaultClippings } from "./library/clipper";
 import { searchTopicMaterials } from "./topic-learning/vault-materials";
-import { paperRefs, type TopicCitation, type TopicMaterials } from "./topic-learning/materials";
+import { paperRefs, parseTopicFileRef, type TopicCitation, type TopicMaterials } from "./topic-learning/materials";
 import { readPdfBytes } from "./annotations/native-pdf-excerpt";
 import { libraryDirectories, setLibraryDirectories, isAnnotationFile, isArticleAnnotationPath, noteDirectory, type LibraryDirectories } from "./runtime/library-directories";
 import { LibraryManagementModal, ensureLibraryFolder } from "./views/library-management";
@@ -401,7 +402,6 @@ export default class AgentDashboardPlugin extends Plugin {
 	private topicOpenings: Promise<void> = Promise.resolve();
 	private topicLearning?: TopicLearningService;
 	private topicStudy?: TopicStudyService;
-	private topicStudyOpenings: Promise<void> = Promise.resolve();
 	private lexicalRetriever: LexicalVaultRetriever | null = null;
 	private knowledgeService: KnowledgeRetrievalService | null = null;
 	private knowledgeModels: BgeModels | null = null;
@@ -926,12 +926,12 @@ export default class AgentDashboardPlugin extends Plugin {
 	async openAnswerExcerptSource(answer: AnswerSnapshot, signal: AbortSignal): Promise<void> {
 		const expected = structuredClone(answer); await this.getAnswerExcerpts().verify(expected, signal); const ref = expected.ref;
 		if (ref.kind === "topic") {
-			const existing = this.app.workspace.getLeavesOfType(TOPIC_STUDY_VIEW_TYPE)[0]; if (existing) await existing.loadIfDeferred(); signal.throwIfAborted();
-			const leaf = existing || this.app.workspace.getLeaf("tab"); if (!existing) await leaf.setViewState({ type: TOPIC_STUDY_VIEW_TYPE, active: true }); signal.throwIfAborted();
-			if (!(leaf.view instanceof TopicStudyView)) throw new Error("主题学习页面无法打开");
-			await leaf.view.openStudy(ref.topicId, ref.route); signal.throwIfAborted();
-			const study = leaf.view.controller.study; if (!study || topicAnswerSnapshot(study, ref.nodeId).digest !== expected.digest) throw new Error("页面中的回答版本已变化，未选择其他节点");
-			await this.getAnswerExcerpts().verify(expected, signal); leaf.view.controller.select(ref.nodeId); await this.app.workspace.revealLeaf(leaf);
+			await this.activateLearningSpace({ kind: "topic", screen: "map", sessionId: ref.topicId, route: ref.route }); signal.throwIfAborted();
+			const view = this.app.workspace.getLeavesOfType(TOPIC_LEARNING_VIEW_TYPE)[0]?.view;
+			if (!(view instanceof TopicLearningView) || view.getState().screen !== "map") throw new Error("主题学习页面无法打开");
+			const controller = view.studyController, study = controller.study;
+			if (!study || controller.busy || controller.topicId !== ref.topicId || controller.route !== ref.route || topicAnswerSnapshot(study, ref.nodeId).digest !== expected.digest) throw new Error("页面中的回答版本已变化，未选择其他节点");
+			await this.getAnswerExcerpts().verify(expected, signal); view.revealStudyNode(ref.topicId, ref.route, ref.nodeId);
 		} else {
 			await this.activateReadingWorkspace({ sessionId: ref.sessionId }); signal.throwIfAborted();
 			const current = readingAnswerSnapshot(this.getReadingWorkspace().repository.get(ref.sessionId), ref.nodeId);
@@ -965,7 +965,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			...options,
 			dockTarget: options.dockTarget ?? annotationDockTarget(options.origin),
 			onArchive: (record) => this.archiveAnnotation(record),
-			onStudyTopic: (subject,origin,passage) => { void this.activateLearningSpace({kind:"topic",subject,origin,passage,materials:{mode:"selected",papers:["source:"+origin.replace(/paper\.zh-CN\.md$/, "paper.md")]}}); },
+			onStudyTopic: (origin, passage) => { void this.startTopicFromPassage(origin, passage).catch(error => new Notice(String(error))); },
 			onOpenExcerpt: (record) => this.openExcerptBrowser(record),
 			onClose: () => {
 				if (this.annotationPopover === popover) this.annotationPopover = null;
@@ -3030,16 +3030,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		}); this.libraryOpenings = operation.catch(() => undefined); return operation;
 	}
 	activateLearningSpace(entry: LearningEntry = { kind: "document" }): Promise<void> {
-		if (entry.kind === "topic") {
-			const operation = this.topicOpenings.then(async () => {
-				const existing = entry.subject || entry.materials ? undefined : this.app.workspace.getLeavesOfType(TOPIC_LEARNING_VIEW_TYPE)[0];
-				if (existing) await existing.loadIfDeferred();
-				const leaf = existing || this.app.workspace.getLeaf("tab");
-				if (!existing) await leaf.setViewState({ type: TOPIC_LEARNING_VIEW_TYPE, active: true, ...(entry.subject || entry.materials ? {state:{draft:{intent:{topic:entry.subject || ""}},materials:entry.materials,origin:entry.origin,passage:entry.passage}} : {}) });
-				await this.revealLibraryPage(leaf);
-				if (entry.sessionId && leaf.view instanceof TopicLearningView) await leaf.view.selectSession(entry.sessionId);
-			}); this.topicOpenings = operation.catch(() => undefined); return operation;
-		}
+		if (entry.kind === "topic") return this.activateTopicLearning(entry);
 		const target = documentLearningEntry(entry) || {};
 		if (target.domain === "code") return this.activateReadingWorkspace(target);
 		return (async () => {
@@ -3062,47 +3053,93 @@ export default class AgentDashboardPlugin extends Plugin {
 			await this.activateReadingWorkspace(target);
 		})();
 	}
+	private activateTopicLearning(entry: TopicLearningEntry, confirmedRevision?: string): Promise<void> {
+		const operation = this.topicOpenings.then(async () => {
+			const existing = this.app.workspace.getLeavesOfType(TOPIC_LEARNING_VIEW_TYPE)[0];
+			if (existing) await existing.loadIfDeferred();
+			const leaf = existing || this.app.workspace.getLeaf("tab");
+			if (!existing) await leaf.setViewState({ type: TOPIC_LEARNING_VIEW_TYPE, state: { screen: "home" }, active: true });
+			await this.revealLibraryPage(leaf);
+			if (!(leaf.view instanceof TopicLearningView)) throw new Error("主题学习页面无法打开");
+			await leaf.view.applyEntry(entry, confirmedRevision);
+		});
+		this.topicOpenings = operation.catch(() => undefined);
+		return operation;
+	}
+	private async topicSourceContext(source: string): Promise<Pick<TopicLearningEntry, "contextTitle" | "origin" | "materials">> {
+		const original = source.replace(/\/paper\.zh-CN\.md$/, "/paper.md");
+		const paper = (await this.inspectPaperLibrary()).papers.find(p => p.association !== "conflict" && p.objects.some(o =>
+			o.source?.path === original || o.source?.path === source || o.kind === "note" && o.id === source));
+		const ref = paper && paperRefs(paper)[0];
+		if (paper && ref) return { contextTitle: paper.title, origin: source, materials: { mode: "selected", papers: [ref] } };
+		const file = parseTopicFileRef("file:" + source) && !isAnnotationFile(this.app, source) ? this.app.vault.getFileByPath(source) : null;
+		if (!(file instanceof TFile)) throw new Error("找不到可用于学习的 Markdown 或 PDF 原文");
+		return { contextTitle: file.basename, origin: file.path, materials: { mode: "selected", papers: ["file:" + file.path] } };
+	}
 	async startTopicFromSource(source: string): Promise<void> {
-		const path = source.replace(/\/paper\.zh-CN\.md$/, "/paper.md"), papers = (await this.inspectPaperLibrary()).papers;
-		const paper = papers.find(p => p.objects.some(o => o.source?.path === path || o.source?.path === source));
-		if (!paper) throw new Error("请先在文献库关联这份文件");
-		await this.startLibraryTopic([paper], new AbortController().signal);
+		await this.activateLearningSpace({ kind: "topic", ...await this.topicSourceContext(source) });
+	}
+	private async startTopicFromPassage(source: string, selection: TopicPassage): Promise<void> {
+		const origin = normalizePath(source), context = await this.topicSourceContext(origin);
+		const passage = { ...selection, source: origin };
+		if (!passage.digest) {
+			if (passage.page !== undefined) passage.digest = readingHash(await readPdfBytes(this.app, origin));
+			else {
+				const file = this.app.vault.getFileByPath(origin);
+				const raw = file ? await this.app.vault.read(file) : isClipperPath(origin) ? await clipperDirectory(this.app)?.text(origin) : undefined;
+				if (raw !== undefined) {
+				const anchor = Number(passage.at), match = raw.indexOf(passage.quote);
+				const at = Number.isSafeInteger(anchor) && anchor >= 0 && raw.startsWith(passage.quote, anchor) ? anchor
+					: match >= 0 && raw.lastIndexOf(passage.quote) === match ? match : undefined;
+				passage.at = at === undefined ? undefined : String(at);
+				passage.digest = readingHash(raw);
+				}
+			}
+		}
+		await this.activateLearningSpace({ kind: "topic", ...context, passage });
 	}
 	async startLibraryTopic(papers: LibraryPaper[], signal: AbortSignal): Promise<void> {
 		signal.throwIfAborted();
 		const refs = papers.flatMap(p => paperRefs(p).slice(0,1));
-		await this.activateLearningSpace({ kind: "topic", subject: papers.length === 1 ? papers[0].title : "", materials: { mode: "selected", papers: refs } });
+		const paper = papers.length === 1 ? papers[0] : undefined;
+		await this.activateLearningSpace({ kind: "topic", contextTitle: paper?.title ?? `已选 ${papers.length} 篇文献`, origin: paper && paperReadingFiles(paper)[0]?.path, materials: { mode: "selected", papers: refs } });
 	}
 	async topicPaperChoices() { return (await this.inspectPaperLibrary()).papers.filter(p => paperRefs(p).length).map(p => ({ id: paperRefs(p)[0], title: p.title })); }
 	getTopicLayout() { return this.settings.topicAnswerLayout === "inline" ? "inline" as const : "side" as const; }
 	async setTopicLayout(mode: "side" | "inline") { this.settings.topicAnswerLayout = mode; await this.saveSettings(); }
+	getTopicDefaultProfileId(): string { return this.settings.topicDefaultProfileId ?? ""; }
+	async setTopicDefaultProfileId(id: string): Promise<void> {
+		this.settings.topicDefaultProfileId = normalizeTopicDefaultProfileId(id);
+		await this.saveSettings();
+	}
 	async openTopicCitation(c: TopicCitation): Promise<void> {
 		if (c.kind === "仅书目") { await this.activatePaperLibrary(c.source); return; }
-		if (c.page && c.source.toLowerCase().endsWith(".pdf")) {
-			const bytes = await readPdfBytes(this.app, c.source);
-			if (readingHash(bytes) !== c.digest) throw new Error("PDF 版本已变化，请重新检索");
-			await this.app.workspace.openLinkText(c.source + "#page=" + c.page, "", true); return;
+		const temporary = c.source.startsWith("file:");
+		const source = temporary ? parseTopicFileRef(c.source) : c.source;
+		if (!source) throw new Error("引用路径无效");
+		if (temporary || !isAnnotationFile(this.app, source)) {
+			await this.openFinderCitation({ source, at: String(c.at), digest: c.digest, ...(c.page === undefined ? {} : { page: String(c.page) }) });
+			return;
 		}
-		if (isClipperPath(c.source) && isArticleAnnotationPath(c.source)) {
-			const raw = await readAnnotationDocument(this.app, c.source);
+		if (isClipperPath(source) && isArticleAnnotationPath(source)) {
+			const raw = await readAnnotationDocument(this.app, source);
 			if (raw === null || readingHash(raw) !== c.digest) throw new Error("引用来源已变化，请重新检索");
 			const id = /^<!-- agent-dashboard:annotation-start ([\w-]+) -->/.exec(raw.slice(c.at))?.[1];
-			const record = id && await this.annotationService?.loadAnnotation(c.source, id);
+			const record = id && await this.annotationService?.loadAnnotation(source, id);
 			if (!record) throw new Error("批注位置已变化，请重新检索");
-			if (c.kind === "个人批注") await openAnnotationDocument(this.app, c.source, record.id, true);
+			if (c.kind === "个人批注") await openAnnotationDocument(this.app, source, record.id, true);
 			else { const view = await this.openClippedPaper(record.sourcePath.split("/")[1]); await view.reveal(record); }
 			return;
 		}
-		if (isClipperPath(c.source)) { await this.openFinderCitation({source:c.source,at:String(c.at),digest:c.digest}); return; }
-		const file = this.app.vault.getFileByPath(c.source);
-		if (!file || file.extension !== "md" || c.source.split("/").some(seg=>!seg || seg.startsWith("."))) throw new Error("来源已移动或缺失");
+		const file = this.app.vault.getFileByPath(source);
+		if (!file || file.extension.toLowerCase() !== "md" || /[\\:]/.test(source) || source.split("/").some(seg => !seg || seg.startsWith("."))) throw new Error("来源已移动或缺失");
 		const raw = await this.app.vault.read(file);
 		if (readingHash(raw) !== c.digest) throw new Error("引用来源已变化，请重新检索");
-		if (c.kind === "原句摘录" && isAnnotationFile(this.app, c.source)) {
+		if (c.kind === "原句摘录") {
 			const id = /^<!-- agent-dashboard:annotation-start ([\w-]+) -->/.exec(raw.slice(c.at))?.[1];
 			if (id) {
 				const library = new ExcerptLibraryService(this.app, (f,mode) => this.openSourceMarkdownFile(f,mode), (record,signal) => this.openBilingualRecord(record,signal));
-				await library.openSource({id, annotationPath:c.source}); return;
+				await library.openSource({ id, annotationPath: source }); return;
 			}
 		}
 		await this.app.workspace.getLeaf("tab").openFile(file,{eState:{line:raw.slice(0,c.at).split("\n").length-1}});
@@ -3116,13 +3153,8 @@ export default class AgentDashboardPlugin extends Plugin {
 		const adapter = this.app.vault.adapter as typeof this.app.vault.adapter & { reconcileInternalFile?(path: string): void | Promise<void> };
 		await adapter.reconcileInternalFile?.(exportPath); await this.app.workspace.openLinkText(exportPath, "", true);
 	}
-	activateTopicStudy(topicId: string, confirmedRevision?: string, passage?: import("./learning/entry").TopicPassage): Promise<void> {
-		const operation = this.topicStudyOpenings.then(async () => {
-			const route = confirmedRevision ? await this.getTopicStudy().start(topicId, confirmedRevision) : "";
-			const existing = this.app.workspace.getLeavesOfType(TOPIC_STUDY_VIEW_TYPE)[0]; if (existing) await existing.loadIfDeferred();
-			const leaf = existing || this.app.workspace.getLeaf("tab"); if (!existing) await leaf.setViewState({ type: TOPIC_STUDY_VIEW_TYPE, active: true });
-			await this.revealLibraryPage(leaf); if (leaf.view instanceof TopicStudyView) await leaf.view.openStudy(topicId, route, passage);
-		}); this.topicStudyOpenings = operation.catch(() => undefined); return operation;
+	activateTopicStudy(topicId: string, confirmedRevision?: string, passage?: TopicPassage): Promise<void> {
+		return this.activateTopicLearning({ kind: "topic", screen: "map", sessionId: topicId, route: confirmedRevision ? undefined : "", passage }, confirmedRevision);
 	}
 	getTopicModels(): Array<{ id: string; name: string; model: string }> { return this.getVerifiedProviderProfiles().map(({ id, name, model }) => ({ id, name, model })); }
 	createTopicBackend(profileId: string): ReadingBackend {
@@ -4290,15 +4322,33 @@ export default class AgentDashboardPlugin extends Plugin {
 		} catch (error) { await this.finishTaskRun(run.id, { status: "failed", error: String(error) }); throw error; }
 	}
 	async openFinderCitation(params: Record<string,string>): Promise<void> {
-		const source=params.source, offset=Number(params.at);
-		if (!source || !Number.isSafeInteger(offset) || offset<0 || !/^[a-f0-9]{64}$/.test(params.digest)) throw new Error("引文位置无效");
-		const external=isClipperPath(source);
-		if (!external && (!/^(?:wiki\/sources\/|Clippings\/|papers\/[^/]+\/article\.md$)/.test(source) || !source.endsWith(".md") || /[\\\\:]/.test(source) || source.split("/").some(p=>!p || p==="." || p===".."))) throw new Error("引文不在文献范围内");
-		const file=external?null:this.app.vault.getAbstractFileByPath(source);
-		const text=external?await clipperDirectory(this.app)?.text(source):file instanceof TFile?await this.app.vault.read(file):null;
-		if(!text || offset>=text.length || readingHash(text)!==params.digest) throw new Error("文献版本已变化或来源缺失，请重新查找引文");
-		if(external){const view=await this.openClippedPaper(source.split("/")[1]);await view.revealOffset(offset,source.endsWith("zh-CN.md")?"zh-CN":"en");}
-		else if(file instanceof TFile) await this.app.workspace.getLeaf("tab").openFile(file,{eState:{line:text.slice(0,offset).split("\n").length-1}});
+		const { source, digest } = params;
+		if (!source || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("引文位置无效");
+		if (!parseTopicFileRef("file:" + source) || isAnnotationFile(this.app, source)) throw new Error("引文路径无效");
+		const file = this.app.vault.getAbstractFileByPath(source);
+		const clipped = !(file instanceof TFile) && isClipperPath(source);
+		if (/\.pdf$/i.test(source)) {
+			const page = Number(params.page);
+			if (!Number.isSafeInteger(page) || page < 1) throw new Error("PDF 引文页码无效");
+			let pdfPath = source;
+			if (clipped) {
+				const [, key, ...relative] = source.split("/");
+				const paper = await clipperDirectory(this.app)?.paper(key);
+				if (!paper) throw new Error("PDF 原文已缺失");
+				pdfPath = [paper.folder, ...relative].filter(Boolean).join("/");
+			}
+			if (readingHash(await readPdfBytes(this.app, pdfPath)) !== digest) throw new Error("PDF 版本已变化，请重新检索");
+			await this.app.workspace.openLinkText(pdfPath + "#page=" + page, "", true);
+			return;
+		}
+		const offset = Number(params.at);
+		if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("引文位置无效");
+		const text = clipped ? await clipperDirectory(this.app)?.text(source) : file instanceof TFile ? await this.app.vault.read(file) : null;
+		if (!text || offset >= text.length || readingHash(text) !== digest) throw new Error("文献版本已变化或来源缺失，请重新查找引文");
+		if (clipped) {
+			const view = await this.openClippedPaper(source.split("/")[1]);
+			await view.revealOffset(offset, source.endsWith("zh-CN.md") ? "zh-CN" : "en");
+		} else if (file instanceof TFile) await this.app.workspace.getLeaf("tab").openFile(file, { eState: { line: text.slice(0, offset).split("\n").length - 1 } });
 	}
 	async activateQueryWikiView(initialQuestion = ""): Promise<void> {
 		await this.activateLearningSpace({ kind: "topic", subject: initialQuestion, materials: { mode: "vault", papers: [] } });

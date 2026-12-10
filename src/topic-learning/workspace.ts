@@ -85,9 +85,9 @@ export class TopicWorkspaceController {
 		await this.readSelected();
 		try { await this.readList(); } catch { this.message += "；内容已保存，历史列表刷新失败，可稍后重新读取。"; }
 	}
-	async saveIntent(): Promise<void> {
+	async saveIntent(materials?: TopicMaterials): Promise<void> {
 		await this.operation("saving", async () => {
-			const r = this.draft.id ? await this.service.editIntent(this.draft.id, this.requireCurrent().digest, this.draft.intent) : await this.service.create(this.draft.intent);
+			const r = this.draft.id ? await this.service.editIntent(this.draft.id, this.requireCurrent().digest, this.draft.intent) : await this.service.create(this.draft.intent, materials);
 			this.message = "目标已保存。"; await this.accept(r);
 		});
 	}

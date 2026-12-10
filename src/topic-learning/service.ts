@@ -1,6 +1,7 @@
 import type { ReadingBackend, ReadingBackendRequest } from "../reading/types";
 import { createTopicSession, topicDigest, topicPlanDigest, validateTopicIntent, validateTopicPlan } from "./contracts";
 import { generateTopicPlan } from "./planning";
+import { parseMaterials, type TopicMaterials } from "./materials";
 import { TopicSessionStore } from "./store";
 import type { TopicRevision } from "./store";
 import type { TopicIntent, TopicPlan, TopicSession } from "./types";
@@ -9,13 +10,25 @@ import type { TopicIntent, TopicPlan, TopicSession } from "./types";
 export class TopicLearningService {
 	private active = new Map<string, AbortController>();
 	constructor(readonly store: TopicSessionStore) {}
-	create(intent: TopicIntent): Promise<TopicRevision> { return this.store.append(createTopicSession(intent), null); }
-	createMap(question: string, materials: import("./materials").TopicMaterials): Promise<TopicRevision> {
-		const title = question.trim().slice(0, 160);
-		const session = createTopicSession({ topic: title, goal: question.trim(), background: "" });
-		session.materials = materials;
+	create(intent: TopicIntent, materials?: TopicMaterials): Promise<TopicRevision> {
+		const session = createTopicSession(intent);
+		if (materials) { session.materials = parseMaterials(materials); session.evidencePolicy = "per-question"; }
+		return this.store.append(session, null);
+	}
+	createMap(question: string, materials: TopicMaterials, passage?: { quote: string; label?: string }): Promise<TopicRevision> {
+		const q = question.trim(), title = q.slice(0, 160);
+		const clean = (value: string) => value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").trim();
+		const quote = clean(passage?.quote ?? ""), label = clean(passage?.label ?? "").replace(/\s+/g, " ").slice(0, 80);
+		const withPassage = (limit: number) => {
+			if (!quote) return q.slice(0, limit);
+			const heading = `\n\n参考选段${label ? `（${label}）` : ""}：\n`;
+			const prompt = q.slice(0, limit - heading.length - Math.min(quote.length, 160)).trimEnd();
+			return prompt + heading + quote.slice(0, limit - prompt.length - heading.length);
+		};
+		const session = createTopicSession({ topic: title, goal: withPassage(2000), background: "" });
+		session.materials = parseMaterials(materials);
 		session.evidencePolicy = "per-question";
-		session.plan = validateTopicPlan({ version: 1, modules: [{ id: "unit-topic", title, question: question.trim(), objective: question.trim(), prerequisites: [] }] }, true);
+		session.plan = validateTopicPlan({ version: 1, modules: [{ id: "unit-topic", title, question: withPassage(500), objective: q.slice(0, 500), prerequisites: [] }] }, true);
 		session.planOrigin = { kind: "user" };
 		session.confirmation = { planDigest: topicPlanDigest(session), confirmedAt: session.updatedAt };
 		return this.store.append(session, null);

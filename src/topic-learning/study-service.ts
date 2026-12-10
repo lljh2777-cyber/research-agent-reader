@@ -63,7 +63,10 @@ export class TopicStudyService {
 				const cancelled = new Promise<never>((_, reject) => { const rejectAbort = () => reject(controller.signal.reason); controller.signal.addEventListener("abort", rejectAbort, { once: true }); detach = () => controller.signal.removeEventListener("abort", rejectAbort); });
 				response = await Promise.race([backend.complete({ ...request, onUsage: report => { if (reporting && !controller.signal.aborted) for (const key of ["input", "output", "cachedInput"] as const) if (Number.isFinite(report[key]) && report[key]! >= 0) usage[key] = report[key]; } }), cancelled]);
 				controller.signal.throwIfAborted(); if (typeof response !== "string") { response = ""; throw new Error("主题讲解响应无效"); }
-				const answer = parseTopicTeaching(response); result = { type: "result", requestId: committed.id, status: "done", ...answer, error: "", response, usage };
+				const answer = parseTopicTeaching(response);
+				const unit = study.session.plan?.modules[0];
+				if (unit?.id === "unit-topic" && study.session.plan?.modules.length === 1 && spec.moduleId === unit.id) answer.title = unit.title;
+				result = { type: "result", requestId: committed.id, status: "done", ...answer, error: "", response, usage };
 			} catch (e) { result = { type: "result", requestId: committed.id, status: controller.signal.aborted ? "cancelled" : "failed", title: "", content: "", error: String(e).slice(0, 2000), response: typeof response === "string" ? response.slice(0, 100000) : "", usage }; }
 			finally { reporting = false; detach?.(); }
 			// Publish a cancelled/failed receipt as well; do not erase an already published request.

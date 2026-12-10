@@ -8,7 +8,7 @@ import { MineruPackageLoader } from "../mineru/package-loader";
 import { bytesDigest } from "../papers/identity";
 import { tokenizeForLexicalRetrieval } from "../query/lexical-retrieval";
 import { isAnnotationFile, noteDirectory } from "../runtime/library-directories";
-import { paperRefs, type TopicMaterials, type TopicCitation } from "./materials";
+import { paperRefs, parseTopicFileRef, type TopicMaterials, type TopicCitation } from "./materials";
 
 const hash = (raw: string) => bytesDigest(new TextEncoder().encode(raw));
 export async function searchTopicMaterials(app: App, papers: LibraryPaper[], scope: TopicMaterials, question: string, signal: AbortSignal): Promise<TopicCitation[]> {
@@ -16,6 +16,8 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const selected = scope.mode === "selected", refs = new Set(scope.papers);
 	const mineru = new Set<string>();
 	const sources = new Map<string, string>(), notes = new Map<string, string>();
+	const markdownFiles = () => app.vault.getMarkdownFiles?.() || [];
+	const fileByPath = (path: string) => app.vault.getFileByPath ? app.vault.getFileByPath(path) : markdownFiles().find(file => file.path === path);
 	const terms = tokenizeForLexicalRetrieval(question, 32), query = question.toLowerCase().trim();
 	const best = new Map<string, { score: number; row: TopicCitation }[]>();
 	function offer(row: TopicCitation, fallback = false) {
@@ -41,6 +43,15 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			offer({ kind: "仅书目", source: p.paperId, title: p.title.slice(0,500), digest: hash(text), at: 0, text }, selected);
 		}
 	}
+	if (selected) for (const id of refs) {
+		const path = parseTopicFileRef(id);
+		if (!path || isAnnotationFile(app, path) || sources.has(path)) continue;
+		const file = fileByPath(path);
+		if (!file) continue;
+		const cache = app.metadataCache?.getFileCache?.(file);
+		const title = cache?.frontmatter?.title;
+		sources.set(path, (typeof title === "string" && title.trim()) || cache?.headings?.find(h => h.level === 1)?.heading || file.basename);
+	}
 	const dir = clipperDirectory(app);
 	function annotationCitations(path: string, raw: string) {
 		const digest = hash(raw);
@@ -52,11 +63,10 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			if (r.manualText.trim()) offer({ ...ref, kind: "个人批注", text: r.manualText.slice(0,1200) });
 		}
 	}
-	for (const f of app.vault.getMarkdownFiles()) {
+	for (const f of selected ? [] : markdownFiles()) {
 		if (isAnnotationFile(app, f.path)) {
-			if (selected) continue;
 			annotationCitations(f.path, await app.vault.cachedRead(f));
-		} else if (!selected && (f.path.startsWith(noteDirectory(app) + "/") || f.path.startsWith("wiki/")) && !sources.has(f.path)) notes.set(f.path, f.basename);
+		} else if ((f.path.startsWith(noteDirectory(app) + "/") || f.path.startsWith("wiki/")) && !sources.has(f.path)) notes.set(f.path, f.basename);
 		signal.throwIfAborted();
 	}
 	const scan = (source: string, title: string, kind: TopicCitation["kind"], raw: string, digest: string, page?: number) => {
@@ -84,10 +94,10 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 					scan(source, title, "论文原文", text, digest, page);
 				}
 			} catch { signal.throwIfAborted(); } finally { await task?.destroy(); }
-		} else if (source.endsWith(".md")) {
-			const file = app.vault.getFileByPath(source);
+		} else if (/\.md$/i.test(source)) {
+			const file = fileByPath(source);
 			try {
-				const raw = isClipperPath(source) ? await dir?.text(source) : file ? await app.vault.cachedRead(file) : undefined;
+				const raw = file ? await app.vault.cachedRead(file) : isClipperPath(source) ? await dir?.text(source) : undefined;
 				if (raw) scan(source, title, sources.has(source) ? source.endsWith("zh-CN.md") ? "中文译文" : "论文原文" : "知识笔记", raw, hash(raw));
 			} catch { signal.throwIfAborted(); }
 		}
@@ -100,7 +110,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			if (!checked.has(row.source)) {
 				try {
 					await new MineruPackageLoader(app,{signal}).load(row.source);
-					const file = app.vault.getFileByPath(row.source);
+					const file = fileByPath(row.source);
 					checked.set(row.source, !!file && hash(await app.vault.read(file)) === row.digest);
 				} catch { signal.throwIfAborted(); checked.set(row.source,false); }
 			}

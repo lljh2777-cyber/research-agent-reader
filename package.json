@@ -56,7 +56,7 @@
 		"test:quality-runner": "node tests/test_reading_quality_runner.js",
 		"test:topic-learning": "node tests/test_topic_learning.js && node tests/test_topic_learning_storage.js",
 		"test:topic-workspace": "node tests/test_topic_workspace.js",
-		"test:topic-study": "node tests/test_topic_study.js && node tests/test_topic_study_storage.js && node tests/test_topic_teaching_versions.js",
+		"test:topic-study": "node tests/test_topic_study.js && node tests/test_topic_study_storage.js && node tests/test_topic_teaching_versions.js && node tests/test_topic_stage1_entry.js",
 		"test:topic-records": "node tests/test_topic_records.js && node tests/test_topic_quality_baseline.js",
 		"test:topic-quality": "node tests/test_topic_quality_runner.js && node tests/test_topic_quality_comparison.js",
 		"test:library-browser": "node tests/test_library_browser.js",

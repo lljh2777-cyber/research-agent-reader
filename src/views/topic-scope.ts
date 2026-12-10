@@ -1,5 +1,5 @@
 import { App, Modal } from "obsidian";
-import { scopeNames, type TopicMaterials } from "../topic-learning/materials";
+import { isSafeTopicFileRef, parseTopicFileRef, scopeNames, type TopicMaterials } from "../topic-learning/materials";
 
 export function topicScopeControl(app: App, root: HTMLElement, current: TopicMaterials, choices: () => Promise<{ id: string; title: string }[]>, change: (value: TopicMaterials) => void, disabled = false): void {
 	const group = root.createDiv("rar-topic-scope");
@@ -29,15 +29,18 @@ export function topicScopeControl(app: App, root: HTMLElement, current: TopicMat
 		const apply = footer.createEl("button", { text: "使用选中文献", cls: "mod-cta", attr: { type: "button" } });
 		const updateCount = () => {
 			count.setText(chosen.size > 100 ? "最多可选 100 篇" : "已选 " + chosen.size + " 篇");
-			apply.disabled = !chosen.size || chosen.size > 100;
+			apply.setText(chosen.size || current.mode !== "selected" ? "使用选中文献" : "清空所选资料");
+			apply.disabled = (!chosen.size && current.mode !== "selected") || chosen.size > 100;
 		};
 		apply.disabled = true;
-		apply.onclick = () => { modal.close(); applyScope({ mode: "selected", papers: [...chosen] }); };
+		apply.onclick = () => { modal.close(); applyScope({ mode: chosen.size ? "selected" : "free", papers: [...chosen] }); };
 		modal.open();
 		void choices().then(items => {
-			const available = new Set(items.map(item => item.id)); for (const id of chosen) if (!available.has(id)) chosen.delete(id);
+			const available = new Set(items.map(item => item.id));
+			for (const id of chosen) if (!available.has(id) && !isSafeTopicFileRef(id)) chosen.delete(id);
+			const files = [...chosen].filter(isSafeTopicFileRef).map(id => ({ id, title: `当前库内文件 · ${parseTopicFileRef(id)}` }));
 			updateCount();
-			const rows = items.map(item => {
+			const rows = [...files, ...items].map(item => {
 				const row = list.createEl("label"), check = row.createEl("input", { type: "checkbox" });
 				check.checked = chosen.has(item.id); row.createSpan({ text: item.title });
 				check.onchange = () => { if (check.checked) chosen.add(item.id); else chosen.delete(item.id); updateCount(); };
@@ -48,7 +51,7 @@ export function topicScopeControl(app: App, root: HTMLElement, current: TopicMat
 				for (const { row, title } of rows) row.hidden = !title.includes(query);
 				const any = rows.some(({ row }) => !row.hidden);
 				status.hidden = any;
-				status.setText(any ? "" : items.length ? "没有匹配的文献。" : "文献库目前没有可选记录。");
+				status.setText(any ? "" : rows.length ? "没有匹配的文献。" : "文献库目前没有可选记录。");
 			};
 			search.oninput = filter; filter();
 		}).catch(error => status.setText(String(error)));

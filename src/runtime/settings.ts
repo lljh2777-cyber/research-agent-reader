@@ -159,6 +159,7 @@ export interface DashboardSettings {
 	libraryDirectories?: import("./library-directories").LibraryDirectories;
 	libraryClassificationCache?: Record<string, string>;
 	topicAnswerLayout?: "side" | "inline";
+	topicDefaultProfileId?: string;
 	clipperProgress: Record<string, import("../views/clipper-reader").ClipProgress>;
 	paperReadingPlaces: Record<string, import("../reader/paper-files").PaperReadingPlace>;
 	readingTime?: import("../reader/reading-time").ReadingTimeLog;
@@ -665,6 +666,7 @@ export function migrateLegacySettingsKeys(
 }
 
 export const DEFAULT_SETTINGS: DashboardSettings = {
+	topicDefaultProfileId: "",
 	knowledgeRetrievalMode: "lexical",
 	knowledgeSecretId: "siliconflow",
 	toolkitRoot: "",

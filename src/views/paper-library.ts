@@ -11,6 +11,7 @@ import { renderBibliography } from "./bibliography";
 import { renderManualBibliography } from "./manual-bibliography";
 import { continuationBlockReason } from "../library/paper-continuation";
 import { paperReadingFiles } from "../reader/paper-files";
+import { paperRefs } from "../topic-learning/materials";
 
 export const PAPER_LIBRARY_VIEW_TYPE = "research-paper-library";
 export interface PaperLibraryHost extends ReadingStateHost, PendingCenterHost {
@@ -334,8 +335,9 @@ export class PaperLibraryView extends ItemView {
 		const manual = paper.objects.find(item => item.kind === "record" && item.manualBibliography);
 		const metadataOnly = !files.length && paper.objects.some(item => item.kind === "record") && !paper.objects.some(item => item.source);
 		const notReady = busy || this.browser.state.phase !== "ready";
-		if (files.length || metadataOnly) {
-			const links = detail.createDiv("rar-library-actions");
+		const canStudy = paperRefs(paper).length > 0 && paper.association !== "conflict";
+		const links = files.length || metadataOnly || canStudy ? detail.createDiv("rar-library-actions") : undefined;
+		if (links && (files.length || metadataOnly)) {
 			const primary = files.length
 				? this.button(links, "阅读", () => { void this.run(signal => this.host.openLibraryPaper(paper, signal)); })
 				: this.button(links, "获取全文", () => { void this.run(signal => manual ? this.host.queryManualPaper(manual, signal) : this.host.continuePaperIntake(paper, "fulltext", signal)); });
@@ -360,6 +362,11 @@ export class PaperLibraryView extends ItemView {
 					button.title = file.path; button.disabled = notReady;
 				}
 			}
+		}
+		if (links && canStudy) {
+			const study = this.button(links, "开始学习", () => { void this.run(signal => this.host.startLibraryTopic([paper], signal)); });
+			study.dataset.libraryAction = "start-topic";
+			study.disabled = notReady;
 		}
 		const identifiers = [...Object.entries(paper.identifiers).map(([key, value]) => `${key.toUpperCase()}：${value}`), ...(paper.citekey ? [`citekey：${paper.citekey}`] : [])];
 		if (identifiers.length) detail.createEl("p", { text: identifiers.join(" · "), cls: "rar-library-identifiers" });

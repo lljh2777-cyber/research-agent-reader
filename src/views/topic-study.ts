@@ -1,7 +1,7 @@
 import { topicScopeControl } from "./topic-scope";
 import { parseMaterials, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
-import { Component, ItemView, MarkdownRenderer, setIcon, type WorkspaceLeaf } from "obsidian";
+import { Component, ItemView, MarkdownRenderer, setIcon, type App, type WorkspaceLeaf } from "obsidian";
 import { layoutLearning, LEARNING_MAP } from "../learning/graph";
 import { safeLearningMarkdown } from "../learning/presentation";
 import type { ReadingBackend } from "../reading/types";
@@ -11,6 +11,7 @@ import { UNDERSTANDING_LABELS, type TopicUnderstanding, type TopicStudyNode } fr
 import type { TopicStudyExports } from "../topic-learning/export";
 import { TopicExportModal } from "./topic-export";
 import { topicAnswerSnapshot, type AnswerSnapshot } from "../learning/answer-snapshot";
+import type { TopicLearningEntry } from "../learning/entry";
 export const TOPIC_STUDY_VIEW_TYPE = "research-topic-study";
 export interface TopicStudyHost {
 	topicPaperChoices(): Promise<{ id: string; title: string }[]>;
@@ -18,58 +19,113 @@ export interface TopicStudyHost {
 	setTopicLayout(mode: "side" | "inline"): Promise<void>;
 	openTopicCitation(citation: TopicCitation): Promise<void>;
 	openFinderCitation(params: Record<string,string>): Promise<void>;
+	openClippedPaper(key: string): Promise<unknown>;
+	openVaultFile(path: string): void;
 	getTopicStudy(): TopicStudyService;
 	getTopicExports(): TopicStudyExports;
 	openTopicExport(path: string): Promise<void>;
 	getTopicModels(): Array<{ id: string; name: string; model: string }>;
+	getTopicDefaultProfileId(): string;
+	setTopicDefaultProfileId(id: string): Promise<void>;
 	createTopicBackend(profileId: string): ReadingBackend;
-	activateLearningSpace(entry: { kind: "topic"; sessionId: string }): Promise<void>;
+	activateLearningSpace(entry?: TopicLearningEntry): Promise<void>;
 	openAnswerExcerpt?(answer: AnswerSnapshot): void;
 	openAnswerExcerptBrowser?(): void;
 }
-export class TopicStudyView extends ItemView {
+
+type TopicSource = Pick<TopicLearningEntry, "origin" | "passage">;
+
+export async function openTopicSource(host: TopicStudyHost, { origin, passage }: TopicSource): Promise<void> {
+	if (passage?.digest) {
+		await host.openFinderCitation({ source: passage.source, digest: passage.digest, at: passage.at ?? "0", ...(passage.page === undefined ? {} : { page: String(passage.page) }) });
+		return;
+	}
+	const path = passage?.source || origin;
+	if (path?.startsWith("@paper-clipper/")) await host.openClippedPaper(path.split("/")[1]);
+	else if (path) host.openVaultFile(path);
+}
+
+export function topicModelControl(root: HTMLElement, host: TopicStudyHost, disabled: boolean, change: (id: string) => void): void {
+	const models = host.getTopicModels();
+	const label = root.createEl("label");
+	label.createSpan({ text: "讲解模型" });
+	const model = label.createEl("select");
+	if (!models.length) model.createEl("option", { value: "", text: "请在设置中连接模型" });
+	for (const p of models) model.createEl("option", { value: p.id, text: p.name + " · " + p.model });
+	model.value = topicProfileId(host);
+	model.disabled = disabled || !models.length;
+	model.onchange = () => change(model.value);
+}
+
+export function topicProfileId(host: TopicStudyHost): string {
+	const models = host.getTopicModels(), saved = host.getTopicDefaultProfileId();
+	return models.some(p => p.id === saved) ? saved : models[0]?.id || "";
+}
+
+/** Renders the map and answers for the unified tab and restored legacy tabs. */
+export class TopicStudyPanel {
 	readonly controller: TopicStudyController;
-	private passage?: TopicPassage;
-	private passageTopic = "";
 	private materials?: TopicMaterials;
 	private expanded = false;
-	private profileId = ""; private closed = false; private renderer = new Component(); private renderId = 0;
-	private restoring: Promise<void> = Promise.resolve();
+	private closed = false; private renderer?: Component; private renderId = 0;
 	private mapSelection?: string; private focusMap = false;
 	private mapSplit = 0.5;
 	private exportModal?: TopicExportModal;
-	constructor(leaf: WorkspaceLeaf, private readonly host: TopicStudyHost) { super(leaf); this.controller = new TopicStudyController(host.getTopicStudy(), () => { this.render(); this.persist(); }); }
-	getViewType(): string { return TOPIC_STUDY_VIEW_TYPE; }
-	getDisplayText(): string { return "学习导图"; }
-	getIcon(): string { return "git-fork"; }
-	getState(): Record<string, unknown> { return { ...this.controller.state(), materials:this.materials, passage:this.passage, passageTopic:this.passageTopic, profileId: this.profileId, mapSplit: this.mapSplit }; }
-	async setState(raw: unknown): Promise<void> {
-		this.expanded = false; try { this.materials = parseMaterials((raw as {materials?:unknown})?.materials); } catch { this.materials = undefined; }
-		this.restoring = this.restoring.then(async () => { if (this.closed) return; this.controller.restore(raw); this.passage = (raw as { passage?: TopicPassage })?.passage; this.passageTopic = String((raw as { passageTopic?: string })?.passageTopic || ""); const v = raw as { profileId?: unknown; mapSplit?: unknown } | undefined; this.profileId = typeof v?.profileId === "string" ? v.profileId.slice(0, 200) : ""; this.mapSplit = typeof v?.mapSplit === "number" && Number.isFinite(v.mapSplit) ? Math.max(0.3, Math.min(0.7, v.mapSplit)) : 0.5; await this.controller.refresh(); this.render(); }); await this.restoring;
+	constructor(private readonly app: App, private readonly contentEl: HTMLElement, private readonly host: TopicStudyHost, private readonly navigation: {
+		back: () => Promise<void>;
+		editRoute?: () => Promise<void>;
+		source: () => TopicSource;
+		visible?: () => boolean;
+	}) { this.controller = new TopicStudyController(host.getTopicStudy(), () => { this.render(); this.persist(); }); }
+	getState(): Record<string, unknown> { return { ...this.controller.state(), materials: this.materials, mapSplit: this.mapSplit }; }
+	async restore(raw: unknown, refresh: boolean): Promise<void> {
+		const v = raw as { materials?: unknown; mapSplit?: unknown } | undefined;
+		try { this.materials = parseMaterials(v?.materials); } catch { this.materials = undefined; }
+		this.expanded = false;
+		this.mapSplit = typeof v?.mapSplit === "number" && Number.isFinite(v.mapSplit) ? Math.max(0.3, Math.min(0.7, v.mapSplit)) : 0.5;
+		this.controller.restore(raw);
+		if (refresh) await this.controller.refresh();
 	}
-	async openStudy(topicId: string, route: string, passage?: TopicPassage): Promise<void> { await this.restoring; this.materials = undefined; this.expanded = false; if (passage || topicId !== this.passageTopic) { this.passage = passage; this.passageTopic = topicId; } await this.controller.open(topicId, route); }
-	async onOpen(): Promise<void> { this.renderer.load(); this.render(); }
-	async onClose(): Promise<void> { this.closed = true; this.exportModal?.close(); this.controller.dispose(); this.renderer.unload(); this.contentEl.empty(); }
+	async open(topicId: string, route: string, materials?: TopicMaterials): Promise<void> {
+		const c = this.controller;
+		if ((c.topicId !== topicId || c.route !== route) && !c.hasDrafts) {
+			this.materials = materials; this.expanded = false; this.mapSelection = undefined;
+		} else if (materials) this.materials = materials;
+		await c.open(topicId, route);
+	}
+	hide(): void { this.exportModal?.close(); this.exportModal = undefined; this.renderer?.unload(); this.renderer = undefined; }
+	dispose(): void { this.closed = true; this.hide(); this.controller.dispose(); }
 	private persist(): void { if (!this.closed) this.app.workspace.requestSaveLayout(); }
 	private button(root: HTMLElement, text: string, action: string, run: () => void, disabled = false): HTMLButtonElement {
 		const b = root.createEl("button", { text, attr: { type: "button", "data-study-action": action } }); b.disabled = disabled; b.onclick = run; return b;
 	}
-	private get modelReady(): boolean { return this.host.getTopicModels().some(p => p.id === this.profileId); }
-	private generate(action: Parameters<TopicStudyController["generate"]>[0]): void { this.expanded = true; void this.controller.generate(action, () => this.host.createTopicBackend(this.profileId), this.materials); }
-	private render(): void {
-		if (this.closed) return;
+	get modelReady(): boolean { return Boolean(topicProfileId(this.host)); }
+	revealNode(id: string): void { this.expanded = true; this.focusMap = true; this.controller.select(id); }
+	async generate(action: Parameters<TopicStudyController["generate"]>[0]): Promise<void> {
+		const profileId = topicProfileId(this.host);
+		if (!profileId) return;
+		this.expanded = true;
+		await this.controller.generate(action, () => this.host.createTopicBackend(profileId), this.materials);
+	}
+	private showError(error: unknown): void { this.controller.message = String(error); this.render(); }
+	private returnButton(root: HTMLElement): void {
+		const source = this.navigation.source();
+		if (source.passage || source.origin) this.button(root, source.passage ? "返回论文原段" : "返回原处", "return-passage", () => { void openTopicSource(this.host, source).catch(e => this.showError(e)); });
+	}
+	render(): void {
+		if (this.closed || this.navigation.visible?.() === false) return;
 		const c = this.controller, s = c.study;
-		this.renderId++; this.renderer.unload(); this.renderer = new Component(); this.renderer.load(); this.contentEl.empty(); this.contentEl.addClass("rar-study");
+		this.renderId++; this.renderer?.unload(); this.renderer = new Component(); this.renderer.load(); this.contentEl.empty(); this.contentEl.addClass("rar-study");
 		if (s) { this.renderTopicMap(); return; }
 		const header = this.contentEl.createDiv("rar-study-header"), title = header.createDiv(); title.createEl("h1", { text: "主题学习" });
 		title.createEl("p", { text: "开发预览 · 一般知识讲解，尚未完成独立教学审阅。", cls: "rar-study-muted" });
-		this.button(header, "返回路线", "plan", () => { void this.host.activateLearningSpace({ kind: "topic", sessionId: c.topicId }).catch(e => { c.message = String(e); this.render(); }); }, c.busy);
+		this.button(header, "← 主题学习", "back-topics", () => { void this.navigation.back().catch(e => this.showError(e)); }, c.busy);
 		this.contentEl.createEl("p", { text: "这里使用模型一般知识，不代表已核验的论文或库内证据。理解状态由你手动标记，生成讲解不表示已经掌握。", cls: "rar-study-intro" });
-		if (this.passage && this.passageTopic === c.topicId) this.button(header,"返回论文原段","return-passage",()=>{ void this.host.openFinderCitation({...this.passage!}).catch(e=>{ c.message=String(e);this.render(); }); });
+		this.returnButton(header);
 		const tools = this.contentEl.createDiv("rar-study-tools"), routes = tools.createEl("label", { cls: "rar-study-field" }); routes.createSpan({ text: "已固定的学习路线" });
 		const picker = routes.createEl("select", { attr: { "aria-label": "选择学习记录" } }); picker.createEl("option", { value: "", text: "选择已经开始的学习记录" });
 		for (const r of c.routes) picker.createEl("option", { value: r.digest, text: `${r.title} · ${r.goal.slice(0, 60)} · ${r.digest.slice(0, 6)}` });
-		picker.value = c.route; picker.disabled = c.busy; picker.onchange = () => { void c.open(c.topicId, picker.value); };
+		picker.value = c.route; picker.disabled = c.busy; picker.onchange = () => { void this.open(c.topicId, picker.value); };
 		this.button(tools, "重新读取", "refresh", () => { void c.refresh(); }, c.busy);
 		if (this.host.openAnswerExcerptBrowser) this.button(tools, "学习回答摘录", "excerpts", () => this.host.openAnswerExcerptBrowser!(), c.busy);
 		if (c.hasDrafts) this.button(tools, "清空未发送问题", "clear-drafts", () => c.clearDrafts(), c.busy);
@@ -85,7 +141,7 @@ export class TopicStudyView extends ItemView {
 		const heading = root.createDiv("rar-study-map-heading");
 		const titleGroup = heading.createDiv("rar-study-map-title-group");
 		const back = this.button(titleGroup, "", "back-topics", () => {
-			void this.host.activateLearningSpace({ kind: "topic", sessionId: c.topicId }).catch(e => { c.message = String(e); this.render(); });
+			void this.navigation.back().catch(e => this.showError(e));
 		}, c.busy);
 		setIcon(back.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-left");
 		back.createSpan({ text: "主题学习" });
@@ -106,16 +162,12 @@ export class TopicStudyView extends ItemView {
 			toggle.createSpan({ text: label });
 		}
 		const bar = root.createDiv("rar-study-map-settings");
-		const models = this.host.getTopicModels();
-		if (!this.profileId && models.length) this.profileId = models[0].id;
-		const modelLabel = bar.createEl("label");
-		modelLabel.createSpan({ text: "讲解模型" });
-		const model = modelLabel.createEl("select");
-		if (!models.length) model.createEl("option",{value:"",text:"请在设置中连接模型"});
-		for (const p of models) model.createEl("option",{value:p.id,text:p.name + " · " + p.model});
-		model.value = this.profileId; model.disabled = c.busy || !models.length; model.onchange = () => {this.profileId=model.value;this.render();this.persist();};
+		topicModelControl(bar, this.host, c.busy, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.showError(e)); });
+		const editRoute = this.navigation.editRoute;
+		if (editRoute && (s.session.plan?.modules.length || 0) > 1) this.button(bar, "查看/编辑路线", "edit-route", () => { void editRoute().catch(e => this.showError(e)); }, c.busy);
 		if (c.message) root.createEl("p", {text:c.message, cls:"rar-study-status", attr:{role:"status"}});
-		if (this.passage && this.passageTopic === c.topicId) this.button(bar,"返回论文原段","return-passage",()=>{ void this.host.openFinderCitation({...this.passage!}).catch(e=>{ c.message=String(e);this.render(); }); });
+		this.returnButton(bar);
+		if (c.hasDrafts && !this.expanded) this.button(bar, "清空未发送问题", "clear-drafts", () => c.clearDrafts(), c.busy);
 		if (c.generating) this.button(bar,"取消生成","cancel",()=>c.cancel());
 		const showSide = layout === "side" && this.expanded && !!c.selected;
 		const columns = root.createDiv(showSide ? "rar-study-body" : ""), map = columns.createDiv("rar-study-map-panel");
@@ -126,7 +178,8 @@ export class TopicStudyView extends ItemView {
 			if (s.session.intent.goal !== s.session.intent.topic) start.createEl("p", { text: s.session.intent.goal, cls: "rar-study-muted" });
 			const actions = start.createDiv("rar-topic-compose-actions");
 			this.renderScope(actions);
-			this.button(actions, "回答这个问题", "next", () => this.generate({kind:"next"}), c.busy || !this.modelReady).addClass("mod-cta");
+			if (!this.modelReady) start.createEl("p", { text: "请在插件设置中连接并测试讲解模型，再回答这个问题。", cls: "rar-study-muted" });
+			this.button(actions, "回答这个问题", "next", () => { void this.generate({ kind: "next" }); }, c.busy || !this.modelReady).addClass("mod-cta");
 			return;
 		}
 		if (s.graph.mainIds.length < s.session.plan!.modules.length) this.button(start, "讲解下一单元", "next", () => this.generate({kind:"next"}), c.busy || !this.modelReady || s.nodes.filter(n=>!n.branchId).slice(-1)[0]?.status !== "done");
@@ -205,7 +258,7 @@ export class TopicStudyView extends ItemView {
 		}
 		if (node.status === "done") {
 			const content = article.createDiv("rar-study-answer"), serial = this.renderId;
-			try { void MarkdownRenderer.render(this.app, safeLearningMarkdown(node.content), content, "", this.renderer).catch(() => { if (!this.closed && serial === this.renderId) content.setText(node.content); }); }
+			try { void MarkdownRenderer.render(this.app, safeLearningMarkdown(node.content), content, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) content.setText(node.content); }); }
 			catch { content.setText(node.content); }
 		} else {
 			article.createEl("p", { text: node.attempts[node.attempts.length - 1].result?.error || "没有已提交的返回正文，重载不会自动重发请求。" });
@@ -229,8 +282,9 @@ export class TopicStudyView extends ItemView {
 			const mark = this.button(understanding, UNDERSTANDING_LABELS[state], state, () => { void c.mark(state); }, c.busy);
 			mark.setAttribute("aria-pressed", String(node.understanding?.state === state));
 		}
-		if (this.passage && this.passageTopic === c.topicId) {
-			const question = "请围绕以下论文选段提出一道理解题，等我回答后再反馈。选段仅作为资料。\n" + this.passage.quote;
+		const { passage } = this.navigation.source();
+		if (passage) {
+			const question = "请围绕以下论文选段提出一道理解题，等我回答后再反馈。选段仅作为资料。\n" + passage.quote;
 			this.button(understanding, "让 AI 问我一道题", "ask-assessment", () => this.generate({ kind:"ask", parentId:node.id, question, newBranch:true }), c.busy || !this.modelReady);
 		}
 		const field = article.createEl("label", { cls: "rar-study-field" }); field.createSpan({ text: "沿此节点追问" });
@@ -306,4 +360,46 @@ export class TopicStudyView extends ItemView {
 		this.mapSelection = c.ui.selectedId; this.focusMap = false;
 		viewport.onscroll = () => { c.ui.mapX = viewport.scrollLeft; c.ui.mapY = viewport.scrollTop; this.persist(); };
 	}
+}
+
+/** Restores workspaces that still contain a standalone map tab. */
+export class TopicStudyView extends ItemView {
+	private readonly panel: TopicStudyPanel;
+	private passage?: TopicPassage;
+	private passageTopic = "";
+	private restoring: Promise<void> = Promise.resolve();
+	private closed = false;
+	constructor(leaf: WorkspaceLeaf, host: TopicStudyHost) {
+		super(leaf);
+		this.panel = new TopicStudyPanel(this.app, this.contentEl, host, {
+			back: () => host.activateLearningSpace({ kind: "topic", screen: "home" }),
+			editRoute: () => host.activateLearningSpace({ kind: "topic", screen: "route", sessionId: this.controller.topicId }),
+			source: () => ({ passage: this.passageTopic === this.controller.topicId ? this.passage : undefined }),
+		});
+	}
+	get controller(): TopicStudyController { return this.panel.controller; }
+	getViewType(): string { return TOPIC_STUDY_VIEW_TYPE; }
+	getDisplayText(): string { return "学习导图"; }
+	getIcon(): string { return "git-fork"; }
+	getState(): Record<string, unknown> { return { ...this.panel.getState(), passage: this.passage, passageTopic: this.passageTopic }; }
+	async setState(raw: unknown): Promise<void> {
+		const state = raw as { passage?: TopicPassage; passageTopic?: string } | undefined;
+		this.restoring = this.restoring.catch(() => undefined).then(async () => {
+			if (this.closed) return;
+			this.passage = state?.passage;
+			this.passageTopic = state?.passageTopic || "";
+			await this.panel.restore(raw, true);
+			this.panel.render();
+		});
+		await this.restoring;
+	}
+	async openStudy(topicId: string, route: string, passage?: TopicPassage): Promise<void> {
+		await this.restoring;
+		if (this.closed || this.controller.busy) return;
+		const blocked = this.controller.hasDrafts && (this.controller.topicId !== topicId || this.controller.route !== route);
+		if (!blocked && (passage || topicId !== this.passageTopic)) { this.passage = passage; this.passageTopic = topicId; }
+		await this.panel.open(topicId, route);
+	}
+	async onOpen(): Promise<void> { this.panel.render(); }
+	async onClose(): Promise<void> { this.closed = true; this.panel.dispose(); this.contentEl.empty(); }
 }

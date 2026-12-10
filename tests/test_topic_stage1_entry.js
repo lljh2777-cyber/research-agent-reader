@@ -1,0 +1,356 @@
+"use strict";
+// All vault files, settings, dialogue commits, model responses, and UI fixtures live in memory.
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const { loadReading } = require("./reading-test-helpers");
+const { parseMaterials, isSafeTopicFileRef } = loadReading("topic-learning/materials.ts");
+const { TopicSessionStore } = loadReading("topic-learning/store.ts");
+const { TopicLearningService } = loadReading("topic-learning/service.ts");
+const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
+const { TopicStudyService } = loadReading("topic-learning/study-service.ts");
+const { DashboardPersistence } = loadReading("runtime/persistence.ts");
+const { searchTopicMaterials } = loadReading("topic-learning/vault-materials.ts");
+
+const hash = data => createHash("sha256").update(data).digest("hex");
+const signal = new AbortController().signal;
+const mdPath = "Projects/专题讨论.MD", pdfPath = "Projects/reading.PDF";
+const quote = "This experiment tests calibration against an independent reference.";
+const markdown = `---\ntitle: From memory\n---\n\n# Calibration\n\n${quote}\n`;
+const pdf = Uint8Array.from([37, 80, 68, 70, 45]);
+const scope = { mode: "selected", papers: ["file:" + mdPath] };
+const plan = { version: 1, modules: [
+	{ id: "unit-a", title: "实验", question: "研究什么？", objective: "识别研究问题", prerequisites: [] },
+	{ id: "unit-b", title: "检验", question: "怎么检验？", objective: "识别评估指标", prerequisites: ["unit-a"] },
+] };
+
+function memoryStorage() {
+	const files = new Map(), dirs = new Set();
+	return {
+		async read(path) { return files.get(path) ?? null; },
+		async mkdir(path) { dirs.add(path); },
+		async create(path, bytes) { assert(!files.has(path)); files.set(path, Buffer.from(bytes)); },
+		async list(path) {
+			const prefix = path + "/";
+			return [...dirs, ...files.keys()].filter(key => key.startsWith(prefix) && !key.slice(prefix.length).includes("/"))
+				.map(key => ({ name: key.slice(prefix.length), directory: dirs.has(key) }));
+		},
+	};
+}
+
+class Element {
+	constructor(tag, doc, options = {}) {
+		this.tag = tag; this.doc = doc; this.text = options.text ?? ""; this.value = options.value ?? "";
+		this.children = []; this.dataset = {}; this.attrs = {}; this.disabled = false; this.scrollTop = 0;
+		this.style = { setProperty() {} };
+		for (const [name, value] of Object.entries(options.attr ?? {})) this.setAttribute(name, value);
+	}
+	get textContent() { return this.text + this.children.map(child => child.textContent).join(""); }
+	set textContent(text) { this.setText(text); }
+	setAttribute(name, value) {
+		this.attrs[name] = value;
+		if (name.startsWith("data-")) this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = value;
+	}
+	appendChild(child) { this.children.push(child); child.parentElement = this; return child; }
+	createEl(tag, options) { return this.appendChild(new Element(tag, this.doc, options)); }
+	createDiv(options) { return this.createEl("div", options); }
+	createSpan(options) { return this.createEl("span", options); }
+	empty() { this.children.length = 0; }
+	setText(text) { this.empty(); this.text = text; }
+	addClass() {}
+	removeClass() {}
+	addEventListener() {}
+	setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+	focus() { this.doc.activeElement = this; }
+	click() { if (!this.disabled) return this.onclick?.(); }
+	all(predicate) { return this.children.flatMap(child => [...(predicate(child) ? [child] : []), ...child.all(predicate)]); }
+	querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+	querySelectorAll(selector) {
+		const attribute = /^\[data-([\w-]+)(?:="([^"]+)")?\]$/.exec(selector);
+		if (attribute) {
+			const key = attribute[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+			return this.all(el => Object.hasOwn(el.dataset, key) && (attribute[2] === undefined || el.dataset[key] === attribute[2]));
+		}
+		return this.all(el => selector.split(",").includes(el.tag));
+	}
+	getBoundingClientRect() { return { width: 800 }; }
+}
+
+function root() {
+	const doc = { createElementNS: (_namespace, tag) => new Element(tag, doc) };
+	return new Element("div", doc);
+}
+
+const notices = [];
+let modal;
+class TFile {
+	constructor(path) {
+		this.path = path; this.extension = path.split(".").at(-1); this.basename = path.split("/").at(-1).replace(/\.[^.]+$/, "");
+	}
+}
+const obsidian = {
+	TFile, Notice: class { constructor(text) { notices.push(text); } },
+	ItemView: class { constructor(leaf) { this.app = leaf.app; this.contentEl = root(); this.containerEl = this.contentEl; } },
+	Plugin: class { constructor(app) { this.app = app; } },
+	PluginSettingTab: class {}, FuzzySuggestModal: class {}, SuggestModal: class {},
+	Modal: class { constructor() { this.modalEl = root(); this.contentEl = root(); modal = this; } setTitle() {} open() {} close() {} },
+	Component: class { load() {} unload() {} },
+	MarkdownRenderer: { async render(_app, text, el) { el.setText(text); } },
+	normalizePath: path => path.replace(/\\/g, "/"), setIcon() {},
+};
+const viewModule = loadReading("views/topic-learning.ts", { obsidian });
+const { TopicLearningView, TOPIC_LEARNING_VIEW_TYPE } = viewModule;
+const { TopicStudyView } = loadReading("views/topic-study.ts", { obsidian });
+const clipKey = "c".repeat(64);
+const { default: Plugin } = loadReading("plugin.ts", {
+	obsidian, electron: {}, "./views/topic-learning": viewModule,
+	"./library/clipper": {
+		isClipperPath: source => source.startsWith(`@paper-clipper/${clipKey}/`),
+		clipperDirectory: () => ({ text: async () => markdown, paper: async () => ({ folder: "Projects" }) }),
+	},
+});
+
+async function until(predicate) {
+	for (let i = 0; i < 200; i++) {
+		if (predicate()) return;
+		await new Promise(resolve => setImmediate(resolve));
+	}
+	assert.fail("The expected topic screen or operation did not finish");
+}
+
+async function fileRefsAndPassages(topics, vault, md) {
+	const legacy = ["record:existing", "source:old/path.md", "note:note.md"];
+	const valid = [...legacy, ...scope.papers, "file:" + pdfPath, "file:题名.md"];
+	assert.deepEqual(parseMaterials({ mode: "selected", papers: [...valid, valid.at(-1)] }).papers, valid);
+	for (const path of ["/a.md", "x\\a.pdf", "C:/a.md", "x//a.md", "x/./a.md", "x/../a.md", ".obsidian/a.md", "x/.a.md", "a.docx", "a.md/", "a.annotations.MD", "x/p.批注.md", "x/.. /a.pdf", "a\n.md"]) {
+		assert.equal(isSafeTopicFileRef("file:" + path), false, path);
+		assert.throws(() => parseMaterials({ mode: "selected", papers: ["file:" + path] }), /资料范围/);
+	}
+	const app = { vault, metadataCache: { getFileCache: () => ({ frontmatter: { title: "Title in metadata" } }) } };
+	const citations = await searchTopicMaterials(app, [], scope, "calibration", signal);
+	assert.deepEqual(citations.map(({ source, title, text, at, digest }) => ({ source, title, text, at, digest })), [
+		{ source: mdPath, title: "Title in metadata", text: quote, at: markdown.indexOf(quote), digest: hash(markdown) },
+	]);
+	app.vault = { getMarkdownFiles: () => [md], cachedRead: vault.cachedRead };
+	app.metadataCache.getFileCache = () => ({ headings: [{ level: 2, heading: "skip" }, { level: 1, heading: "First H1" }] });
+	assert.equal((await searchTopicMaterials(app, [], scope, "unmatched", signal))[0].title, "First H1");
+	assert.deepEqual(await searchTopicMaterials(app, [], { mode: "selected", papers: ["file:missing.md"] }, "calibration", signal), []);
+	let destroyed = false;
+	const pdfSearch = loadReading("topic-learning/vault-materials.ts", { obsidian: {
+		TFile, async loadPdfJs() { return { getDocument: () => ({ promise: Promise.resolve({ numPages: 2,
+			async getPage(page) { return { getTextContent: async () => ({ items: [{ str: page === 1 ? "Opening page" : "Calibration results" }] }) }; },
+		}), async destroy() { destroyed = true; } }) }; },
+	} }).searchTopicMaterials;
+	const pdfCitations = await pdfSearch({ vault }, [], { mode: "selected", papers: ["file:" + pdfPath] }, "calibration", signal);
+	assert.deepEqual(pdfCitations.map(c => [c.source, c.page, c.digest]), [[pdfPath, 2, hash(pdf)], [pdfPath, 1, hash(pdf)]]);
+	assert(destroyed);
+	const question = "测试问题".repeat(550), passage = "Selected evidence\u0000 ".repeat(130);
+	const { session } = await topics.createMap(`  ${question}  `, scope, { quote: passage, label: "来源\n位置" });
+	assert.equal(session.intent.topic, question.slice(0, 160));
+	assert.equal(session.plan.modules[0].title, session.intent.topic);
+	for (const [text, max] of [[session.intent.goal, 2000], [session.plan.modules[0].question, 500]]) {
+		assert(text.length <= max); assert.match(text, /参考选段（来源 位置）：\nSelected evidence/); assert(!text.includes("\u0000"));
+	}
+	const twoArgs = await topics.createMap("没有选段的问题？", { mode: "free", papers: [] });
+	assert.equal(twoArgs.session.plan.modules[0].question, "没有选段的问题？");
+}
+
+async function citationsAndSettings(plugin, opened, md) {
+	const mdCitation = { kind: "论文原文", source: mdPath, title: "Calibration", at: markdown.indexOf(quote), digest: hash(markdown), text: quote };
+	const pdfCitation = { ...mdCitation, source: pdfPath, page: 7, at: 0, digest: hash(pdf) };
+	await plugin.openFinderCitation({ ...mdCitation, at: String(mdCitation.at) });
+	await plugin.openTopicCitation({ ...mdCitation, source: "file:" + mdPath });
+	await plugin.openFinderCitation({ ...pdfCitation, page: "7" });
+	await plugin.openTopicCitation({ ...pdfCitation, source: "file:" + pdfPath });
+	const clipper = `@paper-clipper/${clipKey}/`;
+	plugin.openClippedPaper = async key => ({ revealOffset: async (at, language) => { opened.push([key, at, language]); } });
+	await plugin.openFinderCitation({ ...mdCitation, source: clipper + "paper.zh-CN.md", at: String(mdCitation.at) });
+	await plugin.openFinderCitation({ ...pdfCitation, source: clipper + "reading.PDF", page: "7" });
+	assert.deepEqual(opened, [[md, 6], [md, 6], [pdfPath + "#page=7"], [pdfPath + "#page=7"], [clipKey, mdCitation.at, "zh-CN"], [pdfPath + "#page=7"]]);
+	for (const unsafe of ["../notes.md", ".obsidian/notes.md", "a\\b.md", "a:b.md", "a.annotations.md", "wiki/annotations/a.md"]) {
+		await assert.rejects(plugin.openFinderCitation({ source: unsafe, at: "0", digest: hash(markdown) }), /路径/);
+	}
+	await assert.rejects(plugin.openTopicCitation({ ...pdfCitation, digest: hash(markdown) }), /版本已变化/);
+	await assert.rejects(plugin.openFinderCitation({ ...mdCitation, at: "0", digest: hash(pdf) }), /版本已变化/);
+	await assert.rejects(plugin.openFinderCitation({ ...pdfCitation, page: "0" }), /页码/);
+	assert.equal(opened.length, 6);
+	let saved;
+	const persistence = new DashboardPersistence({ load: async () => saved, save: async data => { saved = data; },
+		getState: () => ({ settings: plugin.settings, taskRuns: [], querySessions: [], activeQuerySessionId: "", latestLintReport: null }) });
+	plugin.saveSettings = () => persistence.save();
+	assert.equal(plugin.getTopicDefaultProfileId(), "");
+	await plugin.setTopicDefaultProfileId("x".repeat(240));
+	assert.equal((await persistence.load()).settings.topicDefaultProfileId.length, 200);
+	saved.settings.topicDefaultProfileId = { invalid: true };
+	assert.equal((await persistence.load()).settings.topicDefaultProfileId, "");
+	await plugin.setTopicDefaultProfileId("verified-two");
+	assert.equal((await persistence.load()).settings.topicDefaultProfileId, "verified-two");
+}
+
+async function topicScreens(plugin, leaves, topics, opened) {
+	const models = [{ id: "verified-one", name: "Mock One", model: "test-1" }, { id: "verified-two", name: "Mock Two", model: "test-2" }];
+	plugin.getTopicModels = () => models;
+	let backendCalls = 0, releaseAnswer;
+	const answer = new Promise(resolve => { releaseAnswer = resolve; });
+	plugin.createTopicBackend = profileId => {
+		assert.equal(profileId, "verified-one");
+		return { name: "Mock One", model: "test-1", images: false, async complete(request) {
+			backendCalls++;
+			const prompt = JSON.parse(request.prompt);
+			assert.match(prompt.question, /参考选段.*\nThis experiment/);
+			assert.match(prompt.intent.goal, /independent reference/);
+			return answer;
+		} };
+	};
+	await plugin.startTopicFromSource(mdPath);
+	const view = leaves[0].view, el = view.contentEl;
+	const topicAction = name => el.querySelector(`[data-topic-action="${name}"]`);
+	const studyAction = name => el.querySelector(`[data-study-action="${name}"]`);
+	const field = name => el.querySelector(`[data-topic-field="${name}"]`);
+	const composer = () => field("question");
+	const model = () => el.all(node => node.tag === "select" && node.parentElement.textContent.includes("讲解模型"))[0];
+	assert.equal(view.getState().screen, "home");
+	assert.equal(view.getState().contextTitle, "专题讨论");
+	assert.deepEqual(view.getState().materials, scope);
+	assert.equal(composer().value, ""); assert.equal(el.doc.activeElement, composer());
+	assert.match(el.textContent, /梳理本文的核心问题/);
+	el.all(node => node.tag === "button" && node.textContent === "已选 1 篇")[0].click();
+	await until(() => modal?.contentEl.textContent.includes("当前库内文件"));
+	assert.equal(modal.contentEl.all(node => node.tag === "input").at(-1).checked, true);
+	modal.contentEl.all(node => node.textContent === "使用选中文献").at(-1).click();
+	assert.deepEqual(view.getState().materials, scope);
+	const previousPicker = modal;
+	el.all(node => node.tag === "button" && node.textContent === "已选 1 篇")[0].click();
+	await until(() => modal !== previousPicker && modal.contentEl.textContent.includes("当前库内文件"));
+	const check = modal.contentEl.all(node => node.tag === "input").at(-1);
+	check.checked = false; check.onchange();
+	modal.contentEl.all(node => node.textContent === "清空所选资料").at(-1).click();
+	assert.deepEqual(view.getState().materials, { mode: "free", papers: [] });
+	assert.equal(model().value, "verified-two");
+	model().value = "verified-one"; model().onchange();
+	assert.equal(plugin.getTopicDefaultProfileId(), "verified-one");
+	await plugin.startTopicFromPassage(mdPath, { source: mdPath, at: String(markdown.indexOf(quote)), digest: "", quote });
+	assert.equal(view.getState().passage.digest, hash(markdown));
+	assert.equal(composer().value, "");
+	assert.match(el.textContent, /这段话在全文论证中起什么作用/);
+	topicAction("return-source").click();
+	await until(() => opened.length === 7);
+	assert.equal(topicAction("start-map").disabled, true);
+	topicAction("suggest-question").click();
+	const question = composer().value;
+	assert.equal(question, "结合上下文解释这段话的核心含义");
+	assert.equal(topicAction("start-map").disabled, false);
+	let prevented = false;
+	composer().onkeydown({ key: "Enter", isComposing: true, preventDefault: () => { prevented = true; } });
+	assert.equal(prevented, false);
+	composer().onkeydown({ key: "Enter", preventDefault: () => { prevented = true; } });
+	assert.equal(prevented, true);
+	await until(() => backendCalls === 1);
+	assert.equal(view.getState().screen, "map");
+	assert.equal(model().value, "verified-one");
+	assert(studyAction("return-passage")); assert.equal(studyAction("edit-route"), null);
+	await plugin.activateLearningSpace({ kind: "topic", subject: "外部问题" });
+	assert.match(notices.at(-1), /正在处理/);
+	assert.equal(view.getState().screen, "map");
+	releaseAnswer(JSON.stringify({ title: "模型自拟标题", content: "模拟讲解" }));
+	await until(() => !view.studyController.busy);
+	assert.equal(view.studyController.study.nodes[0].title, question);
+	assert.match(el.textContent, /模拟讲解/);
+	const mapState = structuredClone(view.getState());
+	const restored = new TopicLearningView({ app: plugin.app }, plugin);
+	await restored.setState(mapState);
+	assert.equal(restored.getState().screen, "map");
+	assert.equal(restored.studyController.study.nodes[0].title, question);
+	const legacy = new TopicStudyView({ app: plugin.app }, plugin);
+	await legacy.setState({ ...mapState.study, passage: mapState.passage, passageTopic: mapState.study.topicId });
+	assert.equal(legacy.controller.study.nodes[0].title, question);
+	await legacy.onClose(); await restored.onClose();
+	studyAction("back-topics").click();
+	await until(() => view.getState().screen === "home" && !view.controller.busy);
+	assert.match(el.textContent, /已有主题/);
+	el.all(node => node.dataset.topicAction === "open-map" && node.dataset.topicId === mapState.study.topicId)[0].click();
+	await until(() => view.getState().screen === "map" && view.studyController.study?.nodes.length === 1);
+	assert.equal(backendCalls, 1);
+	studyAction("back-topics").click();
+	await until(() => view.getState().screen === "home" && !view.controller.busy);
+	const draft = await topics.create({ topic: "多单元路线", goal: "理解评估", background: "" });
+	const edited = await topics.editPlan(draft.session.id, draft.digest, plan);
+	await plugin.activateLearningSpace({ kind: "topic", screen: "home" });
+	el.all(node => node.dataset.topicAction === "open-map" && node.dataset.topicId === draft.session.id)[0].click();
+	await until(() => view.getState().screen === "route" && !view.controller.busy);
+	assert.equal(view.controller.current.digest, edited.digest);
+	field("goal").value = "还未保存的编辑"; field("goal").oninput();
+	const routeState = structuredClone(view.getState());
+	await plugin.activateLearningSpace({ kind: "topic", contextTitle: "另一篇" });
+	assert.match(notices.at(-1), /当前路线修改/);
+	assert.deepEqual(view.getState(), routeState);
+	const restoredRoute = new TopicLearningView({ app: plugin.app }, plugin);
+	await restoredRoute.setState(routeState);
+	assert.equal(restoredRoute.getState().screen, "route");
+	assert.equal(restoredRoute.controller.draft.intent.goal, "还未保存的编辑");
+	await restoredRoute.onClose();
+	topicAction("discard").click(); await until(() => !view.controller.busy);
+	topicAction("confirm").click(); await until(() => !view.controller.busy);
+	assert.equal(topicAction("study").textContent, "打开学习导图");
+	topicAction("study").click(); await until(() => view.getState().screen === "map" && !view.studyController.busy);
+	assert.equal(backendCalls, 1);
+	studyAction("edit-route").click(); await until(() => view.getState().screen === "route");
+	topicAction("back-home").click(); await until(() => view.getState().screen === "home" && !view.controller.busy);
+	await plugin.activateTopicStudy(draft.session.id, view.controller.current.digest);
+	assert.equal(leaves.length, 1); assert.equal(view.getState().screen, "map");
+	await plugin.startLibraryTopic([{ title: "已有标题", objects: [{ kind: "record", id: "metadata-a" }] }, { title: "另一篇", objects: [{ kind: "record", id: "metadata-b" }] }], signal);
+	assert.equal(view.getState().contextTitle, "已选 2 篇文献");
+	assert.equal(composer().value, "");
+	assert.match(el.textContent, /对比所选文献的研究问题与方法异同/);
+	await plugin.activateLearningSpace({ kind: "topic", subject: "KnowledgeFinder 的问题", materials: { mode: "vault", papers: [] } });
+	assert.equal(view.getState().screen, "home"); assert.equal(composer().value, "KnowledgeFinder 的问题");
+	models.length = 0;
+	await plugin.startTopicFromPassage(pdfPath, { source: pdfPath, page: 2, digest: "", quote });
+	assert.equal(view.getState().passage.digest, hash(pdf));
+	assert.match(el.textContent, /PDF · 第 2 页/);
+	topicAction("suggest-question").click();
+	const routeQuestion = composer().value;
+	topicAction("plan-route").click(); await until(() => view.getState().screen === "route");
+	assert.equal(field("topic").value, routeQuestion);
+	assert.equal(view.getState().origin, pdfPath);
+	assert.equal(view.getState().passage.page, 2);
+	topicAction("discard").click(); await until(() => !view.controller.busy);
+	topicAction("back-home").click(); await until(() => view.getState().screen === "home" && !view.controller.busy);
+	topicAction("clear-context").click();
+	assert.deepEqual(view.getState().materials, { mode: "free", papers: [] });
+	assert.equal(view.getState().passage, undefined);
+	topicAction("suggest-question").click(); topicAction("start-map").click();
+	await until(() => view.getState().screen === "map" && view.studyController.study);
+	assert.match(el.textContent, /请在插件设置中连接并测试讲解模型/);
+	assert.equal(view.studyController.study.nodes.length, 0); assert.equal(backendCalls, 1);
+	await until(() => !view.studyController.busy);
+	await view.onClose();
+}
+
+(async () => {
+	const md = new TFile(mdPath), pdfFile = new TFile(pdfPath);
+	const files = new Map([[mdPath, md], [pdfPath, pdfFile]]);
+	const getFile = path => files.get(path) ?? null;
+	const vault = { getFileByPath: getFile, getAbstractFileByPath: getFile, getMarkdownFiles: () => [md],
+		read: async () => markdown, cachedRead: async () => markdown, readBinary: async () => pdf.buffer };
+	const opened = [], leaves = [];
+	const app = { vault, workspace: { requestSaveLayout() {}, revealLeaf: async () => {}, rightSplit: { collapsed: true },
+		getLeavesOfType: type => leaves.filter(leaf => leaf.type === type),
+		getLeaf: () => ({ app, openFile: async (file, options) => { opened.push([file, options.eState.line]); },
+			async setViewState({ type, state }) {
+				assert.equal(type, TOPIC_LEARNING_VIEW_TYPE);
+				this.type = type; this.view = new TopicLearningView(this, plugin); leaves.push(this);
+				await this.view.onOpen(); await this.view.setState(state);
+			}, async loadIfDeferred() {} }),
+		async openLinkText(link) { opened.push([link]); },
+	} };
+	const plugin = new Plugin(app);
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const study = new TopicStudyService(new TopicStudyStore(storage), topics, (materials, question, signal) => searchTopicMaterials(app, [], materials, question, signal));
+	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => study;
+	plugin.inspectPaperLibrary = async () => ({ papers: [] }); plugin.topicPaperChoices = async () => [];
+	plugin.settings = { topicAnswerLayout: "inline" };
+	await fileRefsAndPassages(topics, vault, md);
+	await citationsAndSettings(plugin, opened, md);
+	await topicScreens(plugin, leaves, topics, opened);
+	console.log("TOPIC_STAGE1_ENTRY_OK: file scopes, passage bounds, citation receipts, default model, and single-tab home/map/route flows");
+})().catch(error => { console.error(error); process.exitCode = 1; });

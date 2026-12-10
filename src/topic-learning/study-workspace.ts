@@ -18,6 +18,7 @@ export class TopicStudyController {
 	restore(raw: unknown): void {
 		if (this.busy || this.closed) return;
 		const value = raw as { topicId?: string; route?: string; ui?: TopicStudyUI } | undefined;
+		this.study = undefined; this.routes = []; this.message = "";
 		this.topicId = value?.topicId && TOPIC_ID.test(value.topicId) ? value.topicId : ""; this.route = value?.route && TOPIC_HASH.test(value.route) ? value.route : "";
 		const ui = value?.ui; this.ui = blankUI();
 		if (ui && typeof ui === "object") {
@@ -54,7 +55,7 @@ export class TopicStudyController {
 	async open(topicId: string, route: string): Promise<void> {
 		if (this.busy || this.closed) return;
 		if ((this.topicId !== topicId || this.route !== route) && this.hasDrafts) { this.message = "当前记录有未发送的问题，请先发送或清空草稿再切换。"; this.notify(); return; }
-		if (this.topicId !== topicId || this.route !== route) { this.study = undefined; this.restore({ topicId, route }); }
+		if (this.topicId !== topicId || this.route !== route) this.restore({ topicId, route });
 		await this.refresh();
 	}
 	select(id: string): void {
