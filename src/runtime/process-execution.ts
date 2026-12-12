@@ -147,7 +147,7 @@ export class ProcessExecutionService {
 		const useOfficialConfig = settings.codexConfigSource === "official";
 		let switchedModel = "";
 		let switchedProvider = "";
-		if (!useOfficialConfig) {
+		if (!useOfficialConfig || settings.codexFollowDefaults) {
 			const codexHome = String(process.env.CODEX_HOME || "").trim()
 				|| path.join(process.env.USERPROFILE || "", ".codex");
 			try {
@@ -181,7 +181,7 @@ export class ProcessExecutionService {
 						supportsFast: false,
 					}]
 					: [],
-			effectiveModel: useOfficialConfig ? settings.codexModel : switchedModel,
+			effectiveModel: useOfficialConfig && !settings.codexFollowDefaults ? settings.codexModel : switchedModel,
 			source: useOfficialConfig ? "Codex 官方静态回退" : "CC Switch 当前配置",
 			complete: false,
 			message,
@@ -269,7 +269,7 @@ export class ProcessExecutionService {
 				finish({
 					backendId: "codex-cli",
 					models,
-					effectiveModel: useOfficialConfig
+					effectiveModel: useOfficialConfig && !settings.codexFollowDefaults
 						? settings.codexModel || catalogDefault
 						: switchedModel || catalogDefault,
 					source: useOfficialConfig
@@ -568,7 +568,8 @@ export class ProcessExecutionService {
 			"--reasoning-effort",
 			executionConfig.reasoningEffort || "default",
 			"--service-tier",
-			executionConfig.serviceTier,
+			backendId === "codex-cli" && backendConfigSource === "cc-switch" && executionConfig.serviceTier === "default"
+				? "standard" : executionConfig.serviceTier,
 			"--python",
 			settings.pythonExecutable,
 			"--timeout-seconds",
@@ -738,7 +739,7 @@ export class ProcessExecutionService {
 		const executable = String(settings.codexExecutable || "");
 		const displayModel = settings.codexConfigSource === "cc-switch"
 			? "CC Switch 当前模型"
-			: settings.codexModel || "Codex 官方默认模型";
+			: settings.codexFollowDefaults ? "Codex CLI 当前配置" : settings.codexModel || "Codex CLI 当前配置";
 		if (!executable || !fs.existsSync(executable)) {
 			return Promise.resolve({
 				ok: false,

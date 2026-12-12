@@ -1008,7 +1008,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 				containerEl,
 				action.label,
 				isPaperIngest
-					? "两种运行方式：轻量 Agent · Direct API（完成后可预览并确认入库登记，轮数与 Token 上限在 Direct API 页配置）和 Codex CLI · 完整入库。下面的模型/推理/速度默认值作用于 Codex CLI 方式。"
+					? "两种运行方式：轻量 Agent · Direct API（完成后可预览并确认入库登记，轮数与 Token 上限在 Direct API 页配置）和 Codex CLI · 完整入库。以下设置适用于 Codex CLI。"
 					: STAGE_WRITE_BACKEND_ACTION_IDS.has(action.id)
 						? "可选择受阶段写入边界约束的 Agent；运行前仍可修改。"
 						: "该操作固定使用 Codex CLI 权限边界；可覆盖模型、推理和速度。",
@@ -1044,11 +1044,17 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 							this.display();
 						}));
 			}
+			if (value.backend === "codex-cli" && (this.plugin.settings.codexFollowDefaults || this.plugin.settings.codexConfigSource === "cc-switch")) {
+				new Setting(containerEl)
+					.setName("跟随 Codex")
+					.setDesc("模型、推理强度和速度由 Codex 决定。可在运行前单独选择。");
+				return;
+			}
 			const modelChoices = this.actionModelChoices(value.backend);
 			const knownModel = value.model && modelChoices.some((choice) => choice.id === value.model);
 			new Setting(containerEl)
 				.setName("模型覆盖")
-				.setDesc("从当前后端识别到的模型中选择；留空使用动作推荐模型或后端全局默认模型。")
+				.setDesc("留空时使用当前后端的默认模型。")
 				.addDropdown((dropdown) => {
 					dropdown.addOption("", "使用推荐默认");
 					modelChoices.forEach((choice) => dropdown.addOption(choice.id, choice.label));
@@ -1217,7 +1223,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			.setDesc(
 				configSource === "cc-switch"
 					? "沿用 CC Switch 写入 ~/.codex/config.toml 的 provider、endpoint、模型和认证配置。"
-					: "显式使用 OpenAI provider，并使用 Dashboard 的官方 Codex 模型策略。",
+					: "使用 OpenAI 官方账号。模型、推理强度和速度可跟随 Codex。",
 			)
 			.addDropdown((dropdown) =>
 				dropdown
@@ -1247,33 +1253,44 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			this.createProviderSectionHeader(
 				containerEl,
 				"官方 Codex 配置",
-				"每次调用显式覆盖 model_provider=openai；按钮级默认、全局回退和运行前临时覆盖只使用官方账号可用模型。",
+				"使用官方账号。每次运行可单独指定模型、推理强度和速度。",
 			);
 			new Setting(containerEl)
-				.setName("全局默认模型")
-				.setDesc("没有按钮级模型配置的 Dashboard AI 任务使用该模型。")
-				.addText((text) =>
-					text
-						.setPlaceholder("输入当前 Codex 账号可用的模型 ID")
-						.setValue(this.plugin.settings.codexModel)
-						.onChange(async (value) => {
-							this.plugin.settings.codexModel = value.trim() || DEFAULT_SETTINGS.codexModel;
-							this.plugin.invalidateCliModelDiscovery("codex-cli");
-							await this.plugin.saveSettings();
-						})
-				);
-			new Setting(containerEl)
-				.setName("全局默认推理强度")
-				.setDesc("仅在按钮没有指定推理强度时使用；按钮默认值和本次运行覆盖优先。")
-				.addDropdown((dropdown) => {
-					REASONING_OPTIONS.forEach((option) => dropdown.addOption(option.id, option.label));
-					dropdown
-						.setValue(this.plugin.settings.codexReasoningEffort)
-						.onChange(async (value) => {
-							this.plugin.settings.codexReasoningEffort = value;
-							await this.plugin.saveSettings();
-						});
-				});
+				.setName("跟随 Codex")
+				.setDesc("开启时沿用 Codex CLI 当前配置。关闭后恢复 Reader 保存的默认值。")
+				.addToggle(toggle => toggle.setValue(this.plugin.settings.codexFollowDefaults).onChange(async value => {
+					this.plugin.settings.codexFollowDefaults = value;
+					this.plugin.invalidateCliModelDiscovery("codex-cli");
+					await this.plugin.saveSettings();
+					this.display();
+				}));
+			if (!this.plugin.settings.codexFollowDefaults) {
+				new Setting(containerEl)
+					.setName("全局默认模型")
+					.setDesc("没有按钮级模型配置的 Dashboard AI 任务使用该模型。")
+					.addText((text) =>
+						text
+							.setPlaceholder("输入当前 Codex 账号可用的模型 ID")
+							.setValue(this.plugin.settings.codexModel)
+							.onChange(async (value) => {
+								this.plugin.settings.codexModel = value.trim() || DEFAULT_SETTINGS.codexModel;
+								this.plugin.invalidateCliModelDiscovery("codex-cli");
+								await this.plugin.saveSettings();
+							})
+					);
+				new Setting(containerEl)
+					.setName("全局默认推理强度")
+					.setDesc("仅在按钮没有指定推理强度时使用；按钮默认值和本次运行覆盖优先。")
+					.addDropdown((dropdown) => {
+						REASONING_OPTIONS.forEach((option) => dropdown.addOption(option.id, option.label));
+						dropdown
+							.setValue(this.plugin.settings.codexReasoningEffort)
+							.onChange(async (value) => {
+								this.plugin.settings.codexReasoningEffort = value;
+								await this.plugin.saveSettings();
+							});
+					});
+			}
 		}
 		this.createProviderSectionHeader(
 			containerEl,
@@ -1768,6 +1785,12 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 	): void {
 		const isClaude = backendId === "claude-code";
 		const isOpenCode = backendId === "opencode";
+		if (backendId === "codex-cli" && this.plugin.settings.codexFollowDefaults) {
+			new Setting(containerEl)
+				.setName(isFallback ? "Codex 回退参数" : "Codex CLI 参数")
+				.setDesc("模型、推理强度和速度跟随 Codex。可在 Codex CLI 设置中关闭此选项。");
+			return;
+		}
 		const usesCodexSwitch = backendId === "codex-cli"
 			&& this.plugin.settings.codexConfigSource === "cc-switch";
 		const title = isFallback

@@ -78,7 +78,6 @@ export const ACTIONS: readonly DashboardAction[] = [
 		writes: true,
 		enabled: true,
 		ai: true,
-		model: "gpt-5.6-sol",
 		reasoningEffort: "high",
 	},
 	{
@@ -91,7 +90,6 @@ export const ACTIONS: readonly DashboardAction[] = [
 		writes: true,
 		enabled: true,
 		ai: true,
-		model: "gpt-5.6-sol",
 		reasoningEffort: "medium",
 	},
 	{

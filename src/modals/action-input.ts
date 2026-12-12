@@ -788,12 +788,11 @@ export class ActionInputModal extends Modal {
 			cls: "agent-dashboard-speed-control",
 			attr: { role: "group", "aria-label": "运行速度" },
 		});
-		let serviceTier: ServiceTier = backendId === "codex-cli" && configuredDefault?.serviceTier === "fast"
-			? "fast"
-			: "default";
+		let serviceTier: ServiceTier = resolveEffective().serviceTier;
 		const speedOptions: Array<[ServiceTier, string, string]> = [
-			["default", "标准", "默认速度"],
-			["fast", "快速", "约 1.5 倍速度，用量更多"],
+			["inherit", "跟随", "使用 Codex CLI 当前速度"],
+			["default", "标准", "本次使用标准速度"],
+			["fast", "快速", "使用快速档位，可能增加用量"],
 		];
 		const speedButtons = speedOptions.map(([value, label, title]) => {
 			const button = speedControl.createEl("button", {
@@ -854,8 +853,8 @@ export class ActionInputModal extends Modal {
 				: this.plugin.settings.codexConfigSource === "cc-switch"
 					? this.plugin.getCliModelDiscovery("codex-cli")?.models || []
 					: [
-					...MODEL_OPTIONS,
-					...(MODEL_OPTIONS.some(
+					...(this.plugin.getCliModelDiscovery("codex-cli")?.models || MODEL_OPTIONS),
+					...((this.plugin.getCliModelDiscovery("codex-cli")?.models || MODEL_OPTIONS).some(
 						(option) => option.id === this.plugin.settings.codexModel,
 					)
 						? []
@@ -888,7 +887,7 @@ export class ActionInputModal extends Modal {
 					? `使用 ${getCliBackendLabel(backendId)} 默认 · ${this.plugin.getReasoningLabel(actionDefault.reasoningEffort)}`
 					: actionDefault.reasoningEffort
 						? `使用 Codex 默认 · ${this.plugin.getReasoningLabel(actionDefault.reasoningEffort)}`
-						: "使用 CC Switch 当前推理强度",
+						: "跟随 Codex CLI 推理强度",
 			);
 		};
 		const syncSpeedControl = () => {
@@ -900,13 +899,7 @@ export class ActionInputModal extends Modal {
 			const actionDefault = resolveEffective();
 			const selectedModel = modelSelect.value || actionDefault.model;
 			const supportsFast = this.plugin.supportsFast(selectedModel);
-			const usesCodexSwitch = this.plugin.settings.codexConfigSource === "cc-switch";
-			speedButtons[0].setText(usesCodexSwitch ? "当前配置" : "标准");
-			speedButtons[0].setAttr(
-				"title",
-				usesCodexSwitch ? "沿用 CC Switch 当前 service tier" : "默认速度",
-			);
-			if (!supportsFast) serviceTier = "default";
+			if (!supportsFast && serviceTier === "fast") serviceTier = "inherit";
 			speedButtons.forEach((item) => {
 				const isFast = item.dataset.value === "fast";
 				const active = item.dataset.value === serviceTier;
@@ -914,7 +907,7 @@ export class ActionInputModal extends Modal {
 				item.toggleClass("is-active", active);
 				item.setAttr("aria-pressed", active ? "true" : "false");
 				if (isFast) {
-					item.setAttr("title", supportsFast ? "约 1.5 倍速度，用量更多" : "当前模型不支持 Fast 速度");
+					item.setAttr("title", supportsFast ? "使用快速档位，可能增加用量" : "当前模型不支持 Fast 速度");
 				}
 			});
 		};
@@ -946,8 +939,8 @@ export class ActionInputModal extends Modal {
 					: `${backendLabel} · ${modelLabel} · ${reasoningLabel} · ${
 						effective.serviceTier === "fast"
 							? "快速"
-							: this.plugin.settings.codexConfigSource === "cc-switch"
-								? "当前速度配置"
+							: effective.serviceTier === "inherit"
+								? "跟随 Codex"
 								: "标准"
 					}`,
 			);
@@ -963,7 +956,7 @@ export class ActionInputModal extends Modal {
 				: backendSelect?.value === "opencode"
 					? "opencode"
 					: "codex-cli";
-			serviceTier = "default";
+			serviceTier = resolveEffective().serviceTier;
 			modelSelect.value = "";
 			reasoningSelect.value = "";
 			populateModelOptions();
@@ -983,6 +976,14 @@ export class ActionInputModal extends Modal {
 		syncSpeedControl();
 		syncBoundaryNotice();
 		updateSummary();
+		if (backendId === "codex-cli" && !this.plugin.getCliModelDiscovery(backendId)) {
+			void this.plugin.discoverCliModels(backendId).then(() => {
+				if (backendId !== "codex-cli" || !section.isConnected) return;
+				populateModelOptions();
+				syncSpeedControl();
+				updateSummary();
+			}).catch(() => { /* Keep the fallback list and CLI default. */ });
+		}
 		return { getOverrides };
 	}
 

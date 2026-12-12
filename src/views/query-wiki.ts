@@ -154,7 +154,7 @@ export class QueryWikiView extends ItemView {
 			"codex-cli": {
 				model: "",
 				reasoningEffort: "",
-				serviceTier: "default",
+				serviceTier: "inherit",
 			},
 			"claude-code": {
 				model: "",
@@ -1118,7 +1118,7 @@ export class QueryWikiView extends ItemView {
 				: `Agent · Codex CLI · ${codexModelLabel} · ${codexReasoningLabel} · ${
 					effective.serviceTier === "fast"
 						? "快速"
-						: this.plugin.settings.codexConfigSource === "cc-switch"
+						: effective.serviceTier === "inherit"
 							? "当前速度配置"
 							: "标准"
 				}`,
@@ -1167,12 +1167,8 @@ export class QueryWikiView extends ItemView {
 		});
 		reasoning.value = codexOverrides.reasoningEffort;
 		const speed = this.createSelectField(grid, "速度");
-		speed.createEl("option", {
-			text: this.plugin.settings.codexConfigSource === "cc-switch"
-				? "使用当前配置"
-				: "标准",
-			attr: { value: "default" },
-		});
+		speed.createEl("option", { text: "跟随 Codex", attr: { value: "inherit" } });
+		speed.createEl("option", { text: "标准", attr: { value: "default" } });
 		speed.createEl("option", { text: "快速", attr: { value: "fast" } });
 		speed.value = codexOverrides.serviceTier;
 		const claudeModel = this.createSelectField(grid, "模型");
@@ -1356,12 +1352,12 @@ export class QueryWikiView extends ItemView {
 				return;
 			}
 			const selectedModel = model.value || this.plugin.resolveActionExecutionConfig(action).model;
-			if (!this.plugin.supportsFast(selectedModel) && speed.value === "fast") speed.value = "default";
+			if (!this.plugin.supportsFast(selectedModel) && speed.value === "fast") speed.value = "inherit";
 			const fastOption = speed.querySelector<HTMLOptionElement>('option[value="fast"]');
 			if (fastOption) fastOption.disabled = !this.plugin.supportsFast(selectedModel);
 			codexOverrides.model = model.value;
 			codexOverrides.reasoningEffort = reasoning.value;
-			codexOverrides.serviceTier = speed.value === "fast" ? "fast" : "default";
+			codexOverrides.serviceTier = speed.value === "fast" || speed.value === "default" ? speed.value : "inherit";
 			const next = this.plugin.resolveActionExecutionConfig(
 				action,
 				codexOverrides,
@@ -1371,7 +1367,7 @@ export class QueryWikiView extends ItemView {
 					next.reasoningEffort ? this.plugin.getReasoningLabel(next.reasoningEffort) : "CLI 默认推理"
 				} · ${next.serviceTier === "fast"
 					? "快速"
-					: this.plugin.settings.codexConfigSource === "cc-switch"
+					: next.serviceTier === "inherit"
 						? "当前速度配置"
 						: "标准"}`,
 			);
@@ -1465,6 +1461,9 @@ export class QueryWikiView extends ItemView {
 			return;
 		}
 		if (change.type === "accepted" && change.composer === this.composerId) {
+			if (this.plugin.resolveQueryBackendId(this.session.queryBackendId) === "codex-cli") {
+				this.executionOverridesByBackend["codex-cli"] = { model: "", reasoningEffort: "", serviceTier: "inherit" };
+			}
 			this.queryDrafts.delete(sessionId);
 			if (this.inputEl?.isConnected) this.inputEl.value = "";
 			this.pendingImages = [];

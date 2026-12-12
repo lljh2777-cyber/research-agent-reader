@@ -54,13 +54,14 @@ export class TaskResultModal extends Modal {
 		});
 		if (this.run.executionConfig) {
 			const config = contentEl.createDiv({ cls: "agent-dashboard-result-config" });
+			const fallback = this.run.executionConfig.backend === "codex-cli" ? "跟随 Codex" : "默认";
 			const items: Array<[string, string]> = [
-				["模型", this.plugin.getModelLabel(this.run.executionConfig.model)],
+				["模型", this.plugin.getModelLabel(this.run.executionConfig.model) || fallback],
 				[
 					"推理强度",
-					this.plugin.getReasoningLabel(this.run.executionConfig.reasoningEffort || ""),
+					this.plugin.getReasoningLabel(this.run.executionConfig.reasoningEffort || "") || fallback,
 				],
-				["速度", this.run.executionConfig.serviceTier === "fast" ? "快速" : "标准"],
+				["速度", this.run.executionConfig.serviceTier === "inherit" ? "跟随 Codex" : this.run.executionConfig.serviceTier === "fast" ? "快速" : "标准"],
 			];
 			items.forEach(([label, value]) => {
 				const item = config.createDiv({ cls: "agent-dashboard-result-config-item" });

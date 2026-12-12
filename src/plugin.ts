@@ -1466,10 +1466,8 @@ export default class AgentDashboardPlugin extends Plugin {
 			this.settings.openCodeConfigSource = "official";
 			changed = true;
 		}
-		if (!storedSettings.codexModel || storedSettings.codexModel === "gpt-5.5") {
-			this.settings.codexModel = "gpt-5.6-terra";
-			changed = true;
-		}
+		// Existing Reader overrides stay available if the user opts back in.
+		this.settings.codexFollowDefaults = storedSettings.codexFollowDefaults !== false;
 		if (!REASONING_OPTIONS.some((option) => option.id === this.settings.codexReasoningEffort)) {
 			this.settings.codexReasoningEffort = DEFAULT_SETTINGS.codexReasoningEffort;
 			changed = true;
@@ -1635,7 +1633,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			return new CodexCliProvider(this, {
 				id: "codex-cli",
 				name: "Codex CLI",
-				model: this.settings.codexModel,
+				model: this.settings.codexFollowDefaults ? "" : this.settings.codexModel,
 				timeoutSeconds: Math.min(30, this.settings.providerTimeoutSeconds || 20),
 			});
 		}
@@ -1691,7 +1689,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			? this.settings.claudeModel
 			: backendId === "opencode"
 				? this.settings.openCodeModel
-				: this.settings.codexModel;
+				: this.settings.codexFollowDefaults ? "" : this.settings.codexModel;
 		const signature = `${executable}\u0000${configuredModel}`;
 		const sourceSignature = backendId === "claude-code"
 			? this.settings.claudeConfigSource
@@ -2374,6 +2372,7 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 
 	supportsFast(model: string): boolean {
+		if (!model) return true; // An explicit speed choice applies to the CLI-selected model.
 		const discovered = this.cliModelDiscoveryCache
 			.get("codex-cli")
 			?.result.models.find((option) => option.id === model);
@@ -2385,48 +2384,25 @@ export default class AgentDashboardPlugin extends Plugin {
 		action: DashboardAction,
 		overrides: ExecutionOverrides = {},
 	): CodexExecutionConfig {
-		const useOfficialConfig = this.settings.codexConfigSource === "official";
-		const configuredDefault = this.settings.actionExecutionDefaults?.[action.id];
-		const buttonModel = useOfficialConfig
-			? configuredDefault?.model
-				|| action.model
-				|| this.settings.codexModel
-				|| DEFAULT_SETTINGS.codexModel
-			: "";
-		const buttonReasoning = useOfficialConfig
-			? configuredDefault?.reasoningEffort
-				|| action.reasoningEffort
-				|| this.settings.codexReasoningEffort
-				|| DEFAULT_SETTINGS.codexReasoningEffort
-			: "";
-		const requestedModel = typeof overrides.model === "string" ? overrides.model.trim() : "";
-		const requestedReasoning = typeof overrides.reasoningEffort === "string" ? overrides.reasoningEffort.trim() : "";
-		const reasoningEffort = REASONING_OPTIONS.some((option) => option.id === requestedReasoning)
-			? requestedReasoning
-			: buttonReasoning;
-		const effectiveModel = requestedModel || buttonModel;
+		const inherit = this.settings.codexFollowDefaults || this.settings.codexConfigSource === "cc-switch";
+		const saved = this.settings.actionExecutionDefaults?.[action.id];
+		const configured = !inherit && saved?.backend === "codex-cli" ? saved : undefined;
+		const requestedModel = overrides.model?.trim() || "";
+		const requestedEffort = overrides.reasoningEffort?.trim() || "";
+		const explicitEffort = REASONING_OPTIONS.some(option => option.id === requestedEffort);
+		const model = requestedModel || configured?.model || (inherit ? "" : this.settings.codexModel);
+		const reasoningEffort = explicitEffort ? requestedEffort
+			: configured?.reasoningEffort || (inherit ? "" : this.settings.codexReasoningEffort);
+		const tier = overrides.serviceTier || configured?.serviceTier || "inherit";
 		return {
 			backend: "codex-cli",
-			model: effectiveModel,
+			model,
 			reasoningEffort,
-			serviceTier: (overrides.serviceTier || configuredDefault?.serviceTier) === "fast"
-				&& this.supportsFast(effectiveModel)
-				? "fast"
-				: "default",
-			modelSource: requestedModel
-				? "本次覆盖"
-				: useOfficialConfig
-					? configuredDefault?.model
-						? "任务设置"
-						: action.model ? "按钮默认" : "全局默认"
-					: getCodexDefaultModelLabel(this.settings.codexConfigSource),
-			reasoningSource: requestedReasoning
-				? "本次覆盖"
-				: useOfficialConfig
-					? configuredDefault?.reasoningEffort
-						? "任务设置"
-						: action.reasoningEffort ? "按钮默认" : "全局默认"
-					: "Codex CLI 配置",
+			serviceTier: tier === "fast" && !this.supportsFast(model) ? "inherit" : tier,
+			modelSource: requestedModel ? "本次覆盖" : configured?.model ? "任务设置"
+				: model ? "插件设置" : getCodexDefaultModelLabel(this.settings.codexConfigSource),
+			reasoningSource: explicitEffort ? "本次覆盖" : configured?.reasoningEffort ? "任务设置"
+				: inherit ? "Codex CLI 配置" : "插件设置",
 		};
 	}
 
@@ -4157,9 +4133,9 @@ export default class AgentDashboardPlugin extends Plugin {
 							? this.settings.claudeReasoningEffort
 							: executionConfig.backend === "opencode"
 								? this.settings.openCodeReasoningEffort
-								: this.settings.codexReasoningEffort
+								: ""
 					),
-				serviceTier: executionConfig.serviceTier || "default",
+				serviceTier: executionConfig.serviceTier || (executionConfig.backend === "codex-cli" ? "inherit" : "default"),
 			} as CodexExecutionConfig
 			: this.resolveActionExecutionConfig(action);
 		const backendId: CliBackendId = effectiveConfig.backend === "claude-code"
@@ -4294,7 +4270,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		return new DirectReadingBackend(this.createLLMProvider(config), profile.name, model, profile.lastTest.streamingVerified === true, supportsReadingSchema(config), () => this.resolveWebSearchBackend(config), profile.id, gpt);
 	}
 	createReadingBackend(session: Pick<ReadingSession, "backend" | "model">, streaming = true): ReadingBackend {
-		if (session.backend === "codex-cli") return new CodexReadingBackend(this.settings.codexExecutable, session.model || this.settings.codexModel, this.readingPluginDirectory());
+		if (session.backend === "codex-cli") return new CodexReadingBackend(this.settings.codexExecutable, session.model || (this.settings.codexFollowDefaults ? "" : this.settings.codexModel), this.readingPluginDirectory());
 		const profile = this.getProviderProfile(session.backend); if (!profile || profile.lastTest?.ok !== true) throw new Error("请选择已通过连接测试的模型接口");
 		return new DirectReadingBackend(this.createLLMProvider({ ...profile, timeoutSeconds: 120 }), profile.name, profile.model, streaming && profile.lastTest.streamingVerified === true, supportsReadingSchema(profile), () => this.resolveWebSearchBackend(profile), profile.id);
 	}

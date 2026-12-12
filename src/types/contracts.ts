@@ -20,7 +20,7 @@ import type {
 import type { DashboardSettings } from "../runtime/settings";
 import type { ProviderModel } from "../providers/shared";
 
-export type ServiceTier = "default" | "fast";
+export type ServiceTier = "inherit" | "default" | "fast";
 
 export interface ExecutionOverrides {
 	backend?: CliBackendId;

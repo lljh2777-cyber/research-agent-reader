@@ -1051,7 +1051,7 @@ body.theme-dark,
 
 .agent-dashboard-speed-control {
 	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
+	grid-template-columns: repeat(3, minmax(0, 1fr));
 	padding: 2px;
 	border: 1px solid var(--background-modifier-border);
 	border-radius: 5px;
@@ -1061,7 +1061,8 @@ body.theme-dark,
 .agent-dashboard-speed-option {
 	height: 26px;
 	min-width: 0;
-	padding: 0 8px;
+	padding: 0 3px;
+	white-space: nowrap;
 	border: 0;
 	box-shadow: none;
 	background: transparent;

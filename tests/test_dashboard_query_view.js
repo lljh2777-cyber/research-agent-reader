@@ -859,6 +859,27 @@ async function testConfigurableDefaultsAndHistory() {
 		serviceTier: "default",
 	};
 	const synthesisAction = { id: "synthesis", model: "gpt-action", reasoningEffort: "high" };
+	assert.strictEqual(defaultsPlugin.settings.codexFollowDefaults, true);
+	for (const source of ["official", "cc-switch"]) {
+		defaultsPlugin.settings.codexConfigSource = source;
+		const inherited = defaultsPlugin.resolveActionExecutionConfig(synthesisAction);
+		assert.strictEqual(inherited.model, "");
+		assert.strictEqual(inherited.reasoningEffort, "");
+		assert.strictEqual(inherited.serviceTier, "inherit");
+		const temporary = defaultsPlugin.resolveActionExecutionConfig(synthesisAction, {
+			model: "test-override", reasoningEffort: "xhigh", serviceTier: "default",
+		});
+		assert.strictEqual(temporary.model, "test-override");
+		assert.strictEqual(temporary.reasoningEffort, "xhigh");
+		assert.strictEqual(temporary.serviceTier, "default");
+		const speedOnly = defaultsPlugin.resolveActionExecutionConfig(synthesisAction, { serviceTier: "fast" });
+		assert.strictEqual(speedOnly.serviceTier, "fast");
+		assert.strictEqual(speedOnly.model, "");
+		assert.strictEqual(speedOnly.reasoningEffort, "");
+		assert.deepStrictEqual(defaultsPlugin.resolveActionExecutionConfig(synthesisAction), inherited);
+	}
+	defaultsPlugin.settings.codexConfigSource = "official";
+	defaultsPlugin.settings.codexFollowDefaults = false;
 	const execution = defaultsPlugin.resolveActionExecutionConfig(synthesisAction);
 	assert.strictEqual(execution.model, "gpt-settings-test");
 	assert.strictEqual(execution.reasoningEffort, "low");

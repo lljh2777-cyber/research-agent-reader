@@ -69,11 +69,11 @@ function normalizeExecutionConfig(value: unknown): ExecutionConfig | null {
 		: isCliBackendId(source.backend)
 			? source.backend
 			: "codex-cli";
-	if (!model && backend !== "claude-code" && backend !== "opencode") return null;
-	const serviceTier = source.serviceTier === "fast"
-		? "fast"
-		: source.serviceTier === "default"
-			? "default"
+	if (!model && !isCliBackendId(source.backend)) return null;
+	const serviceTier = source.serviceTier === "inherit" && backend === "codex-cli"
+		? "inherit"
+		: source.serviceTier === "fast" || source.serviceTier === "default"
+			? source.serviceTier
 			: null;
 	return {
 		backend,

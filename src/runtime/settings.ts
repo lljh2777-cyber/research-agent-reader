@@ -167,6 +167,7 @@ export interface DashboardSettings {
 	obsidianCliExecutable: string;
 	codexExecutable: string;
 	codexConfigSource: CodexConfigSource;
+	codexFollowDefaults: boolean;
 	codexModel: string;
 	codexReasoningEffort: string;
 	claudeExecutable: string;
@@ -605,7 +606,7 @@ export function getCodexConfigSourceLabel(source: CodexConfigSource): string {
 }
 
 export function getCodexDefaultModelLabel(source: CodexConfigSource): string {
-	return source === "cc-switch" ? "CC Switch 当前模型" : "Codex 官方默认模型";
+	return source === "cc-switch" ? "CC Switch 当前模型" : "Codex CLI 当前配置";
 }
 
 export function getOpenCodeConfigSourceLabel(source: OpenCodeConfigSource): string {
@@ -676,7 +677,8 @@ export const DEFAULT_SETTINGS: DashboardSettings = {
 	obsidianCliExecutable: findPreferredObsidianCliExecutable(),
 	codexExecutable: findPreferredCodexExecutable(),
 	codexConfigSource: "official",
-	codexModel: "gpt-5.6-terra",
+	codexFollowDefaults: true,
+	codexModel: "",
 	codexReasoningEffort: "medium",
 	claudeExecutable: findPreferredClaudeExecutable(),
 	claudeConfigSource: "official",
