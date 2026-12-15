@@ -9,7 +9,7 @@ export class TopicExportModal extends Modal {
 	constructor(app: App, private exports: TopicStudyExports, private topicId: string, private route: string, private nodeId: string, private opened: (path: string) => Promise<void>) { super(app); }
 	onOpen(): void {
 		this.renderer.load(); this.titleEl.setText("导出主题学习记录"); this.modalEl.addClass("rar-topic-export");
-		this.contentEl.createEl("p", { text: "保存到 wiki/qa/topic-learning/。内容标为模型一般知识，理解标记来自用户自评。不会作为已核验的论文依据。" });
+		this.contentEl.createEl("p", { text: "保存到 wiki/qa/topic-learning/。含引文的记录标为本地资料，其余标为模型一般知识。理解标记来自用户自评，引用的结论仍需核对原文。" });
 		const tools = this.contentEl.createDiv("rar-study-tools"), label = tools.createEl("label", { text: "导出范围", cls: "rar-study-field" });
 		this.scopeSelect = label.createEl("select", { attr: { "aria-label": "主题导出范围" } });
 		for (const [value, text] of [["node", "选中节点"], ["branch", "当前主线／支线"], ["session", "完整学习记录"]]) this.scopeSelect.createEl("option", { value, text });

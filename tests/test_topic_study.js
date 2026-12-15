@@ -162,7 +162,10 @@ async function run(f,action,complete){const s=await f.get();await f.service.gene
   assert.equal(mixed.nodes.at(-1).content, literal + '\n见 [1]（第 7 页）[3]（第 3 页）\n共同结论 [2][1]（第 7 页）');
   const {topicAnswerMarkdown} = loadReading('topic-learning/teaching.ts');
   assert.ok(topicAnswerMarkdown(mixed.nodes.at(-1)).includes('共同结论 [2] [1]（第 7 页）'));
-  assert.ok(topicExportContent(mixed,'session','').text.includes('共同结论 [2] [1]（第 7 页）'));
+  const exported = topicExportContent(mixed,'session','').text;
+  assert.ok(exported.includes('共同结论 [2] [1]（第 7 页）'));
+  assert.match(exported, /knowledge_source: "local-materials"/);
+  assert.match(exported, /verification_status: "unverified"/);
   await ask(mixed, {mode:'free',papers:[]}, raw);
   assert.equal((await service.get(id, route)).nodes.at(-1).content, raw);
   assert.deepEqual(requests, [
