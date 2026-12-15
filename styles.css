@@ -6379,7 +6379,7 @@ body.agent-dashboard-mineru-resizing {
 .rar-study-map-node { position: absolute; width: 224px; height: 108px; padding: 9px 10px; display: flex; flex-direction: column; gap: 4px; border: 1px solid var(--rar-border); background: var(--rar-bg-elevated); border-radius: var(--rar-radius-md); }
 .rar-study-map-node[data-understanding="understood"] { border-top: 2px solid var(--rar-good); }
 .rar-study-map-node[data-understanding="revisit"] { border-top: 2px solid var(--rar-warn); }
-.rar-study-map-node > button:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: transparent; box-shadow: none; font-weight: 600; padding: 0; min-height: 0; }
+.rar-study-map-node > button:first-child { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; background: transparent; box-shadow: none; font-weight: 600; padding: 0; min-height: 0; }
 .rar-study-map-node:has(> button[aria-expanded="true"]) { border-color: var(--rar-accent); box-shadow: inset 3px 0 0 var(--rar-accent); }
 .rar-study-map-node > button { flex: 0 0 auto; font-size: var(--font-ui-small); }
 .rar-topic-export { width: min(900px, 92vw); }
