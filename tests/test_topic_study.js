@@ -139,14 +139,28 @@ async function run(f,action,complete){const s=await f.get();await f.service.gene
    async (_, question) => question === followUp ? [b, a] : [a, note, b]);
   const id = first.session.id, route = await service.start(id, first.digest);
   const requests = [];
+  const raw = 'A [1]（第 99 页），笔记 [2] (p. 8)，B [3]。未知 [9]（第 2 页）与 [0]。';
   const capture = () => backend(async request => {
    requests.push(JSON.parse(request.prompt).excerpts);
-   return answer;
+   return JSON.stringify({ title: '对比', content: requests.length === 1 ? raw : 'B [1]，A [2](第3页)。' });
   });
   const initial = await service.get(id, route);
   await service.generate(id, route, initial.head, { kind: 'next' }, capture);
   const study = await service.get(id, route);
   await service.generate(id, route, study.head, { kind: 'ask', parentId: study.nodes[0].id, question: followUp, newBranch: true }, capture);
+  const restored = await new TopicStudyService(new TopicStudyStore(storage), topics).get(id, route);
+  assert.equal(restored.nodes[0].content, 'A [1]（第 7 页），笔记 [2]，B [3]（第 3 页）。未知 〔引用 9 无效〕与 〔引用 0 无效〕。');
+  assert.equal(JSON.parse(restored.nodes[0].attempts[0].result.response).content, raw);
+  assert.equal(restored.nodes[1].content, 'B [1]（第 3 页），A [2]（第 7 页）。');
+  const literal = '`x[1]`、[1](https://example.org)、[[1]]、$x[3]$、\\[9]、[2]: link\n~~~js\nx[1]\n~~~';
+  const ask = (parent, scope, content) => service.generate(id, route, parent.head,
+   { kind: 'ask', parentId: parent.nodes.at(-1).id, question: '测试文本', newBranch: false },
+   () => backend(async () => JSON.stringify({title:'文本',content})), undefined, scope);
+  await ask(restored, selected, literal + '\n见 [1][3]');
+  const mixed = await service.get(id, route);
+  assert.equal(mixed.nodes.at(-1).content, literal + '\n见 [1]（第 7 页）[3]（第 3 页）');
+  await ask(mixed, {mode:'free',papers:[]}, raw);
+  assert.equal((await service.get(id, route)).nodes.at(-1).content, raw);
   assert.deepEqual(requests, [
    [
     { number: 1, kind: '论文原文', title: 'A', page: 7, text: 'A result' },

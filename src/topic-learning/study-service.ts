@@ -63,7 +63,7 @@ export class TopicStudyService {
 				const cancelled = new Promise<never>((_, reject) => { const rejectAbort = () => reject(controller.signal.reason); controller.signal.addEventListener("abort", rejectAbort, { once: true }); detach = () => controller.signal.removeEventListener("abort", rejectAbort); });
 				response = await Promise.race([backend.complete({ ...request, onUsage: report => { if (reporting && !controller.signal.aborted) for (const key of ["input", "output", "cachedInput"] as const) if (Number.isFinite(report[key]) && report[key]! >= 0) usage[key] = report[key]; } }), cancelled]);
 				controller.signal.throwIfAborted(); if (typeof response !== "string") { response = ""; throw new Error("主题讲解响应无效"); }
-				const answer = parseTopicTeaching(response);
+				const answer = parseTopicTeaching(response, evidence);
 				const unit = study.session.plan?.modules[0];
 				if (unit?.id === "unit-topic" && study.session.plan?.modules.length === 1 && spec.moduleId === unit.id) answer.title = unit.title;
 				result = { type: "result", requestId: committed.id, status: "done", ...answer, error: "", response, usage };

@@ -3080,7 +3080,22 @@ export default class AgentDashboardPlugin extends Plugin {
 		const paper = papers.length === 1 ? papers[0] : undefined;
 		await this.activateLearningSpace({ kind: "topic", contextTitle: paper?.title ?? `已选 ${papers.length} 篇文献`, origin: paper && paperReadingFiles(paper)[0]?.path, materials: { mode: "selected", papers: refs } });
 	}
-	async topicPaperChoices() { return (await this.inspectPaperLibrary()).papers.filter(p => paperRefs(p).length).map(p => ({ id: paperRefs(p)[0], title: p.title })); }
+	async topicPaperChoices() {
+		const { papers } = await this.inspectPaperLibrary();
+		const choices = papers.filter(p => paperRefs(p).length).map(p => ({ id: paperRefs(p)[0], title: p.title }));
+		const known = new Set<string>();
+		for (const paper of papers) for (const item of paper.objects) {
+			if (item.source) {
+				known.add(item.source.path);
+				if (item.source.bilingual) known.add(item.source.path.replace(/paper\.md$/, "paper.zh-CN.md"));
+			} else if (item.kind === "note") known.add(item.id);
+		}
+		for (const { path } of this.app.vault.getFiles()) {
+			if (known.has(path) || !parseTopicFileRef("file:" + path) || isAnnotationFile(this.app, path)) continue;
+			choices.push({ id: "file:" + path, title: "当前库内文件 · " + path });
+		}
+		return choices;
+	}
 	getTopicLayout() { return this.settings.topicAnswerLayout === "inline" ? "inline" as const : "side" as const; }
 	async setTopicLayout(mode: "side" | "inline") { this.settings.topicAnswerLayout = mode; await this.saveSettings(); }
 	getTopicDefaultProfileId(): string { return this.settings.topicDefaultProfileId ?? ""; }
@@ -4320,6 +4335,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		const offset = Number(params.at);
 		if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("引文位置无效");
 		const text = clipped ? await clipperDirectory(this.app)?.text(source) : file instanceof TFile ? await this.app.vault.read(file) : null;
+		if (file instanceof TFile && (file.path !== source || this.app.vault.getAbstractFileByPath(source) !== file)) throw new Error("文献在读取时已移动或替换，请重新查找引文");
 		if (!text || offset >= text.length || readingHash(text) !== digest) throw new Error("文献版本已变化或来源缺失，请重新查找引文");
 		if (clipped) {
 			const view = await this.openClippedPaper(source.split("/")[1]);

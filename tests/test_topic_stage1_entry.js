@@ -134,6 +134,7 @@ async function fileRefsAndPassages(topics, vault, md) {
 	app.metadataCache.getFileCache = () => ({ headings: [{ level: 2, heading: "skip" }, { level: 1, heading: "First H1" }] });
 	assert.equal((await searchTopicMaterials(app, [], scope, "unmatched", signal))[0].title, "First H1");
 	assert.deepEqual(await searchTopicMaterials(app, [], { mode: "selected", papers: ["file:missing.md"] }, "calibration", signal), []);
+	await assert.rejects(searchTopicMaterials(app, [], { mode: "selected", papers: [...scope.papers, "file:missing.pdf"] }, "calibration", signal), /missing\.pdf/);
 	let destroyed = false;
 	const pdfSearch = loadReading("topic-learning/vault-materials.ts", { obsidian: {
 		TFile, async loadPdfJs() { return { getDocument: () => ({ promise: Promise.resolve({ numPages: 2,
@@ -172,6 +173,18 @@ async function citationsAndSettings(plugin, opened, md) {
 	await assert.rejects(plugin.openTopicCitation({ ...pdfCitation, digest: hash(markdown) }), /版本已变化/);
 	await assert.rejects(plugin.openFinderCitation({ ...mdCitation, at: "0", digest: hash(pdf) }), /版本已变化/);
 	await assert.rejects(plugin.openFinderCitation({ ...pdfCitation, page: "0" }), /页码/);
+	for (const [citation, moved] of [[mdCitation, "Archive/专题讨论.MD"], [pdfCitation, "Projects/renamed.PDF"]]) {
+		const file = new TFile(moved);
+		const movedVault = { ...plugin.app.vault, getAbstractFileByPath: path => path === moved ? file : null };
+		const other = new Plugin({ ...plugin.app, vault: movedVault });
+		await assert.rejects(other.openTopicCitation(citation), /缺失|移动/);
+	}
+	const changed = new Plugin({ ...plugin.app, vault: { ...plugin.app.vault,
+		read: async () => markdown + "新内容", readBinary: async () => Uint8Array.of(1, 2, 3).buffer } });
+	await assert.rejects(changed.openTopicCitation(mdCitation), /版本已变化/);
+	await assert.rejects(changed.openTopicCitation(pdfCitation), /版本已变化/);
+	const replaced = new Plugin({ ...plugin.app, vault: { ...plugin.app.vault, getAbstractFileByPath: path => new TFile(path) } });
+	await assert.rejects(replaced.openTopicCitation(mdCitation), /移动|替换/);
 	assert.equal(opened.length, 6);
 	let saved;
 	const persistence = new DashboardPersistence({ load: async () => saved, save: async data => { saved = data; },
@@ -229,6 +242,21 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	modal.contentEl.all(node => node.textContent === "清空所选资料").at(-1).click();
 	assert.deepEqual(view.getState().materials, { mode: "free", papers: [] });
 	assert.equal(model().value, "verified-two");
+	const selectScope = el.all(node => node.tag === "select" && node.parentElement.textContent.includes("资料范围"))[0];
+	selectScope.value = "selected"; selectScope.onchange();
+	const picker = modal.contentEl, search = picker.all(node => node.tag === "input")[0];
+	await until(() => search.oninput);
+	assert(!picker.textContent.includes("reading.PDF"));
+	for (const path of [pdfPath, mdPath]) {
+		search.value = path.toLowerCase(); search.oninput();
+		const row = picker.all(node => node.tag === "label" && node.textContent.includes(path))[0];
+		assert(row, path);
+		const box = row.children[0]; box.checked = true; box.onchange();
+	}
+	search.value = ""; search.oninput();
+	assert.equal(picker.all(node => node.checked).length, 2);
+	picker.all(node => node.textContent === "使用选中文献").at(-1).click();
+	assert.deepEqual(view.getState().materials.papers, ["file:" + pdfPath, "file:" + mdPath]);
 	model().value = "verified-one"; model().onchange();
 	assert.equal(plugin.getTopicDefaultProfileId(), "verified-one");
 	await plugin.startTopicFromPassage(mdPath, { source: mdPath, at: String(markdown.indexOf(quote)), digest: "", quote });
@@ -334,6 +362,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	const files = new Map([[mdPath, md], [pdfPath, pdfFile]]);
 	const getFile = path => files.get(path) ?? null;
 	const vault = { getFileByPath: getFile, getAbstractFileByPath: getFile, getMarkdownFiles: () => [md],
+		getFiles: () => [md, pdfFile, new TFile(".private/test.md"), new TFile("wiki/annotations/a.md"), new TFile("a.annotations.md"), new TFile("a.png")],
 		read: async () => markdown, cachedRead: async () => markdown, readBinary: async () => pdf.buffer };
 	const opened = [], leaves = [];
 	const app = { vault, workspace: { requestSaveLayout() {}, revealLeaf: async () => {}, rightSplit: { collapsed: true },
@@ -350,10 +379,11 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
 	const study = new TopicStudyService(new TopicStudyStore(storage), topics, (materials, question, signal) => searchTopicMaterials(app, [], materials, question, signal));
 	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => study;
-	plugin.inspectPaperLibrary = async () => ({ papers: [] }); plugin.topicPaperChoices = async () => [];
+	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.settings = { topicAnswerLayout: "inline" };
 	await fileRefsAndPassages(topics, vault, md);
 	await citationsAndSettings(plugin, opened, md);
+	assert.deepEqual((await plugin.topicPaperChoices()).map(item => item.id), ["file:" + mdPath, "file:" + pdfPath]);
 	await topicScreens(plugin, leaves, topics, opened);
 	console.log("TOPIC_STAGE1_ENTRY_OK: file scopes, passage bounds, citation receipts, default model, and single-tab home/map/route flows");
 })().catch(error => { console.error(error); process.exitCode = 1; });

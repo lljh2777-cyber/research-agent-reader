@@ -21,7 +21,7 @@ export function topicScopeControl(app: App, root: HTMLElement, current: TopicMat
 		const modal = new Modal(app), chosen = new Set(current.papers);
 		modal.setTitle("选定文献");
 		modal.modalEl.addClass("rar-topic-paper-picker");
-		const search = modal.contentEl.createEl("input", { type: "search", placeholder: "搜索文献标题", attr: { "aria-label": "搜索文献标题" } });
+		const search = modal.contentEl.createEl("input", { type: "search", placeholder: "搜索文献标题或库内文件路径", attr: { "aria-label": "搜索文献标题或库内文件路径" } });
 		const list = modal.contentEl.createDiv("rar-topic-paper-list");
 		const status = list.createEl("p", { text: "正在读取文献库…", attr: { role: "status" } });
 		const footer = modal.contentEl.createDiv("rar-topic-paper-actions");
@@ -38,20 +38,26 @@ export function topicScopeControl(app: App, root: HTMLElement, current: TopicMat
 		void choices().then(items => {
 			const available = new Set(items.map(item => item.id));
 			for (const id of chosen) if (!available.has(id) && !isSafeTopicFileRef(id)) chosen.delete(id);
-			const files = [...chosen].filter(isSafeTopicFileRef).map(id => ({ id, title: `当前库内文件 · ${parseTopicFileRef(id)}` }));
+			const files = [...chosen].filter(id => !available.has(id) && isSafeTopicFileRef(id))
+				.map(id => ({ id, title: `文件已缺失或不再可选 · ${parseTopicFileRef(id)}` }));
 			updateCount();
-			const rows = [...files, ...items].map(item => {
-				const row = list.createEl("label"), check = row.createEl("input", { type: "checkbox" });
+			const results = list.createDiv();
+			const addRow = (item: { id: string; title: string }) => {
+				const row = results.createEl("label"), check = row.createEl("input", { type: "checkbox" });
 				check.checked = chosen.has(item.id); row.createSpan({ text: item.title });
 				check.onchange = () => { if (check.checked) chosen.add(item.id); else chosen.delete(item.id); updateCount(); };
-				return { row, title: item.title.toLowerCase() };
-			});
+			};
 			const filter = () => {
 				const query = search.value.trim().toLowerCase();
-				for (const { row, title } of rows) row.hidden = !title.includes(query);
-				const any = rows.some(({ row }) => !row.hidden);
-				status.hidden = any;
-				status.setText(any ? "" : rows.length ? "没有匹配的文献。" : "文献库目前没有可选记录。");
+				results.empty();
+				let count = 0, matches = 0;
+				for (const item of [...files, ...items]) {
+					if (query && !item.title.toLowerCase().includes(query)) continue;
+					if (item.id.startsWith("file:") && !chosen.has(item.id) && (!query || ++matches > 50)) continue;
+					addRow(item); count++;
+				}
+				status.hidden = count > 0 && matches <= 50;
+				status.setText(matches > 50 ? "仅显示前 50 个匹配文件，请缩小搜索范围。" : query ? "没有匹配的文献或文件。" : "输入文件名可查找库内的 Markdown 或 PDF。");
 			};
 			search.oninput = filter; filter();
 		}).catch(error => status.setText(String(error)));

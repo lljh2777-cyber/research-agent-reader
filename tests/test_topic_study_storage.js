@@ -15,6 +15,24 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
   const f=open(process.argv[3]),expected=JSON.parse(await fs.readFile(path.join(process.argv[3],'expected.json'),'utf8'));
   const h=await f.store.read(expected.session.id,expected.routeDigest);assert.deepEqual(h.study,expected);assert.equal(h.pending.length,1);assert.deepEqual(h.errors,[]);
   assert.equal(h.study.nodes[0].understanding.state,'revisit');const exports=new TopicStudyExports(f.service,f.io),review=await exports.review(expected.session.id,expected.routeDigest,expected.head,'session','');assert.equal(review.existing,'same');assert.match(review.text,/还想再看/);
+  const {id,route}=JSON.parse(await fs.readFile(path.join(process.argv[3],'comparison.json'),'utf8'));
+  const restored=await f.service.get(id,route), nodes=restored.nodes;
+  assert.equal(nodes.length,12);
+  assert.equal(nodes[0].content,'证据 [1]（第 4 页）');
+  assert.equal(nodes[0].attempts[0].evidence.citations[0].source,'专题 A/检测.pdf');
+  assert.equal(nodes[10].attempts[0].evidence.materials.mode,'free');
+  assert.equal(nodes[11].content,'证据 [1]');
+  assert.equal(nodes[11].attempts[0].evidence.citations[0].source,'B/记录.md');
+  const follow=()=>({name:'Mock',model:'after-restart',complete:async request=>{
+   const context=JSON.parse(request.prompt).context;
+   assert.equal(context.length,9);assert.equal(context[0].answer,'证据 [1]（第 4 页）');
+   assert.equal(context.at(-1).id,nodes[11].id);
+   return JSON.stringify({title:'继续',content:'重启后继续'});
+  }});
+  await f.service.generate(id,route,restored.head,{kind:'ask',parentId:nodes[11].id,question:'继续？',newBranch:false},follow,undefined,{mode:'free',papers:[]});
+  const continued=await f.service.get(id,route);
+  assert.equal(continued.nodes.at(-1).content,'重启后继续');
+  assert.deepEqual(continued.nodes.slice(0,12),nodes);
   console.log('STUDY_RESTART_OK');return;
  }
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'rar-topic-study-')),f=open(root);
@@ -29,6 +47,22 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
  await f.service.mark(id,route,s.head,s.nodes[0].id,'revisit');s=await f.service.get(id,route);const exports=new TopicStudyExports(f.service,f.io);await exports.save(await exports.review(id,route,s.head,'session',''));
  const pending='e-'+require('node:crypto').randomUUID();await f.io.create(`${TOPIC_STUDY_DIRECTORY}/${id}/${route}/${pending}.json`,Buffer.from('{partial'));
  await fs.writeFile(path.join(root,'expected.json'),JSON.stringify(s),{flag:'wx'});
+ // An independent branch changes scope twice, then resumes in the fresh process.
+ const selected={mode:'selected',papers:['file:专题 A/检测.pdf']};
+ const comparison=await f.topics.createMap('比较校准结果',selected), otherId=comparison.session.id;
+ const service=new TopicStudyService(f.store,f.topics,async scope=>[{
+  source:scope.papers[0].slice(5),kind:'论文原文',title:'校准',text:'原文',at:0,digest:'a'.repeat(64),
+  ...(scope.papers[0].endsWith('.pdf')?{page:4}:{})
+ }]);
+ const otherRoute=await service.start(otherId,comparison.digest);
+ const compare=()=>({name:'Mock',model:'mixed',complete:async()=>JSON.stringify({title:'结果',content:'证据 [1]'})});
+ for(let turn=0;turn<12;turn++){
+  const state=await service.get(otherId,otherRoute);
+  const action=turn?{kind:'ask',parentId:state.nodes.at(-1).id,question:'追问 '+turn,newBranch:false}:{kind:'next'};
+  const scope=turn===0?selected:turn===11?{mode:'selected',papers:['file:B/记录.md']}:{mode:'free',papers:[]};
+  await service.generate(otherId,otherRoute,state.head,action,compare,undefined,scope);
+ }
+ await fs.writeFile(path.join(root,'comparison.json'),JSON.stringify({id:otherId,route:otherRoute}),{flag:'wx'});
  const names=await fs.readdir(folder),snapshot=await Promise.all(names.map(n=>fs.readFile(path.join(folder,n))));
  const result=execFileSync(process.execPath,[__filename,'probe',root],{encoding:'utf8',windowsHide:true});assert(result.includes('STUDY_RESTART_OK'));
  for(let i=0;i<names.length;i++)assert.deepEqual(await fs.readFile(path.join(folder,names[i])),snapshot[i]);

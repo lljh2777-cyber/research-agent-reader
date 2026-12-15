@@ -102,6 +102,11 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			} catch { signal.throwIfAborted(); }
 		}
 	}
+	// A partial comparison can look complete to the model when a temporary file disappears.
+	if (selected && refs.size > 1) for (const id of refs) {
+		const path = parseTopicFileRef(id);
+		if (path && !best.has(path)) throw new Error(`未能从「${path}」读取可引用的正文，请检查文件或调整所选资料。`);
+	}
 	const groups = [...best.values()].sort((a,b) => b[0].score - a[0].score);
 	const citations: TopicCitation[] = [], checked = new Map<string, boolean>();
 	for (const {row} of [...groups.map(g => g[0]), ...groups.flatMap(g => g.slice(1))]) {
