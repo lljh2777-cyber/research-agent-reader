@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { learningAncestors } from "../learning/graph";
 import { safeLearningMarkdown } from "../learning/presentation";
+import { topicAnswerMarkdown } from "./teaching";
 import type { SourceStorage } from "../sources/storage";
 import { topicDigest } from "./contracts";
 import { UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "./study";
@@ -31,7 +32,7 @@ export function topicExportContent(study: TopicStudy, scope: TopicExportScope, n
 		}).join(" → "), mark = n.understanding;
 		body.push("## " + line(n.title), "", "学习位置：" + trail, "", "本轮问题：" + line(n.question), "",
 			"用户理解标记：" + UNDERSTANDING_LABELS[mark?.state || "unmarked"] + (mark ? "（用户手动标记，" + mark.date + "）" : ""), "",
-			"### 讲解", "", safeLearningMarkdown(n.content).trim(), "", ...(n.attempts.slice(-1)[0]?.evidence?.citations || []).map((c,i) => "[" + (i+1) + "] " + c.kind + " · " + line(c.title) + (c.page ? " · 第 " + c.page + " 页" : "")), "", "### 请求与用量记录", "");
+			"### 讲解", "", topicAnswerMarkdown(n).trim(), "", ...(n.attempts.slice(-1)[0]?.evidence?.citations || []).map((c,i) => "[" + (i+1) + "] " + c.kind + " · " + line(c.title) + (c.page ? " · 第 " + c.page + " 页" : "")), "", "### 请求与用量记录", "");
 		for (const attempt of n.attempts) {
 			const u = attempt.result?.usage;
 			const status = attempt.result ? { done: "已返回", failed: "失败", cancelled: "已取消" }[attempt.result.status] : "未完成";

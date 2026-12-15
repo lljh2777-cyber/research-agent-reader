@@ -152,13 +152,17 @@ async function run(f,action,complete){const s=await f.get();await f.service.gene
   assert.equal(restored.nodes[0].content, 'A [1]（第 7 页），笔记 [2]，B [3]（第 3 页）。未知 〔引用 9 无效〕与 〔引用 0 无效〕。');
   assert.equal(JSON.parse(restored.nodes[0].attempts[0].result.response).content, raw);
   assert.equal(restored.nodes[1].content, 'B [1]（第 3 页），A [2]（第 7 页）。');
+  const {topicExportContent} = loadReading('topic-learning/export.ts');
   const literal = '`x[1]`、[1](https://example.org)、[[1]]、$x[3]$、\\[9]、[2]: link\n~~~js\nx[1]\n~~~';
   const ask = (parent, scope, content) => service.generate(id, route, parent.head,
    { kind: 'ask', parentId: parent.nodes.at(-1).id, question: '测试文本', newBranch: false },
    () => backend(async () => JSON.stringify({title:'文本',content})), undefined, scope);
-  await ask(restored, selected, literal + '\n见 [1][3]');
+  await ask(restored, selected, literal + '\n见 [1][3]\n共同结论 [2][1]');
   const mixed = await service.get(id, route);
-  assert.equal(mixed.nodes.at(-1).content, literal + '\n见 [1]（第 7 页）[3]（第 3 页）');
+  assert.equal(mixed.nodes.at(-1).content, literal + '\n见 [1]（第 7 页）[3]（第 3 页）\n共同结论 [2][1]（第 7 页）');
+  const {topicAnswerMarkdown} = loadReading('topic-learning/teaching.ts');
+  assert.ok(topicAnswerMarkdown(mixed.nodes.at(-1)).includes('共同结论 [2] [1]（第 7 页）'));
+  assert.ok(topicExportContent(mixed,'session','').text.includes('共同结论 [2] [1]（第 7 页）'));
   await ask(mixed, {mode:'free',papers:[]}, raw);
   assert.equal((await service.get(id, route)).nodes.at(-1).content, raw);
   assert.deepEqual(requests, [

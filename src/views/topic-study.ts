@@ -3,7 +3,7 @@ import { parseMaterials, scopeNames, type TopicMaterials, type TopicCitation } f
 import type { TopicPassage } from "../learning/entry";
 import { Component, ItemView, MarkdownRenderer, setIcon, type App, type WorkspaceLeaf } from "obsidian";
 import { layoutLearning, LEARNING_MAP } from "../learning/graph";
-import { safeLearningMarkdown } from "../learning/presentation";
+import { topicAnswerMarkdown } from "../topic-learning/teaching";
 import type { ReadingBackend } from "../reading/types";
 import { TopicStudyController } from "../topic-learning/study-workspace";
 import type { TopicStudyService } from "../topic-learning/study-service";
@@ -258,7 +258,7 @@ export class TopicStudyPanel {
 		}
 		if (node.status === "done") {
 			const content = article.createDiv("rar-study-answer"), serial = this.renderId;
-			try { void MarkdownRenderer.render(this.app, safeLearningMarkdown(node.content), content, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) content.setText(node.content); }); }
+			try { void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), content, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) content.setText(node.content); }); }
 			catch { content.setText(node.content); }
 		} else {
 			article.createEl("p", { text: node.attempts[node.attempts.length - 1].result?.error || "没有已提交的返回正文，重载不会自动重发请求。" });
