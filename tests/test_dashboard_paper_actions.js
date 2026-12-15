@@ -104,12 +104,16 @@ assert.match(mineruPublish, /validateMineruNodeEntry\(entry\)[\s\S]{0,240}resolv
 // override is a recognized-model list, not free text.
 assert.match(settingsTab, /默认运行方式/);
 assert.match(settingsTab, /自动（优先轻量 Agent）|自动（有可用/);
-assert.match(settingsTab, /actionModelChoices/);
+const taskDefaults = settingsTab.slice(settingsTab.indexOf("private renderTaskDefaultsSettings("));
+const taskModels = taskDefaults.split('.setName("默认推理强度")')[0];
+assert.match(taskModels, /const modelChoices = this\.actionModelChoices\(value\.backend\)/);
 assert.match(
-	settingsTab,
-	/setName\("模型覆盖"\)\s*\n\s*\.setDesc\("从当前后端识别到的模型中选择[^"]*"\)\s*\n\s*\.addDropdown/,
+	taskModels,
+	/setName\("模型覆盖"\)\s*\.setDesc\("[^"]+"\)\s*\.addDropdown\(\(dropdown\) => \{/,
 	"task-defaults model override must be a recognized-model dropdown",
 );
+assert.ok(taskModels.includes("modelChoices.forEach((choice) => dropdown.addOption(choice.id, choice.label))"));
+assert.ok(taskModels.includes("dropdown.setValue(value.model).onChange"));
 assert.match(settingsTab, /两种运行方式：轻量 Agent/);
 assert.match(settings, /runner: ActionRunnerPreference|runner\?: "auto" \| "light" \| "cli"|runnerRaw === "light"/);
 assert.match(modal, /actionExecutionDefaults\["paper-ingest"\]\?\.runner/);
