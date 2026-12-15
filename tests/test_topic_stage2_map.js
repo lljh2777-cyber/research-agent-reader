@@ -142,6 +142,8 @@ class Element {
 		for (const [key, value] of Object.entries(opts.attr ?? {})) this.setAttribute(key, value);
 	}
 	setAttribute(key, value) { this.attrs[key] = value; }
+	set offsetHeight(value) { this.naturalHeight = value; }
+	get offsetHeight() { return Math.min(this.naturalHeight, parseFloat(this.style.maxHeight) || Infinity); }
 	addClass(name) { this.classes.add(name); }
 	appendChild(child) { this.children.push(child); child.parentElement = this; return child; }
 	createEl(tag, opts) { return this.appendChild(new Element(this.doc, tag, opts)); }
@@ -229,6 +231,15 @@ async function interactions() {
 	const card = id => root.tree.find(el => el.dataset.studyNode === id);
 	const viewport = () => root.byClass("rar-study-map-scroll");
 	const input = () => root.tree.find(el => el.tag === "textarea");
+	const toolbar = root.byClass("rar-study-map-heading");
+	for (const group of ["rar-study-map-title-group", "rar-study-map-settings", "rar-study-layout", "rar-study-map-tools"]) {
+		assert.equal(root.byClass(group).parentElement, toolbar);
+	}
+	assert.deepEqual(root.byClass("rar-study-map-panel").children, [viewport()]);
+	for (const action of ["back-topics", "layout-inline", "layout-side", "zoom-in", "zoom-out", "focus-map"]) {
+		assert(toolbar.action(action).attrs["aria-label"], action);
+	}
+	assert.equal(toolbar.byClass("rar-study-map-help").attrs.tabindex, "0");
 	assert.match(card("main").textContent, /选定文献引用 1/);
 	assert.equal(card("main").action("map-select").title, study.nodes[0].title);
 	assert.match(card("third").textContent, /生成失败/);
@@ -314,10 +325,66 @@ async function interactions() {
 	root.action("fit-map").click(); assert(Math.abs(c.ui.zoom - 0.72) < 1e-6);
 	view.clientWidth = 6000; root.action("fit-map").click(); assert.equal(c.ui.zoom, 1.2);
 	view.clientWidth = 100; root.action("fit-map").click(); assert.equal(c.ui.zoom, 0.4); assert(view.scrollLeft > 0);
+	assert.match(root.action("reset-zoom").text, /恢复原大/);
 	mode = "side"; card("main").action("quick-ask").click();
 	assert(!resize); assert(!root.byClass("is-inline-expanded"));
+	assert.equal(root.byClass("rar-study-map-tools").parentElement, root.byClass("rar-study-map-heading"));
+	assert.deepEqual(root.byClass("rar-study-map-panel").children, [viewport()]);
 	assert(root.byClass("rar-study-map-canvas")); assert(!card("main").contains(input()));
 	assert.equal(doc.activeElement, input());
+	root.action("close-answer").click();
+	// A single long answer used to force a 51% fit even on a wide pane.
+	mode = "inline";
+	const single = fixture();
+	single.nodes = single.nodes.slice(0, 1);
+	single.graph.branches = [];
+	const prefix = "Learning ".repeat(17).trimEnd();
+	const question = prefix + " generalization from independent observations";
+	const saved = question.slice(0, 160);
+	single.session.intent = { topic: saved, goal: question + "\n\n参考选段：\nprivate context" };
+	Object.assign(single.nodes[0], { title: saved, question: single.session.intent.goal });
+	c.study = single;
+	c.ui.zoom = 0.75;
+	c.message = "讲解已保存";
+	panel.render();
+	const heading = root.tree.find(el => el.tag === "h1");
+	assert.equal(heading.text, prefix + "…");
+	assert.equal(heading.title, question);
+	assert.equal(card("main").action("map-select").text, prefix + "…");
+	assert.equal(card("main").action("map-select").title, question);
+	assert.equal(single.nodes[0].title, saved);
+	assert(!root.byClass("rar-topic-root"));
+	assert.equal(root.byClass("rar-study-map-settings").byClass("rar-study-status").text, c.message);
+	assert.match(root.byClass("rar-study-map-shortcuts").text, /Ctrl.*⌘.*滚轮缩放.*方向键/);
+	card("main").action("map-select").click();
+	assert.equal(c.ui.zoom, 1);
+	assert.equal(panel.getState().ui.zoom, 0.75);
+	card("main").offsetHeight = 916; resize(); flush();
+	const tallCanvas = root.byClass("rar-study-map-canvas");
+	assert.equal(Math.round(100 * viewport().clientHeight / parseFloat(tallCanvas.style.height)), 51);
+	root.action("fit-map").click();
+	assert(c.ui.zoom >= 0.9);
+	assert(card("main").offsetHeight < 916);
+	assert(parseFloat(tallCanvas.style.height) * c.ui.zoom <= viewport().clientHeight);
+	// Late Markdown can grow from an initially short answer after fitting.
+	card("main").offsetHeight = 320; resize(); flush();
+	assert.equal(c.ui.zoom, 1.2);
+	card("main").offsetHeight = 1200; resize(); flush();
+	assert(c.ui.zoom >= 0.9);
+	assert(parseFloat(tallCanvas.style.height) * c.ui.zoom <= viewport().clientHeight);
+	assert(!frame);
+	root.action("close-answer").click();
+	assert.equal(c.ui.zoom, 1.2);
+	assert.equal(panel.getState().ui.zoom, 1.2);
+	card("main").action("map-select").click();
+	assert.equal(c.ui.zoom, 1.2);
+	root.action("zoom-out").click();
+	assert.equal(c.ui.zoom, 1.1);
+	root.action("reset-zoom").click();
+	assert.equal(c.ui.zoom, 1);
+	assert.equal(card("main").style.maxHeight, undefined);
+	root.action("close-answer").click();
+	assert.equal(c.ui.zoom, 1.2);
 	panel.dispose();
 	assert(!doc.events.selectionchange);
 }

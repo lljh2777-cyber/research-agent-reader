@@ -35,6 +35,16 @@ export interface TopicStudyHost {
 
 const statusLabels = { done: "讲解已返回", failed: "生成失败", cancelled: "生成已取消", interrupted: "生成中断" };
 
+// Direct questions retain a longer copy in the goal, even when the saved title
+// ends partway through a word. Never include the appended source passage.
+function mapTitle(title: string, question?: string) {
+	const full = question?.split("\n\n参考选段", 1)[0].trim();
+	if (!full || full.length <= 160 || full.slice(0, 160).trimEnd() !== title) return { text: title, full: title };
+	const cutWord = /[a-z0-9]/i.test(full[159]) && /[a-z0-9]/i.test(full[160]);
+	const prefix = cutWord ? title.replace(/\s+\S+$/, "") : title;
+	return { text: prefix.trimEnd() + "…", full };
+}
+
 type TopicSource = Pick<TopicLearningEntry, "origin" | "passage">;
 
 export async function openTopicSource(host: TopicStudyHost, { origin, passage }: TopicSource): Promise<void> {
@@ -69,6 +79,7 @@ export class TopicStudyPanel {
 	readonly controller: TopicStudyController;
 	private materials?: TopicMaterials;
 	private expanded = false;
+	private overview?: { zoom: number; mapX: number; mapY: number; fit: boolean };
 	private closed = false; private renderer?: Component; private renderId = 0;
 	private mapSelection?: string; private focusMap = false;
 	private mapSplit = 0.5;
@@ -79,11 +90,19 @@ export class TopicStudyPanel {
 		source: () => TopicSource;
 		visible?: () => boolean;
 	}) { this.controller = new TopicStudyController(host.getTopicStudy(), () => { this.render(); this.persist(); }); }
-	getState(): Record<string, unknown> { return { ...this.controller.state(), materials: this.materials, mapSplit: this.mapSplit }; }
+	getState(): Record<string, unknown> {
+		const state = this.controller.state();
+		// Restored tabs open with the answer closed.
+		if (this.overview) {
+			const { zoom, mapX, mapY } = this.overview;
+			Object.assign(state.ui as object, { zoom, mapX, mapY });
+		}
+		return { ...state, materials: this.materials, mapSplit: this.mapSplit };
+	}
 	async restore(raw: unknown, refresh: boolean): Promise<void> {
 		const v = raw as { materials?: unknown; mapSplit?: unknown } | undefined;
 		try { this.materials = parseMaterials(v?.materials); } catch { this.materials = undefined; }
-		this.expanded = false;
+		this.expanded = false; this.overview = undefined;
 		this.mapSplit = typeof v?.mapSplit === "number" && Number.isFinite(v.mapSplit) ? Math.max(0.3, Math.min(0.7, v.mapSplit)) : 0.5;
 		this.controller.restore(raw);
 		if (refresh) await this.controller.refresh();
@@ -91,7 +110,7 @@ export class TopicStudyPanel {
 	async open(topicId: string, route: string, materials?: TopicMaterials): Promise<void> {
 		const c = this.controller;
 		if ((c.topicId !== topicId || c.route !== route) && !c.hasDrafts) {
-			this.materials = materials; this.expanded = false; this.mapSelection = undefined;
+			this.materials = materials; this.expanded = false; this.mapSelection = undefined; this.overview = undefined;
 		} else if (materials) this.materials = materials;
 		await c.open(topicId, route);
 	}
@@ -145,9 +164,14 @@ export class TopicStudyPanel {
 		const back = this.button(titleGroup, "", "back-topics", () => {
 			void this.navigation.back().catch(e => this.showError(e));
 		}, c.busy);
+		back.title = "返回主题学习";
+		back.setAttribute("aria-label", back.title);
 		setIcon(back.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-left");
-		back.createSpan({ text: "主题学习" });
-		titleGroup.createEl("h1", { text: "学习导图" });
+		back.createSpan({ text: "主题学习", cls: "rar-study-control-label" });
+		const topic = mapTitle(s.session.intent.topic, s.session.intent.goal);
+		const headingTitle = titleGroup.createEl("h1", { text: s.nodes.length ? topic.text : "学习导图" });
+		if (s.nodes.length) headingTitle.title = topic.full;
+		const bar = heading.createDiv("rar-study-map-settings");
 		const layout = this.host.getTopicLayout();
 		const modes = heading.createDiv({ cls: "rar-study-layout", attr: { role: "group", "aria-label": "问答展示方式" } });
 		for (const [mode, label, icon] of [["side", "左右并排", "columns-2"], ["inline", "节点下方", "list-tree"]] as const) {
@@ -160,22 +184,23 @@ export class TopicStudyPanel {
 				}).catch(e => { c.message = String(e); this.render(); });
 			});
 			toggle.setAttribute("aria-pressed", String(mode === layout));
+			toggle.setAttribute("aria-label", label);
+			toggle.title = label;
 			setIcon(toggle.createSpan({ attr: { "aria-hidden": "true" } }), icon);
-			toggle.createSpan({ text: label });
+			toggle.createSpan({ text: label, cls: "rar-study-control-label" });
 		}
-		const bar = root.createDiv("rar-study-map-settings");
 		topicModelControl(bar, this.host, c.busy, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.showError(e)); });
 		const editRoute = this.navigation.editRoute;
 		if (editRoute && (s.session.plan?.modules.length || 0) > 1) this.button(bar, "查看/编辑路线", "edit-route", () => { void editRoute().catch(e => this.showError(e)); }, c.busy);
-		if (c.message) root.createEl("p", {text:c.message, cls:"rar-study-status", attr:{role:"status"}});
 		this.returnButton(bar);
 		if (c.hasDrafts && !this.expanded) this.button(bar, "清空未发送问题", "clear-drafts", () => c.clearDrafts(), c.busy);
 		if (c.generating) this.button(bar,"取消生成","cancel",()=>c.cancel());
+		if (c.message) bar.createSpan({ text: c.message, cls: "rar-study-status", attr: { role: "status" } });
 		const showSide = layout === "side" && this.expanded && !!c.selected;
 		const columns = root.createDiv(showSide ? "rar-study-body is-split" : "rar-study-body"), map = columns.createDiv("rar-study-map-panel");
-		const start = map.createDiv("rar-topic-root");
-		start.createEl("h2", { text: s.session.intent.topic });
 		if (!s.nodes.length) {
+			const start = map.createDiv("rar-topic-root");
+			start.createEl("h2", { text: topic.text }).title = topic.full;
 			start.addClass("is-empty");
 			if (s.session.intent.goal !== s.session.intent.topic) start.createEl("p", { text: s.session.intent.goal, cls: "rar-study-muted" });
 			const actions = start.createDiv("rar-topic-compose-actions");
@@ -184,12 +209,12 @@ export class TopicStudyPanel {
 			this.button(actions, "回答这个问题", "next", () => { void this.generate({ kind: "next" }); }, c.busy || !this.modelReady).addClass("mod-cta");
 			return;
 		}
-		if (s.graph.mainIds.length < s.session.plan!.modules.length) this.button(start, "讲解下一单元", "next", () => this.generate({kind:"next"}), c.busy || !this.modelReady || s.nodes.filter(n=>!n.branchId).slice(-1)[0]?.status !== "done");
+		if (s.graph.mainIds.length < s.session.plan!.modules.length) this.button(bar, "讲解下一单元", "next", () => this.generate({kind:"next"}), c.busy || !this.modelReady || s.nodes.filter(n=>!n.branchId).slice(-1)[0]?.status !== "done");
 		if (c.selected?.status === "done") this.button(bar, "导出学习记录", "export", () => {
 			this.exportModal?.close(); this.exportModal = new TopicExportModal(this.app,this.host.getTopicExports(),c.topicId,c.route,c.ui.selectedId,p=>this.host.openTopicExport(p)); this.exportModal.open();
 		}, c.busy);
 		if (showSide) columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
-		this.renderMap(map, layout === "inline" && this.expanded ? c.selected : undefined);
+		this.renderMap(map, heading.createDiv("rar-study-map-tools"), layout === "inline" && this.expanded ? c.selected : undefined);
 		if (showSide && c.selected) {
 			const splitter = columns.createDiv({ cls: "rar-study-splitter", attr: { role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "调整导图与问答宽度", "aria-valuemin": "30", "aria-valuemax": "70", "aria-valuenow": String(Math.round(this.mapSplit * 100)) } });
 			let dragging = false;
@@ -229,7 +254,8 @@ export class TopicStudyPanel {
 	private renderAnswer(root: HTMLElement, node: TopicStudyNode): void {
 		const c = this.controller, article = root.createEl("article"); article.dataset.answerNode = node.id;
 		const heading = article.createDiv("rar-study-answer-heading");
-		heading.createEl("h3", { text: node.title, attr: { tabindex: "-1" } });
+		const title = mapTitle(node.title, node.question);
+		heading.createEl("h3", { text: title.text, attr: { tabindex: "-1" } }).title = title.full;
 		this.button(heading, "收起问答", "close-answer", () => this.toggleNode(node.id), c.busy);
 		article.createEl("p", { text: "问题：" + node.question, cls: "rar-study-question" });
 		const labels = statusLabels;
@@ -340,8 +366,10 @@ export class TopicStudyPanel {
 		card.dataset.understanding = mark;
 		card.style.width = point.width + "px";
 		if (!inline) card.style.height = point.height + "px";
-		const title = this.button(card, node.title, "map-select", () => this.toggleNode(node.id), c.busy);
-		title.title = node.title;
+		const label = mapTitle(node.title, node.question);
+		const title = this.button(card, label.text, "map-select", () => this.toggleNode(node.id), c.busy);
+		title.title = label.full;
+		title.setAttribute("aria-label", label.full);
 		title.setAttribute("aria-expanded", String(this.expanded && c.ui.selectedId === node.id));
 		title.setAttribute("aria-current", String(c.ui.selectedId === node.id));
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
@@ -366,12 +394,23 @@ export class TopicStudyPanel {
 		}
 		return card;
 	}
-	private renderMap(root: HTMLElement, inline?: TopicStudyNode): void {
+	private renderMap(root: HTMLElement, actions: HTMLElement, inline?: TopicStudyNode): void {
 		const c = this.controller, s = c.study!, doc = this.contentEl.doc;
-		const actions = root.createDiv("rar-study-map-tools");
+		const refit = !inline && this.overview?.fit;
+		if (inline && !this.overview) {
+			const { zoom, mapX, mapY } = c.ui;
+			this.overview = { zoom, mapX, mapY, fit: false };
+			c.ui.zoom = Math.max(1, zoom);
+			this.focusMap = true;
+		} else if (!inline && this.overview) {
+			const { zoom, mapX, mapY } = this.overview;
+			Object.assign(c.ui, { zoom, mapX, mapY });
+			this.overview = undefined;
+		}
 		const viewport = root.createDiv("rar-study-map-scroll");
 		viewport.tabIndex = 0;
-		viewport.setAttribute("aria-label", "学习导图，可拖动或用方向键切换节点");
+		const shortcuts = "Ctrl / ⌘ + 滚轮缩放 · 方向键切换节点";
+		viewport.setAttribute("aria-label", "学习导图，可拖动，" + shortcuts);
 		const extent = viewport.createDiv("rar-study-map-extent"), canvas = extent.createDiv("rar-study-map-canvas");
 		const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
 		svg.setAttribute("aria-hidden", "true");
@@ -386,14 +425,30 @@ export class TopicStudyPanel {
 			point.id, this.renderCard(canvas, byId.get(point.id)!, point, inline?.id === point.id),
 		]));
 
-		const zoomOut = this.button(actions, "缩小", "zoom-out", () => zoomBy(-0.1));
-		const percent = actions.createSpan();
-		const zoomIn = this.button(actions, "放大", "zoom-in", () => zoomBy(0.1));
+		const iconButton = (name: string, icon: string, action: string, run: () => void, disabled = false) => {
+			const button = this.button(actions, "", action, run, disabled);
+			button.title = name;
+			button.setAttribute("aria-label", name);
+			setIcon(button, icon);
+			return button;
+		};
+		const zoomOut = iconButton("缩小", "minus", "zoom-out", () => zoomBy(-0.1));
+		const percent = this.button(actions, "", "reset-zoom", () => {
+			c.ui.zoom = 1;
+			if (this.overview) this.overview.fit = false;
+			this.focusMap = true;
+			this.render();
+			this.persist();
+		});
+		percent.title = "恢复 100% 并定位当前节点";
+		const zoomIn = iconButton("放大", "plus", "zoom-in", () => zoomBy(0.1));
 		const scale = () => {
 			extent.style.width = layout.width * c.ui.zoom + "px";
 			extent.style.height = layout.height * c.ui.zoom + "px";
 			canvas.style.transform = `translate(-50%, -50%) scale(${c.ui.zoom})`;
-			percent.setText(Math.round(c.ui.zoom * 100) + "%");
+			const value = Math.round(c.ui.zoom * 100) + "%";
+			percent.setText(inline && c.ui.zoom < 0.9 ? value + " · 恢复原大" : value);
+			percent.setAttribute("aria-label", "当前缩放 " + value + "，恢复 100% 并定位当前节点");
 			zoomOut.disabled = c.ui.zoom <= 0.4;
 			zoomIn.disabled = c.ui.zoom >= 1.5;
 		};
@@ -425,13 +480,14 @@ export class TopicStudyPanel {
 			const bounds = canvas.getBoundingClientRect(), view = viewport.getBoundingClientRect();
 			c.ui.zoom = Math.min(1.5, Math.max(0.4, Math.round((previous + step) * 100) / 100));
 			if (previous === c.ui.zoom) return;
+			if (this.overview) this.overview.fit = false;
 			scale();
 			const ratio = c.ui.zoom / previous;
 			viewport.scrollLeft = (view.left + x - bounds.left) * ratio - x;
 			viewport.scrollTop = (view.top + y - bounds.top) * ratio - y;
 			saveScroll();
 		};
-		this.button(actions, "适应全图", "fit-map", () => {
+		const centerMap = () => {
 			const { clientWidth, clientHeight } = viewport;
 			if (!clientWidth || !clientHeight) return;
 			c.ui.zoom = Math.max(0.4, Math.min(1.2, clientWidth / layout.width, clientHeight / layout.height));
@@ -439,8 +495,28 @@ export class TopicStudyPanel {
 			viewport.scrollLeft = Math.max(0, (layout.width * c.ui.zoom - viewport.clientWidth) / 2);
 			viewport.scrollTop = Math.max(0, (layout.height * c.ui.zoom - viewport.clientHeight) / 2);
 			saveScroll();
-		});
-		this.button(actions, "定位当前", "focus-map", () => { this.focusMap = true; c.select(c.ui.selectedId); }, c.busy || !c.selected);
+		};
+		const fitMap = () => {
+			if (!viewport.clientWidth || !viewport.clientHeight) return;
+			if (this.overview) this.overview.fit = true;
+			if (expanded) {
+				// Reserve the other branches' space before fitting a long answer.
+				// Only the answer scrolls when its height would push zoom below 90%.
+				const card = cards.get(expanded.nodeId)!;
+				const budget = Math.floor(viewport.clientHeight / 0.9);
+				const otherRows = layoutTopicMap(s.nodes, s.graph, {
+					collapsed: c.ui.collapsed, expanded: { ...expanded, height: budget },
+				}).height - budget;
+				card.style.maxHeight = Math.max(300, budget - otherRows) + "px";
+				measure();
+			}
+			centerMap();
+		};
+		this.button(actions, "适应全图", "fit-map", fitMap);
+		iconButton("定位当前", "locate-fixed", "focus-map", () => { this.focusMap = true; c.select(c.ui.selectedId); }, c.busy || !c.selected);
+		const help = actions.createSpan({ cls: "rar-study-map-help", attr: { tabindex: "0", "aria-label": shortcuts } });
+		setIcon(help.createSpan({ attr: { "aria-hidden": "true" } }), "keyboard");
+		help.createSpan({ text: shortcuts, cls: "rar-study-map-shortcuts" });
 		viewport.addEventListener("wheel", event => {
 			if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
 			event.preventDefault();
@@ -479,23 +555,28 @@ export class TopicStudyPanel {
 		viewport.addEventListener("pointercancel", stopPan);
 		viewport.addEventListener("lostpointercapture", () => { pan = undefined; viewport.classList.remove("is-panning"); });
 
+		// Only move cards and paths on resize so selection and focused controls survive.
+		function measure() {
+			if (!expanded) return;
+			const height = cards.get(expanded.nodeId)!.offsetHeight;
+			if (!(height > 0) || height === expanded.height) return;
+			expanded.height = height;
+			layout = calculate();
+			position();
+		}
 		if (expanded) {
 			const card = cards.get(expanded.nodeId)!;
-			// The card has a natural height and a fixed width. Only move cards and
-			// paths on resize, so Markdown, selection and focused controls survive.
-			const measure = () => {
-				const height = card.offsetHeight;
-				if (!(height > 0) || height === expanded.height) return;
-				expanded.height = height;
-				layout = calculate();
-				position();
-			};
 			measure();
 			const win = doc.defaultView;
 			if (win) {
 				let frame = 0;
 				const schedule = () => {
-					if (!frame) frame = win.requestAnimationFrame(() => { frame = 0; measure(); });
+					if (!frame) frame = win.requestAnimationFrame(() => {
+						frame = 0;
+						if (card.offsetHeight === expanded.height) return;
+						measure();
+						if (this.overview?.fit) centerMap();
+					});
 				};
 				const observer = new win.ResizeObserver(schedule);
 				observer.observe(card);
@@ -516,6 +597,7 @@ export class TopicStudyPanel {
 		}
 		this.mapSelection = c.ui.selectedId; this.focusMap = false;
 		viewport.onscroll = saveScroll;
+		if (refit || this.overview?.fit) fitMap();
 	}
 }
 
