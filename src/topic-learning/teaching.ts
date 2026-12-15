@@ -9,12 +9,23 @@ export const TOPIC_TEACHING_RULES = topicTeachingRules(STUDY_PROMPT_VERSION);
 export const TOPIC_TEACHING_SCHEMA = { type: "object", additionalProperties: false, required: ["title", "content"], properties: { title: { type: "string" }, content: { type: "string" } } };
 export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, signal: AbortSignal, version: TopicTeachingPromptVersion = STUDY_PROMPT_VERSION, evidence?: TopicEvidence): ReadingBackendRequest {
 	const context = studyContext(study, spec.parentId);
-	const grounded = evidence && evidence.materials.mode !== "free";
-	const excerpts = grounded ? evidence.citations.map(({ kind, title, page, text }, index) => ({
-		number: index + 1, kind, title, page, text,
+	const grounded = evidence && evidence.materials.mode !== "free" && evidence.citations.length > 0;
+	const excerpts = grounded ? evidence.citations.map(({ kind, title, page, section, text }, index) => ({
+		number: index + 1, kind, title, page, section, text,
 	})) : undefined;
-	const prompt = JSON.stringify({ excerpts, action: spec.branchId ? "回答主题追问" : "讲解当前主线单元", intent: study.session.intent, plan: study.session.plan, moduleId: spec.moduleId, question: spec.question,
-		context: context.ids.map(id => { const n = study.nodes.find(n => n.id === id)!; return { id, question: n.question, answer: n.content }; }), omittedAncestors: context.omitted });
+	const payload = { excerpts, action: spec.branchId ? "回答主题追问" : "讲解当前主线单元", intent: study.session.intent, plan: study.session.plan, moduleId: spec.moduleId, question: spec.question,
+		context: context.ids.map(id => { const n = study.nodes.find(n => n.id === id)!; return { id, question: n.question, answer: n.content }; }), omittedAncestors: context.omitted };
+	let prompt = JSON.stringify(payload);
+	// Measure serialized JSON (including escaping). Keep every ancestor ID and citation number.
+	const clip = (text: string, size: number) => text.length > size ? text.slice(0, size).replace(/[\uD800-\uDBFF]$/, "") + "…" : text;
+	for (const size of [8000, 4000, 2000, 1000, 500, 250, 125]) {
+		if (prompt.length <= 64000) break;
+		prompt = JSON.stringify({ ...payload,
+			context: payload.context.map(c => ({ id: c.id, question: clip(c.question, size), answer: clip(c.answer, size) })),
+			excerpts: excerpts?.map(c => ({ ...c, title: clip(c.title, 160), section: c.section && clip(c.section, 160), text: clip(c.text, size * 2) })),
+			plan: size >= 1000 ? payload.plan : { ...payload.plan, modules: payload.plan?.modules.map(m => ({ ...m, objective: clip(m.objective, size), question: clip(m.question, size) })) },
+		});
+	}
 	if (prompt.length > 64000) throw new Error("当前祖先对话超过本版上下文预算，请从更靠前的节点另开支线");
 	const system = grounded ? [
 		'按当前问题及祖先对话，用中文返回 JSON {"title":"短标题","content":"Markdown 回答"}。仅凭本轮提供的片段回答。',
@@ -60,7 +71,7 @@ export function parseTopicTeaching(raw: string, evidence?: TopicEvidence): { tit
 	const v = topicObject(value, ["title", "content"]);
 	for (const [key, limit] of [["title", 160], ["content", 24000]] as const) if (typeof v[key] !== "string" || !v[key].trim() || v[key].length > limit || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(v[key])) throw new Error("主题讲解标题或正文无效／过长");
 	const content = (v.content as string).trim();
-	const formatted = evidence && evidence.materials.mode !== "free" ? formatCitations(content, evidence) : content;
+	const formatted = evidence && evidence.materials.mode !== "free" && evidence.citations.length ? formatCitations(content, evidence) : content;
 	if (formatted.length > 24000) throw new Error("补充引文页码后讲解过长，请缩小问题范围");
 	return { title: (v.title as string).trim(), content: formatted };
 }

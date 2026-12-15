@@ -1,0 +1,250 @@
+"use strict";
+// Vault, Clipper, PDF.js, model, knowledge search and append-only event storage all live in memory.
+const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
+const { loadReading } = require("./reading-test-helpers");
+const { parseEvidence, retrievalSummary } = loadReading("topic-learning/materials.ts");
+const { topicTeachingRequest } = loadReading("topic-learning/teaching.ts");
+const { topicRetrievalQuery } = loadReading("topic-learning/retrieval-query.ts");
+const { TopicSessionStore } = loadReading("topic-learning/store.ts");
+const { TopicLearningService } = loadReading("topic-learning/service.ts");
+const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
+const { TopicStudyService } = loadReading("topic-learning/study-service.ts");
+const { KnowledgeRetrievalService } = loadReading("retrieval/service.ts");
+const { chunkDocument } = loadReading("retrieval/chunks.ts");
+const hash = raw => createHash("sha256").update(raw).digest("hex");
+const signal = new AbortController().signal;
+const selected = (...papers) => ({ mode: "selected", papers });
+const vault = { mode: "vault", papers: [] };
+const clip = "@paper-clipper/" + "a".repeat(64) + "/paper.md";
+const localClip = "Imported/Clipper/paper.md";
+let pages = 0, destroyed = 0;
+class TFile {
+	constructor(path, body) { this.path = path; this.body = body; this.basename = path.split("/").at(-1).split(".")[0]; }
+}
+const obsidian = {
+	TFile, Plugin: class { constructor(app) { this.app = app; } },
+	PluginSettingTab: class {}, Modal: class {}, ItemView: class {}, Component: class {}, FuzzySuggestModal: class {}, SuggestModal: class {},
+	async loadPdfJs() {
+		return { getDocument: () => ({
+			promise: Promise.resolve({ numPages: 2, async getPage(i) {
+				pages++;
+				return { getTextContent: async () => ({ items: [{ str: "calibration " + i }] }) };
+			} }),
+			async destroy() { destroyed++; },
+		}) };
+	},
+};
+function fixture(data) {
+	const files = Object.entries(data).map(([path, body]) => new TFile(path, body));
+	const get = path => files.find(file => file.path === path);
+	return { vault: { getFileByPath: get, getAbstractFileByPath: get, getFiles: () => files,
+		getMarkdownFiles: () => files.filter(f => f.path.endsWith(".md")),
+		cachedRead: async f => f.body, read: async f => f.body, readBinary: async f => f.body.slice().buffer } };
+}
+const { searchTopicMaterials: search } = loadReading("topic-learning/vault-materials.ts", { obsidian,
+	"../library/clipper": { isClipperPath: path => path === clip, clipperDirectory: () => ({
+		vaultFile: async path => { assert.equal(path, clip); return localClip; }, text: async () => "calibration protocol",
+	}) },
+});
+function paper(path) {
+	return { title: path, identifiers: {}, objects: [{ kind: "source", id: path, source: { path,
+		format: path.endsWith(".xml") ? "jats" : "markdown", verification: { state: "verified" } } }] };
+}
+function annotation(sourcePath, selectedText, manual, id = "ann-a") {
+	const meta = { id, selectedText, sourcePath, sourceAnchor: { start: 0, end: selectedText.length, prefix: "", suffix: "" },
+		excerpt: { version: 1, algorithm: "markdown-utf8-sha256", length: selectedText.length, digest: hash(selectedText), contextStart: 0, context: selectedText } };
+	return [
+		"<!-- agent-dashboard:annotation-start " + id + " -->",
+		"<!-- agent-dashboard:annotation-meta " + JSON.stringify(meta) + " -->",
+		"<!-- agent-dashboard:manual-start -->" + manual + "<!-- agent-dashboard:manual-end -->",
+		"<!-- agent-dashboard:ai-start -->calibration protocol AI<!-- agent-dashboard:ai-end -->",
+		"<!-- agent-dashboard:annotation-end " + id + " -->",
+	].join("\n");
+}
+async function annotations() {
+	for (const [source, sidecar] of [["A.md", "A.md.annotations.md"], [clip, localClip + ".批注.md"]]) {
+		const app = fixture({ "A.md": "calibration protocol", [sidecar]: annotation(source, "calibration protocol", "calibration")
+			+ "\n" + annotation("other.md", "calibration protocol", "unrelated", "ann-b") });
+		const results = await search(app, [paper(source)], selected("source:" + source), "calibration protocol", signal);
+		assert.deepEqual(results.map(c => c.kind), ["论文原文", "原句摘录", "个人批注"]);
+		assert.equal(results[1].source, sidecar);
+		assert.equal(results[1].digest, hash(app.vault.getFileByPath(sidecar).body));
+		assert.equal(retrievalSummary({ materials: vault, citations: results }).distribution, "论文原文 1 · 原句摘录 1 · 个人批注 1");
+	}
+	const data = { "B.md": "calibration", "B.md.批注.md": annotation("B.md", "protocol", "calibration protocol") };
+	const hits = await search(fixture(data), [paper("B.md")], selected("source:B.md"), "calibration protocol", signal);
+	assert.deepEqual(hits.map(c => c.kind), ["个人批注", "论文原文", "原句摘录"]);
+}
+async function passagesAndQuotas() {
+	const xml = "<article><front><p>calibration hidden</p></front><body><sec><title>Analysis</title><p>We measured <italic>calibration</italic> &amp; accuracy.</p></sec></body></article>";
+	const md = "---\r\ntitle: calibration hidden\r\n---\r\n# Methods\r\n###### Evaluation\r\nCalibration protocol.\r\n\r\nCalibration error.";
+	const app = fixture({ "A.xml": xml, "B.md": md });
+	for (const scope of [selected("source:A.xml", "source:B.md"), vault]) {
+		const results = await search(app, [paper("A.xml"), paper("B.md")], scope, "校准", signal);
+		assert.equal(results.length, 3);
+		const [x] = results.filter(row => row.source === "A.xml");
+		assert.equal(x.text, "We measured calibration & accuracy."); assert.equal(x.section, "Analysis");
+		assert.equal(x.at, xml.indexOf("<p>We")); assert.equal(x.digest, hash(xml));
+		for (const row of results.filter(row => row.source === "B.md")) {
+			assert.equal(row.section, "Methods / Evaluation"); assert.equal(row.at, md.indexOf(row.text));
+		}
+	}
+	assert.equal((await search(app, [], selected("file:A.xml"), "校准", signal))[0].section, "Analysis");
+	const lines = (n, term) => Array.from({ length: n }, (_, i) => term + " " + i).join("\n\n");
+	const paths = ["A.md", "B.md", "C.md"], papers = paths.map(paper);
+	const many = fixture({ "A.md": lines(24, "calibration protocol"), "B.md": lines(3, "protocol"), "C.md": lines(2, "calibration") });
+	assert.equal((await search(many, papers, selected("source:A.md"), "calibration", signal)).length, 8);
+	const materials = selected(...paths.map(p => "source:" + p));
+	const citations = await search(many, papers, materials, "calibration protocol", signal);
+	assert.equal(citations.length, 16);
+	assert.deepEqual(paths.map(p => citations.filter(c => c.source === p).length), [12, 2, 2]);
+	assert.equal((await search(many, papers, vault, "calibration", signal)).length, 16);
+	for (const count of [0, 8, 16]) assert.deepEqual(parseEvidence({ materials, citations: citations.slice(0, count) }).citations, citations.slice(0, count));
+	assert.throws(() => parseEvidence({ materials, citations: [...citations, citations[0]] }), /数量/);
+	assert.throws(() => parseEvidence({ materials, citations: [{ ...citations[0], section: 42 }] }), /章节/);
+	const nodes = Array.from({ length: 9 }, (_, i) => ({ id: String(i), parentId: i ? String(i - 1) : null, branchId: i ? "b" : null,
+		title: "交叉验证", question: "模型评估", content: '"'.repeat(24000) }));
+	const study = { nodes, session: { intent: { topic: "机器学习" } } };
+	const spec = { parentId: "8", branchId: "b", question: "具体怎么做？" };
+	const query = topicRetrievalQuery(study, spec);
+	for (const term of ["具体怎么做", "交叉验证", "机器学习", "模型评估"]) assert(query.includes(term));
+	const english = fixture({ "wiki/methods/q.md": "Cross-validation separates training and evaluation." });
+	assert.equal((await search(english, [], vault, query, signal)).length, 1);
+	const request = topicTeachingRequest(study, spec, signal, undefined, { materials, citations: citations.map(c => ({
+		...c, text: '"'.repeat(1200), title: "文".repeat(500), section: "章".repeat(500) })) });
+	assert(request.prompt.length <= 64000);
+	const prompt = JSON.parse(request.prompt);
+	assert.equal(prompt.excerpts.length, 16); assert.equal(prompt.excerpts.at(-1).number, 16);
+	assert(prompt.excerpts[0].section); assert.equal(prompt.context.length, 9); assert.equal(prompt.question, spec.question);
+}
+async function pdfCache() {
+	const app = fixture({ "a.pdf": Uint8Array.of(1, 2) });
+	const run = () => search(app, [], selected("file:a.pdf"), "校准", signal);
+	const first = await run(); assert.deepEqual(first.map(c => c.page), [1, 2]);
+	assert.deepEqual(await run(), first); assert.equal(pages, 2); assert.equal(destroyed, 1);
+	app.vault.getFileByPath("a.pdf").body[1] = 3;
+	assert.notEqual((await run())[0].digest, first[0].digest); assert.equal(pages, 4); assert.equal(destroyed, 2);
+}
+async function knowledge() {
+	const path = "wiki/sources/example.md", other = "wiki/sources/other.md";
+	const text = "## A\nA semantic match.\n\n## B\nCalibration evaluated.";
+	const app = fixture({ [path]: text, [other]: "Outside selection" });
+	const doc = { path, title: "Example", text, hash: hash(text), aliases: [], origins: [path] };
+	const chunks = chunkDocument(doc);
+	const snapshot = { vectors: new Map(chunks.map((chunk, i) => [chunk.vectorKey, [1 - i]])), documentHashes: { [path]: doc.hash } };
+	const { default: Plugin } = loadReading("plugin.ts", { obsidian, electron: {}, "./sources/storage": { FileSourceStorage: class {} } });
+	const plugin = new Plugin(app);
+	plugin.readingPluginDirectory = () => "unused";
+	plugin.inspectPaperLibrary = async () => ({ papers: [{ title: "Example", objects: [{ kind: "note", title: "Example", id: path }] }] });
+	plugin.getTopicLearning = () => ({});
+	let reranks = 0, embeddings = 0;
+	const service = new KnowledgeRetrievalService(async () => [doc], { read: async () => snapshot }, {
+		embed: async () => { embeddings++; return [[1]]; },
+		rerank: async (_, inputs) => { reranks++; return inputs.map((input, index) => ({ index, score: input.includes("semantic") ? 1 : 0.5 })); },
+	}, () => plugin.settings.knowledgeRetrievalMode);
+	plugin.getKnowledgeService = () => service;
+	const scope = selected("note:" + path);
+	const lookup = mode => {
+		plugin.settings = { knowledgeRetrievalMode: mode };
+		return plugin.getTopicStudy().lookup(scope, "为什么？", signal, "为什么？\n校准");
+	};
+	assert.deepEqual((await lookup("lexical")).map(c => c.section), ["B"]);
+	assert.equal(reranks, 0);
+	assert.deepEqual((await lookup("hybrid")).map(c => c.section), ["A", "B"]);
+	assert.equal(embeddings, 1); assert.equal(reranks, 1);
+	assert.deepEqual((await lookup("rerank")).map(c => c.section), ["B"]);
+	assert.equal(reranks, 2);
+	plugin.searchKnowledge = async () => { throw Error("offline"); };
+	assert.deepEqual((await lookup("hybrid")).map(c => c.section), ["B"]);
+	let options;
+	plugin.searchKnowledge = async (_, opts) => {
+		options = opts;
+		return { mode: "hybrid", hits: [{ ...chunks[0], hash: "0".repeat(64) }, { ...chunks[0], path: other, hash: hash("Outside selection") }] };
+	};
+	assert.deepEqual((await lookup("hybrid")).map(c => c.section), ["B"]);
+	assert.deepEqual(options.paperPaths, [path]); assert.equal(options.signal, signal);
+	const cancel = new AbortController();
+	await assert.rejects(search(app, [], vault, "校准", cancel.signal, async () => { cancel.abort(); throw Error("offline"); }), /abort/i);
+}
+function memoryStorage() {
+	const files = new Map(), dirs = new Set();
+	return {
+		async read(path) { return files.get(path) ?? null; },
+		async mkdir(path) { dirs.add(path); },
+		async create(path, bytes) { assert(!files.has(path)); files.set(path, Buffer.from(bytes)); },
+		async list(path) {
+			const prefix = path + "/";
+			return [...dirs, ...files.keys()].filter(key => key.startsWith(prefix) && !key.slice(prefix.length).includes("/"))
+				.map(key => ({ name: key.slice(prefix.length), directory: dirs.has(key) }));
+		},
+	};
+}
+function verifyFallbackPanel(study) {
+	const { TopicStudyPanel } = loadReading("views/topic-study.ts", { obsidian });
+	const elements = [];
+	class Element {
+		dataset = {};
+		createEl(tag, options = {}) {
+			const el = Object.assign(new Element(), { tag, parentElement: this, ...options });
+			elements.push(el);
+			return el;
+		}
+		createDiv() { return this.createEl("div"); }
+		createSpan(options) { return this.createEl("span", options); }
+		setText(text) { this.text = text; }
+		setAttribute() {}
+		addClass() {}
+	}
+	const root = new Element(), panel = new TopicStudyPanel({}, root, { getTopicStudy: () => ({}) }, { source: () => ({}) });
+	panel.controller.study = study;
+	panel.controller.busy = true;
+	panel.materials = vault;
+	panel.renderAnswer(root, study.nodes.at(-1));
+	const summary = elements.find(el => el.tag === "summary" && el.text.includes("检索摘要"));
+	assert.equal(summary.parentElement.tag, "details");
+	assert.match(summary.text, /整个知识库.*命中 0 条/);
+	const notice = elements.find(el => el.cls === "rar-study-fallback");
+	assert.equal(notice.parentElement.tag, "article");
+	assert.match(notice.text, /未检出直接证据.*一般知识/);
+}
+async function fallback() {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const store = new TopicStudyStore(storage);
+	const app = fixture({ "A.md": "unrelated", "wiki/concepts/B.md": "unrelated" });
+	const queries = [];
+	const service = new TopicStudyService(store, topics, (scope, question, abort, query) => {
+		queries.push(query);
+		return search(app, [], scope, query, abort);
+	});
+	const initial = await topics.createMap("如何校准？", selected("file:A.md"));
+	const id = initial.session.id, route = await service.start(id, initial.digest);
+	const requests = [];
+	const backend = () => ({ name: "memory", model: "mock", complete: async request => {
+		requests.push(request); return JSON.stringify({ title: "讲解", content: "一般知识示例" });
+	} });
+	let state = await service.get(id, route);
+	await service.generate(id, route, state.head, { kind: "next" }, backend);
+	state = await service.get(id, route);
+	const ask = { kind: "ask", parentId: state.nodes[0].id, question: "为什么？", newBranch: false };
+	await service.generate(id, route, state.head, ask, backend, undefined, vault);
+	assert.match(queries[1], /为什么？\n如何校准/);
+	state = await new TopicStudyService(store, topics).get(id, route);
+	assert.equal(state.nodes.length, 2); assert.equal(requests.length, 2);
+	verifyFallbackPanel(state);
+	for (const [index, node] of state.nodes.entries()) {
+		assert.equal(node.status, "done");
+		const evidence = node.attempts[0].evidence, summary = retrievalSummary(evidence);
+		assert.equal(evidence.materials.mode, index ? "vault" : "selected");
+		assert.equal(summary.scope, index ? "整个知识库" : "选定文献"); assert.equal(summary.count, 0);
+		assert.match(summary.fallback, /未检出直接证据.*一般知识/);
+		assert.match(requests[index].system, /模型一般知识/); assert(!requests[index].system.includes("仅凭"));
+		assert.equal(JSON.parse(requests[index].prompt).excerpts, undefined);
+	}
+	await assert.rejects(service.generate(id, route, state.head, ask, backend, undefined, selected("file:A.md", "file:missing.pdf")), /missing\.pdf/);
+	assert.equal(requests.length, 2);
+}
+(async () => {
+	await annotations(); await passagesAndQuotas(); await pdfCache(); await knowledge(); await fallback();
+	console.log("TOPIC_STAGE3_RETRIEVAL_OK");
+})().catch(error => { console.error(error); process.exitCode = 1; });

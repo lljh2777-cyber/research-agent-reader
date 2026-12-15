@@ -25,11 +25,11 @@ export function evidenceRole(document: KnowledgeDocument, heading: string): Evid
 	return "background";
 }
 export function retrievalPassageText(text: string): string { return text.replace(/!\[[^\]]*\]\([^\n]*?\)/g, "").replace(/!\[\[[^\]]*\]\]/g, "").replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, target: string, label: string) => label || target).trim(); }
-export function chunkDocument(doc: KnowledgeDocument): KnowledgeChunk[] {
-	const chunks: KnowledgeChunk[] = []; const frontmatter = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(doc.text);
+export function markdownSections(text: string) {
+	const frontmatter = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text);
 	let cursor = frontmatter?.[0].length || 0; let trail: string[] = []; let fenced = "";
 	const sections: Array<{ start: number; end: number; heading: string }> = [];
-	for (const match of doc.text.slice(cursor).matchAll(/^.*(?:\n|$)/gm)) {
+	for (const match of text.slice(cursor).matchAll(/^.*(?:\n|$)/gm)) {
 		const line = match[0]; const offset = (frontmatter?.[0].length || 0) + match.index;
 		const fence = /^\s*(`{3,}|~{3,})/.exec(line);
 		if (fence) { if (!fenced) fenced = fence[1]; else if (fence[1][0] === fenced[0] && fence[1].length >= fenced.length) fenced = ""; continue; }
@@ -38,7 +38,13 @@ export function chunkDocument(doc: KnowledgeDocument): KnowledgeChunk[] {
 		if (offset > cursor) sections.push({ start: cursor, end: offset, heading: trail.filter(Boolean).join(" / ") });
 		trail = trail.slice(0, heading[1].length - 1); trail[heading[1].length - 1] = heading[2]; cursor = offset + line.length;
 	}
-	if (cursor < doc.text.length) sections.push({ start: cursor, end: doc.text.length, heading: trail.filter(Boolean).join(" / ") });
+	if (cursor < text.length) sections.push({ start: cursor, end: text.length, heading: trail.filter(Boolean).join(" / ") });
+	return sections;
+}
+
+export function chunkDocument(doc: KnowledgeDocument): KnowledgeChunk[] {
+	const chunks: KnowledgeChunk[] = [];
+	const sections = markdownSections(doc.text);
 	const excluded = learningBlockRanges(doc.text);
 	const eligible = sections.flatMap(section => {
 		const pieces: typeof sections = []; let from = section.start;

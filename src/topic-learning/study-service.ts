@@ -4,11 +4,16 @@ import type { TopicLearningService } from "./service";
 import { nextTopicNode, STUDY_PROMPT_VERSION, studyContext, topicQuestion, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
 import { TopicStudyStore } from "./study-store";
 import { parseTopicTeaching, topicTeachingRequest } from "./teaching";
+import { topicRetrievalQuery } from "./retrieval-query";
+import type { TopicMaterials } from "./materials";
+import type { TopicSearchHit } from "./vault-materials";
+
+type Lookup = (scope: TopicMaterials, question: string, signal: AbortSignal, query: string) => Promise<TopicSearchHit[]>;
 
 export class TopicStudyService {
 	private active = new Map<string, { controller: AbortController; promise: Promise<void> }>();
 	private closed = false;
-	constructor(readonly store: TopicStudyStore, private readonly topics: TopicLearningService, private readonly lookup?: (scope: import('./materials').TopicMaterials, question: string, signal: AbortSignal) => Promise<import('./materials').TopicCitation[]>) {}
+	constructor(readonly store: TopicStudyStore, private readonly topics: TopicLearningService, private readonly lookup?: Lookup) {}
 	async start(topicId: string, revision: string): Promise<string> {
 		if (this.closed) throw new Error("主题学习服务已关闭");
 		const r = await this.topics.get(topicId, revision); if (!r.session.confirmation) throw new Error("请先确认主题路线");
@@ -51,8 +56,9 @@ export class TopicStudyService {
 				spec = { id: n.id, parentId: n.parentId, branchId: n.branchId, moduleId: n.moduleId, question: n.question };
 			}
 			const materials = scope || study.session.materials || { mode: "free" as const, papers: [] };
-			const citations = materials.mode === "free" ? [] : await this.lookup?.(materials, spec.question, controller.signal);
-			if (!citations || (materials.mode !== "free" && !citations.length)) throw new Error("所选范围内没有找到可引用的片段，可调整问题或资料范围。");
+			const hits = materials.mode === "free" ? [] : await this.lookup?.(materials, spec.question, controller.signal, topicRetrievalQuery(study, spec));
+			controller.signal.throwIfAborted();
+			const citations = (hits || []).filter(hit => !hit.previewOnly);
 			const evidence = { materials, citations };
 			const request = topicTeachingRequest(study, spec, controller.signal, STUDY_PROMPT_VERSION, evidence), context = studyContext(study, spec.parentId), backend = makeBackend();
 			const committed = await this.store.append(topicId, route, expected, { type: "request", node: spec, evidence, provider: backend.name, model: backend.model, promptVersion: STUDY_PROMPT_VERSION, contextIds: context.ids, omitted: context.omitted }, controller.signal);

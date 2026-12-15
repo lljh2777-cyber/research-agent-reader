@@ -1,5 +1,5 @@
 import { topicScopeControl } from "./topic-scope";
-import { parseMaterials, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
+import { parseMaterials, retrievalSummary, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { Component, ItemView, MarkdownRenderer, setIcon, type App, type WorkspaceLeaf } from "obsidian";
 import { layoutTopicMap, topicMapNeighbor, type TopicMapNodeLayout } from "../topic-learning/map-layout";
@@ -262,11 +262,17 @@ export class TopicStudyPanel {
 		let content: HTMLElement | undefined;
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
 		article.createEl("p", { text: labels[node.status] + " · " + scopeNames[evidence?.materials.mode || "free"], cls: "rar-study-muted" });
-		if (evidence?.citations?.length) {
-			const citations = article.createDiv("rar-study-citations");
+		const summary = retrievalSummary(evidence);
+		if (summary && evidence) {
+			const details = article.createEl("details", { cls: "rar-study-retrieval" });
+			details.createEl("summary", { text: `检索摘要 · ${summary.scope} · 命中 ${summary.count} 条片段` });
+			details.createEl("p", { text: summary.distribution || "未找到直接支持本轮问题的片段，模型将使用一般知识。", cls: "rar-study-muted" });
+			if (summary.fallback && node.status === "done") article.createEl("p", { text: summary.fallback, cls: "rar-study-fallback" });
+			const citations = details.createDiv("rar-study-citations");
 			for (const [i,cite] of evidence.citations.entries()) {
 				const btn = this.button(citations, "[" + (i+1) + "] " + cite.kind + " · " + cite.title + (cite.page ? " · 第 " + cite.page + " 页" : ""), "citation", () => { void this.host.openTopicCitation(cite).catch(e=>{c.message=String(e);this.render();}); });
 				btn.dataset.citationKind = cite.kind;
+				if (cite.section) btn.title = cite.section;
 			}
 		}
 		if (node.status === "done") {
@@ -376,6 +382,7 @@ export class TopicStudyPanel {
 		const meta = card.createDiv("rar-study-map-meta");
 		meta.createSpan({ text: scopeNames[evidence?.materials.mode || "free"] });
 		if (evidence?.citations.length) meta.createSpan({ text: "引用 " + evidence.citations.length });
+		else if (node.status === "done" && retrievalSummary(evidence)?.fallback) meta.createSpan({ text: "一般知识" });
 		if (node.status !== "done") meta.createSpan({ text: statusLabels[node.status] });
 		else if (mark !== "unmarked") meta.createSpan({ text: UNDERSTANDING_LABELS[mark], cls: "rar-study-map-mark" });
 		const tools = card.createDiv("rar-study-card-tools");

@@ -3136,7 +3136,15 @@ export default class AgentDashboardPlugin extends Plugin {
 		await this.app.workspace.getLeaf("tab").openFile(file,{eState:{line:raw.slice(0,c.at).split("\n").length-1}});
 	}
 	getTopicLearning(): TopicLearningService { return this.topicLearning ||= new TopicLearningService(new TopicSessionStore(new FileSourceStorage(this.readingPluginDirectory()))); }
-	getTopicStudy(): TopicStudyService { return this.topicStudy ||= new TopicStudyService(new TopicStudyStore(new FileSourceStorage(this.readingPluginDirectory())), this.getTopicLearning(), async (scope, q, signal) => searchTopicMaterials(this.app, (await this.inspectPaperLibrary(signal)).papers, scope, q, signal)); }
+	getTopicStudy(): TopicStudyService {
+		return this.topicStudy ||= new TopicStudyService(new TopicStudyStore(new FileSourceStorage(this.readingPluginDirectory())), this.getTopicLearning(),
+			async (scope, _question, signal, query) => {
+				const { papers } = await this.inspectPaperLibrary(signal);
+				const mode = this.settings.knowledgeRetrievalMode;
+				const search = mode === "hybrid" || mode === "rerank" ? this.searchKnowledge.bind(this) : undefined;
+				return searchTopicMaterials(this.app, papers, scope, query, signal, search);
+			});
+	}
 	getTopicExports(): TopicStudyExports { return new TopicStudyExports(this.getTopicStudy(), new FileSourceStorage(this.getActiveVaultRoot()), noteDirectory(this.app)); }
 	async openTopicExport(exportPath: string): Promise<void> {
 		const roots = [TOPIC_EXPORT_ROOT, noteDirectory(this.app) + "/qa/topic-learning"];
