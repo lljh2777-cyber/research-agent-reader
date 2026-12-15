@@ -2,12 +2,12 @@ import { topicScopeControl } from "./topic-scope";
 import { parseMaterials, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { Component, ItemView, MarkdownRenderer, setIcon, type App, type WorkspaceLeaf } from "obsidian";
-import { layoutLearning, LEARNING_MAP } from "../learning/graph";
+import { layoutTopicMap, topicMapNeighbor, type TopicMapNodeLayout } from "../topic-learning/map-layout";
 import { topicAnswerMarkdown } from "../topic-learning/teaching";
 import type { ReadingBackend } from "../reading/types";
 import { TopicStudyController } from "../topic-learning/study-workspace";
 import type { TopicStudyService } from "../topic-learning/study-service";
-import { UNDERSTANDING_LABELS, type TopicUnderstanding, type TopicStudyNode } from "../topic-learning/study";
+import { UNDERSTANDING_LABELS, type TopicStudyNode } from "../topic-learning/study";
 import type { TopicStudyExports } from "../topic-learning/export";
 import { TopicExportModal } from "./topic-export";
 import { topicAnswerSnapshot, type AnswerSnapshot } from "../learning/answer-snapshot";
@@ -32,6 +32,8 @@ export interface TopicStudyHost {
 	openAnswerExcerpt?(answer: AnswerSnapshot): void;
 	openAnswerExcerptBrowser?(): void;
 }
+
+const statusLabels = { done: "讲解已返回", failed: "生成失败", cancelled: "生成已取消", interrupted: "生成中断" };
 
 type TopicSource = Pick<TopicLearningEntry, "origin" | "passage">;
 
@@ -170,7 +172,7 @@ export class TopicStudyPanel {
 		if (c.hasDrafts && !this.expanded) this.button(bar, "清空未发送问题", "clear-drafts", () => c.clearDrafts(), c.busy);
 		if (c.generating) this.button(bar,"取消生成","cancel",()=>c.cancel());
 		const showSide = layout === "side" && this.expanded && !!c.selected;
-		const columns = root.createDiv(showSide ? "rar-study-body" : ""), map = columns.createDiv("rar-study-map-panel");
+		const columns = root.createDiv(showSide ? "rar-study-body is-split" : "rar-study-body"), map = columns.createDiv("rar-study-map-panel");
 		const start = map.createDiv("rar-topic-root");
 		start.createEl("h2", { text: s.session.intent.topic });
 		if (!s.nodes.length) {
@@ -186,41 +188,25 @@ export class TopicStudyPanel {
 		if (c.selected?.status === "done") this.button(bar, "导出学习记录", "export", () => {
 			this.exportModal?.close(); this.exportModal = new TopicExportModal(this.app,this.host.getTopicExports(),c.topicId,c.route,c.ui.selectedId,p=>this.host.openTopicExport(p)); this.exportModal.open();
 		}, c.busy);
-		if (layout === "side" || !this.expanded) {
-			if (showSide) columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
-			this.renderMap(map);
-			if (showSide && c.selected) {
-				const splitter = columns.createDiv({ cls: "rar-study-splitter", attr: { role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "调整导图与问答宽度", "aria-valuemin": "30", "aria-valuemax": "70", "aria-valuenow": String(Math.round(this.mapSplit * 100)) } });
-				let dragging = false;
-				const applySplit = (next: number) => {
-					this.mapSplit = Math.max(0.3, Math.min(0.7, next));
-					columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
-					splitter.setAttribute("aria-valuenow", String(Math.round(this.mapSplit * 100)));
-				};
-				splitter.addEventListener("pointerdown", e => { if (e.button !== 0) return; e.preventDefault(); dragging = true; splitter.setPointerCapture(e.pointerId); });
-				splitter.addEventListener("pointermove", e => { if (!dragging) return; const rect = columns.getBoundingClientRect(); if (rect.width) applySplit((e.clientX - rect.left) / rect.width); });
-				const stopSplit = () => { if (!dragging) return; dragging = false; this.persist(); };
-				splitter.addEventListener("pointerup", stopSplit);
-				splitter.addEventListener("pointercancel", stopSplit);
-				splitter.addEventListener("lostpointercapture", stopSplit);
-				splitter.addEventListener("keydown", e => { if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return; e.preventDefault(); applySplit(this.mapSplit + (e.key === "ArrowLeft" ? -0.04 : 0.04)); this.persist(); });
-				this.renderAnswer(columns.createDiv("rar-study-conversation"), c.selected);
-			}
-			return;
+		if (showSide) columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
+		this.renderMap(map, layout === "inline" && this.expanded ? c.selected : undefined);
+		if (showSide && c.selected) {
+			const splitter = columns.createDiv({ cls: "rar-study-splitter", attr: { role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "调整导图与问答宽度", "aria-valuemin": "30", "aria-valuemax": "70", "aria-valuenow": String(Math.round(this.mapSplit * 100)) } });
+			let dragging = false;
+			const applySplit = (next: number) => {
+				this.mapSplit = Math.max(0.3, Math.min(0.7, next));
+				columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
+				splitter.setAttribute("aria-valuenow", String(Math.round(this.mapSplit * 100)));
+			};
+			splitter.addEventListener("pointerdown", e => { if (e.button !== 0) return; e.preventDefault(); dragging = true; splitter.setPointerCapture(e.pointerId); });
+			splitter.addEventListener("pointermove", e => { if (!dragging) return; const rect = columns.getBoundingClientRect(); if (rect.width) applySplit((e.clientX - rect.left) / rect.width); });
+			const stopSplit = () => { if (!dragging) return; dragging = false; this.persist(); };
+			splitter.addEventListener("pointerup", stopSplit);
+			splitter.addEventListener("pointercancel", stopSplit);
+			splitter.addEventListener("lostpointercapture", stopSplit);
+			splitter.addEventListener("keydown", e => { if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return; e.preventDefault(); applySplit(this.mapSplit + (e.key === "ArrowLeft" ? -0.04 : 0.04)); this.persist(); });
+			this.renderAnswer(columns.createDiv("rar-study-conversation"), c.selected);
 		}
-		const groups = new Map<string | null, TopicStudyNode[]>();
-		for (const n of s.nodes) { const children = groups.get(n.parentId) || []; children.push(n); groups.set(n.parentId,children); }
-		const branch = (parent: HTMLElement, parentId: string | null) => {
-			for (const n of groups.get(parentId) || []) {
-				const row = parent.createDiv("rar-topic-branch"), open = c.ui.selectedId === n.id;
-				row.dataset.studyNode = n.id;
-				const button = this.button(row,n.title,"map-select",()=>this.toggleNode(n.id),c.busy);
-				button.setAttribute("aria-expanded",String(open));
-				if (open) this.renderAnswer(row.createDiv("rar-study-conversation"), n);
-				branch(row,n.id);
-			}
-		};
-		branch(map,null);
 	}
 	private renderScope(root: HTMLElement): void {
 		topicScopeControl(this.app, root, this.materials!, () => this.host.topicPaperChoices(), value => {
@@ -246,7 +232,8 @@ export class TopicStudyPanel {
 		heading.createEl("h3", { text: node.title, attr: { tabindex: "-1" } });
 		this.button(heading, "收起问答", "close-answer", () => this.toggleNode(node.id), c.busy);
 		article.createEl("p", { text: "问题：" + node.question, cls: "rar-study-question" });
-		const labels = { done: "讲解已返回", failed: "生成失败", cancelled: "生成已取消", interrupted: "请求未完成／已中断" };
+		const labels = statusLabels;
+		let content: HTMLElement | undefined;
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
 		article.createEl("p", { text: labels[node.status] + " · " + scopeNames[evidence?.materials.mode || "free"], cls: "rar-study-muted" });
 		if (evidence?.citations?.length) {
@@ -257,8 +244,9 @@ export class TopicStudyPanel {
 			}
 		}
 		if (node.status === "done") {
-			const content = article.createDiv("rar-study-answer"), serial = this.renderId;
-			try { void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), content, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) content.setText(node.content); }); }
+			const serial = this.renderId;
+			content = article.createDiv("rar-study-answer");
+			try { void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), content, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) content?.setText(node.content); }); }
 			catch { content.setText(node.content); }
 		} else {
 			article.createEl("p", { text: node.attempts[node.attempts.length - 1].result?.error || "没有已提交的返回正文，重载不会自动重发请求。" });
@@ -278,8 +266,8 @@ export class TopicStudyPanel {
 			try { this.host.openAnswerExcerpt!(excerptAnswer!); } catch (e) { c.message = String(e); this.render(); }
 		}, c.busy);
 		const understanding = article.createDiv("rar-study-tools");
-		for (const state of ["understood","revisit"] as const) {
-			const mark = this.button(understanding, UNDERSTANDING_LABELS[state], state, () => { void c.mark(state); }, c.busy);
+		for (const state of ["understood", "revisit", "question"] as const) {
+			const mark = this.button(understanding, UNDERSTANDING_LABELS[state], state, () => { void c.mark(node.understanding?.state === state ? "unmarked" : state); }, c.busy);
 			mark.setAttribute("aria-pressed", String(node.understanding?.state === state));
 		}
 		const { passage } = this.navigation.source();
@@ -291,48 +279,188 @@ export class TopicStudyPanel {
 		const input = field.createEl("textarea", { attr: { placeholder: "写下想继续探讨的问题…", rows: "3", maxlength: "2000", "aria-label": "主题追问" } }); input.value = c.ui.drafts[node.id] || ""; input.disabled = c.busy;
 		const actions = article.createDiv("rar-study-tools"), last = c.study!.graph.branches.find(b => b.id === node.branchId)?.nodeIds.slice(-1)[0];
 		this.renderScope(actions);
-		const ask = (newBranch: boolean) => this.generate({ kind: "ask", parentId: node.id, question: input.value, newBranch });
-		const follow = this.button(actions, node.branchId ? "继续此支线" : "提出支线问题", "ask", () => ask(false), c.busy || !this.modelReady || !input.value.trim() || Boolean(node.branchId && last !== node.id));
-		const fork = node.branchId ? this.button(actions, "从这里另开支线", "fork", () => ask(true), c.busy || !this.modelReady || !input.value.trim()) : undefined;
-		input.oninput = () => { c.ui.drafts[node.id] = input.value; follow.disabled = c.busy || !this.modelReady || !input.value.trim() || Boolean(node.branchId && last !== node.id); if (fork) fork.disabled = c.busy || !this.modelReady || !input.value.trim(); this.persist(); };
+		const newBranch = Boolean(node.branchId && last !== node.id);
+		const disabled = () => c.busy || !this.modelReady || !input.value.trim();
+		const follow = this.button(actions, "追问", "ask", () => this.generate({
+			kind: "ask", parentId: node.id, question: input.value, newBranch,
+		}), disabled());
+		follow.addClass("mod-cta");
+		const updateDraft = () => {
+			c.ui.drafts[node.id] = input.value;
+			follow.disabled = disabled();
+			this.persist();
+		};
+		input.oninput = updateDraft;
+		input.onkeydown = event => {
+			if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || event.isComposing || follow.disabled) return;
+			event.preventDefault();
+			follow.click();
+		};
+		if (content && !c.busy) this.selectionAsk(content, input, updateDraft);
 	}
-	private renderMap(root: HTMLElement): void {
-		const c = this.controller, s = c.study!;
-		const actions = root.createDiv("rar-study-map-tools");
-		const zoomBy = (step: number) => { c.ui.zoom = Math.max(0.4, Math.min(1.5, Math.round(c.ui.zoom * 10 + step) / 10)); this.render(); this.persist(); };
-		this.button(actions, "缩小", "zoom-out", () => zoomBy(-1), c.ui.zoom <= 0.4);
-		actions.createSpan({ text: Math.round(c.ui.zoom * 100) + "%" });
-		this.button(actions, "放大", "zoom-in", () => zoomBy(1), c.ui.zoom >= 1.5);
-		this.button(actions, "定位当前", "focus-map", () => { this.focusMap = true; c.select(c.ui.selectedId); }, c.busy || !c.selected);
-		const viewport = root.createDiv("rar-study-map-scroll"); viewport.tabIndex = 0; viewport.setAttribute("aria-label", "学习导图，可滚动，点击节点回看对话");
-		const layout = layoutLearning({ ...s.graph, collapsed: c.ui.collapsed }), extent = viewport.createDiv("rar-study-map-extent"), canvas = extent.createDiv("rar-study-map-canvas");
-		extent.style.width = layout.width * c.ui.zoom + "px"; extent.style.height = layout.height * c.ui.zoom + "px"; canvas.style.width = layout.width + "px"; canvas.style.height = layout.height + "px"; canvas.style.transform = `scale(${c.ui.zoom})`;
-		const svg = this.contentEl.doc.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("width", String(layout.width)); svg.setAttribute("height", String(layout.height)); canvas.appendChild(svg);
-		const positions = new Map(layout.nodes.map(n => [n.id, n]));
-		for (const point of layout.nodes) {
-			const node = s.nodes.find(n => n.id === point.id)!, parent = positions.get(node.parentId || "");
-			if (parent) {
-				const line = this.contentEl.doc.createElementNS(svg.namespaceURI, "path");
-				if (parent.x === point.x) {
-					line.setAttribute("d", `M ${point.x + LEARNING_MAP.width / 2} ${parent.y + LEARNING_MAP.height} V ${point.y}`);
-				} else {
-					const right = parent.x + LEARNING_MAP.width, middle = (right + point.x) / 2;
-					const fromY = parent.y + LEARNING_MAP.height / 2, toY = point.y + LEARNING_MAP.height / 2;
-					line.setAttribute("d", `M ${right} ${fromY} C ${middle} ${fromY} ${middle} ${toY} ${point.x} ${toY}`);
-				}
-				svg.appendChild(line);
-			}
-			const card = canvas.createDiv("rar-study-map-node"); card.style.left = point.x + "px"; card.style.top = point.y + "px"; card.dataset.studyNode = node.id; card.dataset.understanding = node.understanding?.state || "unmarked";
-			const b = this.button(card, node.title, "map-select", () => this.toggleNode(node.id), c.busy);
-			b.setAttribute("aria-expanded", String(this.expanded && c.ui.selectedId === node.id));
-			b.title = node.title;
-			card.createSpan({ text: (node.branchId ? "支线" : "主线") + " · " + (node.status === "done" ? "自评：" + UNDERSTANDING_LABELS[node.understanding?.state || "unmarked"] : "未完成"), cls: "rar-study-muted" });
-			if (node.branchId) this.button(card, c.ui.collapsed.includes(node.branchId) ? `展开支线（其余 ${point.hiddenCount} 轮）` : "折叠支线", "collapse", () => c.toggle(node.branchId!), c.busy);
+	private selectionAsk(content: HTMLElement, input: HTMLTextAreaElement, updateDraft: () => void): void {
+		const doc = this.contentEl.doc, article = content.parentElement!;
+		let phrase = "";
+		const button = this.button(article, "追问此句", "selection-ask", () => {
+			if (!phrase) return;
+			input.value = `请进一步解释「${phrase}」：`;
+			updateDraft();
+			button.hidden = true;
+			doc.getSelection()?.removeAllRanges();
+			input.focus();
+			input.setSelectionRange(input.value.length, input.value.length);
+		});
+		button.hidden = true;
+		button.onmousedown = event => event.preventDefault();
+		const show = () => {
+			const selection = doc.getSelection();
+			button.hidden = true;
+			phrase = "";
+			if (!selection?.rangeCount || selection.isCollapsed ||
+				!content.contains(selection.anchorNode) || !content.contains(selection.focusNode)) return;
+			const text = selection.toString().trim();
+			if (text.length < 2 || text.length > 300) return;
+			phrase = text;
+			const range = selection.getRangeAt(0).getBoundingClientRect(), bounds = article.getBoundingClientRect();
+			// Selection rectangles include canvas zoom, absolute offsets use unscaled pixels.
+			const scale = bounds.width / article.offsetWidth || 1;
+			button.hidden = false;
+			const left = (range.left - bounds.left) / scale;
+			button.style.left = Math.max(0, Math.min(left, article.clientWidth - button.offsetWidth)) + "px";
+			button.style.top = Math.max(0, (range.top - bounds.top) / scale - button.offsetHeight - 4) + "px";
+		};
+		content.addEventListener("mouseup", show);
+		content.addEventListener("keyup", show);
+		this.renderer?.registerDomEvent?.(doc, "selectionchange", show);
+	}
+	private renderCard(canvas: HTMLElement, node: TopicStudyNode, point: TopicMapNodeLayout, inline: boolean): HTMLElement {
+		const c = this.controller, card = canvas.createDiv("rar-study-map-node");
+		card.dataset.studyNode = node.id;
+		const mark = node.understanding?.state || "unmarked";
+		card.dataset.understanding = mark;
+		card.style.width = point.width + "px";
+		if (!inline) card.style.height = point.height + "px";
+		const title = this.button(card, node.title, "map-select", () => this.toggleNode(node.id), c.busy);
+		title.title = node.title;
+		title.setAttribute("aria-expanded", String(this.expanded && c.ui.selectedId === node.id));
+		title.setAttribute("aria-current", String(c.ui.selectedId === node.id));
+		const evidence = node.attempts.slice(-1)[0]?.evidence;
+		const meta = card.createDiv("rar-study-map-meta");
+		meta.createSpan({ text: scopeNames[evidence?.materials.mode || "free"] });
+		if (evidence?.citations.length) meta.createSpan({ text: "引用 " + evidence.citations.length });
+		if (node.status !== "done") meta.createSpan({ text: statusLabels[node.status] });
+		else if (mark !== "unmarked") meta.createSpan({ text: UNDERSTANDING_LABELS[mark], cls: "rar-study-map-mark" });
+		const tools = card.createDiv("rar-study-card-tools");
+		if (point.hasChildren) {
+			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => c.toggle(node.id), c.busy);
+			fold.setAttribute("aria-expanded", String(!point.hiddenCount));
 		}
-		viewport.scrollLeft = c.ui.mapX; viewport.scrollTop = c.ui.mapY;
+		if (node.status === "done") this.button(tools, "+ 追问", "quick-ask", () => {
+			this.expanded = true;
+			c.select(node.id);
+			this.contentEl.querySelector<HTMLTextAreaElement>(".rar-study-field textarea")?.focus();
+		}, c.busy);
+		if (inline) {
+			card.addClass("is-inline-expanded");
+			this.renderAnswer(card.createDiv("rar-study-conversation"), node);
+		}
+		return card;
+	}
+	private renderMap(root: HTMLElement, inline?: TopicStudyNode): void {
+		const c = this.controller, s = c.study!, doc = this.contentEl.doc;
+		const actions = root.createDiv("rar-study-map-tools");
+		const viewport = root.createDiv("rar-study-map-scroll");
+		viewport.tabIndex = 0;
+		viewport.setAttribute("aria-label", "学习导图，可拖动或用方向键切换节点");
+		const extent = viewport.createDiv("rar-study-map-extent"), canvas = extent.createDiv("rar-study-map-canvas");
+		const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+		svg.setAttribute("aria-hidden", "true");
+		canvas.appendChild(svg);
+
+		const expanded = inline ? { nodeId: inline.id, width: 580, height: 600 } : undefined;
+		const calculate = () => layoutTopicMap(s.nodes, s.graph, { collapsed: c.ui.collapsed, expanded });
+		let layout = calculate();
+		const byId = new Map(s.nodes.map(n => [n.id, n]));
+		const paths = layout.edges.map(() => svg.appendChild(doc.createElementNS("http://www.w3.org/2000/svg", "path")));
+		const cards = new Map(layout.nodes.map(point => [
+			point.id, this.renderCard(canvas, byId.get(point.id)!, point, inline?.id === point.id),
+		]));
+
+		const zoomOut = this.button(actions, "缩小", "zoom-out", () => zoomBy(-0.1));
+		const percent = actions.createSpan();
+		const zoomIn = this.button(actions, "放大", "zoom-in", () => zoomBy(0.1));
+		const scale = () => {
+			extent.style.width = layout.width * c.ui.zoom + "px";
+			extent.style.height = layout.height * c.ui.zoom + "px";
+			canvas.style.transform = `translate(-50%, -50%) scale(${c.ui.zoom})`;
+			percent.setText(Math.round(c.ui.zoom * 100) + "%");
+			zoomOut.disabled = c.ui.zoom <= 0.4;
+			zoomIn.disabled = c.ui.zoom >= 1.5;
+		};
+		const position = () => {
+			canvas.style.width = layout.width + "px";
+			canvas.style.height = layout.height + "px";
+			svg.setAttribute("width", String(layout.width));
+			svg.setAttribute("height", String(layout.height));
+			layout.nodes.forEach(point => {
+				const card = cards.get(point.id)!;
+				card.style.left = point.x + "px";
+				card.style.top = point.y + "px";
+			});
+			layout.edges.forEach(({ fromX, fromY, toX, toY, vertical }, i) => {
+				const middle = (fromX + toX) / 2;
+				const segment = vertical ? `V ${toY}` : `C ${middle} ${fromY} ${middle} ${toY} ${toX} ${toY}`;
+				paths[i].setAttribute("d", `M ${fromX} ${fromY} ${segment}`);
+			});
+			scale();
+		};
+		position();
+		const saveScroll = () => {
+			c.ui.mapX = viewport.scrollLeft;
+			c.ui.mapY = viewport.scrollTop;
+			this.persist();
+		};
+		const zoomBy = (step: number, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) => {
+			const previous = c.ui.zoom;
+			const bounds = canvas.getBoundingClientRect(), view = viewport.getBoundingClientRect();
+			c.ui.zoom = Math.min(1.5, Math.max(0.4, Math.round((previous + step) * 100) / 100));
+			if (previous === c.ui.zoom) return;
+			scale();
+			const ratio = c.ui.zoom / previous;
+			viewport.scrollLeft = (view.left + x - bounds.left) * ratio - x;
+			viewport.scrollTop = (view.top + y - bounds.top) * ratio - y;
+			saveScroll();
+		};
+		this.button(actions, "适应全图", "fit-map", () => {
+			const { clientWidth, clientHeight } = viewport;
+			if (!clientWidth || !clientHeight) return;
+			c.ui.zoom = Math.max(0.4, Math.min(1.2, clientWidth / layout.width, clientHeight / layout.height));
+			scale();
+			viewport.scrollLeft = Math.max(0, (layout.width * c.ui.zoom - viewport.clientWidth) / 2);
+			viewport.scrollTop = Math.max(0, (layout.height * c.ui.zoom - viewport.clientHeight) / 2);
+			saveScroll();
+		});
+		this.button(actions, "定位当前", "focus-map", () => { this.focusMap = true; c.select(c.ui.selectedId); }, c.busy || !c.selected);
+		viewport.addEventListener("wheel", event => {
+			if (!(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+			event.preventDefault();
+			const rect = viewport.getBoundingClientRect();
+			zoomBy(event.deltaY < 0 ? 0.1 : -0.1, event.clientX - rect.left, event.clientY - rect.top);
+		}, { passive: false });
+		viewport.addEventListener("keydown", event => {
+			const key = event.key, target = event.target as HTMLElement;
+			if (c.busy || event.defaultPrevented || target.closest("input, textarea, select, .rar-study-conversation")) return;
+			if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "ArrowUp" && key !== "ArrowDown") return;
+			const current = target.closest<HTMLElement>("[data-study-node]")?.dataset.studyNode || c.ui.selectedId;
+			const next = topicMapNeighbor(layout, s.nodes, current, key);
+			event.preventDefault();
+			if (!next) return;
+			c.select(next);
+			this.contentEl.querySelector<HTMLButtonElement>(`[data-study-node="${next}"] > [data-study-action="map-select"]`)?.focus();
+		});
 		let pan: { id: number; x: number; y: number; left: number; top: number } | undefined;
 		viewport.addEventListener("pointerdown", event => {
-			if (event.button !== 0 || (event.target instanceof Element && event.target.closest("button, a, input, select, textarea"))) return;
+			if (event.button !== 0 || ((event.target as HTMLElement).closest("button, a, input, select, textarea, .rar-study-conversation"))) return;
 			pan = { id: event.pointerId, x: event.clientX, y: event.clientY, left: viewport.scrollLeft, top: viewport.scrollTop };
 			viewport.classList.add("is-panning");
 			viewport.setPointerCapture(event.pointerId);
@@ -350,15 +478,44 @@ export class TopicStudyPanel {
 		viewport.addEventListener("pointerup", stopPan);
 		viewport.addEventListener("pointercancel", stopPan);
 		viewport.addEventListener("lostpointercapture", () => { pan = undefined; viewport.classList.remove("is-panning"); });
-		const selected = positions.get(c.ui.selectedId);
+
+		if (expanded) {
+			const card = cards.get(expanded.nodeId)!;
+			// The card has a natural height and a fixed width. Only move cards and
+			// paths on resize, so Markdown, selection and focused controls survive.
+			const measure = () => {
+				const height = card.offsetHeight;
+				if (!(height > 0) || height === expanded.height) return;
+				expanded.height = height;
+				layout = calculate();
+				position();
+			};
+			measure();
+			const win = doc.defaultView;
+			if (win) {
+				let frame = 0;
+				const schedule = () => {
+					if (!frame) frame = win.requestAnimationFrame(() => { frame = 0; measure(); });
+				};
+				const observer = new win.ResizeObserver(schedule);
+				observer.observe(card);
+				this.renderer!.register(() => { observer.disconnect(); win.cancelAnimationFrame(frame); });
+			}
+		}
+		viewport.scrollLeft = c.ui.mapX;
+		viewport.scrollTop = c.ui.mapY;
+		const selected = layout.nodes.find(n => n.id === c.ui.selectedId);
 		if (selected && (this.focusMap || this.mapSelection !== undefined && this.mapSelection !== c.ui.selectedId)) {
-			const x = selected.x * c.ui.zoom, y = selected.y * c.ui.zoom, width = LEARNING_MAP.width * c.ui.zoom, height = LEARNING_MAP.height * c.ui.zoom;
-			if (this.focusMap || x < viewport.scrollLeft || x + width > viewport.scrollLeft + viewport.clientWidth) viewport.scrollLeft = Math.max(0, x - (viewport.clientWidth - width) / 2);
-			if (this.focusMap || y < viewport.scrollTop || y + height > viewport.scrollTop + viewport.clientHeight) viewport.scrollTop = Math.max(0, y - (viewport.clientHeight - height) / 2);
+			const x = selected.x * c.ui.zoom, y = selected.y * c.ui.zoom;
+			const width = selected.width * c.ui.zoom, height = selected.height * c.ui.zoom;
+			if (this.focusMap || x < viewport.scrollLeft || x + width > viewport.scrollLeft + viewport.clientWidth)
+				viewport.scrollLeft = Math.max(0, x - Math.max(12, (viewport.clientWidth - width) / 2));
+			if (this.focusMap || y < viewport.scrollTop || y + height > viewport.scrollTop + viewport.clientHeight)
+				viewport.scrollTop = Math.max(0, y - Math.max(12, (viewport.clientHeight - height) / 2));
 			c.ui.mapX = viewport.scrollLeft; c.ui.mapY = viewport.scrollTop;
 		}
 		this.mapSelection = c.ui.selectedId; this.focusMap = false;
-		viewport.onscroll = () => { c.ui.mapX = viewport.scrollLeft; c.ui.mapY = viewport.scrollTop; this.persist(); };
+		viewport.onscroll = saveScroll;
 	}
 }
 

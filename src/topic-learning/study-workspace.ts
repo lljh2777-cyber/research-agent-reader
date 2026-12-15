@@ -51,6 +51,7 @@ export class TopicStudyController {
 		if (h.pending.length) this.message = `${h.pending.length} 次未完成保存已保留，未作为当前结果。`;
 		if (!h.study.nodes.some(n => n.id === this.ui.selectedId)) this.ui.selectedId = h.study.graph.mainIds.slice(-1)[0] || "";
 		if (!h.study.graph.mainIds.includes(this.ui.mainFocusId)) this.ui.mainFocusId = h.study.graph.mainIds.slice(-1)[0] || "";
+		if (this.ui.selectedId) this.reveal(this.ui.selectedId);
 	}
 	async open(topicId: string, route: string): Promise<void> {
 		if (this.busy || this.closed) return;
@@ -63,12 +64,35 @@ export class TopicStudyController {
 		this.reveal(id);
 		this.ui.selectedId = id; if (!this.selected?.branchId) this.ui.mainFocusId = id; this.notify();
 	}
+	private mapAncestors(id: string) {
+		const path = learningAncestors(this.study!.nodes, id);
+		let start = path.length - 1;
+		while (start > 0 && path[start].branchId) start--;
+		return path.slice(start, -1);
+	}
 	private reveal(id: string): void {
-		const visibleBranches = new Set(learningAncestors(this.study!.nodes, id).map(node => node.branchId));
-		this.ui.collapsed = this.ui.collapsed.filter(branch => !visibleBranches.has(branch));
+		const ancestors = new Set(this.mapAncestors(id).flatMap(n => [n.id, n.branchId]));
+		this.ui.collapsed = this.ui.collapsed.filter(key => !ancestors.has(key));
 	}
 	returnToMain(): void { this.select(this.ui.mainFocusId || this.study?.graph.mainIds.slice(-1)[0] || ""); }
-	toggle(branchId: string): void { if (this.busy) return; this.ui.collapsed = this.ui.collapsed.includes(branchId) ? this.ui.collapsed.filter(id => id !== branchId) : [...this.ui.collapsed, branchId]; this.notify(); }
+	toggle(id: string): void {
+		if (this.busy || !this.study) return;
+		const { nodes, graph } = this.study;
+		const branch = graph.branches.find(b => b.id === id || b.nodeIds[0] === id);
+		const root = branch?.nodeIds[0] ?? id;
+		const remaining = this.ui.collapsed.filter(key => key !== root && key !== branch?.id);
+		if (remaining.length !== this.ui.collapsed.length) {
+			this.ui.collapsed = remaining;
+		} else {
+			if (!nodes.some(n => n.parentId === root && n.branchId)) return;
+			this.ui.collapsed.push(id);
+			if (this.selected && this.mapAncestors(this.ui.selectedId).some(n => n.id === root)) {
+				this.ui.selectedId = root;
+				if (graph.mainIds.includes(root)) this.ui.mainFocusId = root;
+			}
+		}
+		this.notify();
+	}
 	clearDrafts(): void { if (!this.busy) { this.ui.drafts = {}; this.notify(); } }
 	async mark(state: TopicUnderstanding): Promise<void> {
 		if (this.busy || this.closed || !this.study || !this.selected) return;
