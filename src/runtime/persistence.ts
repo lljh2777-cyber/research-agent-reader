@@ -198,7 +198,9 @@ export function sanitizeSettingsForStorage(settings: DashboardSettings): Dashboa
 			delete sanitized[key];
 		}
 	});
-	sanitized.topicDefaultProfileId = normalizeTopicDefaultProfileId(settings.topicDefaultProfileId);
+	if (Object.prototype.hasOwnProperty.call(settings, "topicDefaultProfileId")) {
+		sanitized.topicDefaultProfileId = normalizeTopicDefaultProfileId(settings.topicDefaultProfileId);
+	}
 	sanitized.providerProfiles = Array.isArray(settings.providerProfiles)
 		? settings.providerProfiles.slice(0, 20).map((profile) => normalizeProviderProfile(profile))
 		: [];
@@ -290,7 +292,7 @@ export class DashboardPersistence {
 	async load(): Promise<DashboardStoredData> {
 		const loaded = await this.options.load();
 		const data = asRecord(loaded) as DashboardStoredData;
-		if (!data.settings) return data;
+		if (!data.settings || !Object.prototype.hasOwnProperty.call(data.settings, "topicDefaultProfileId")) return data;
 		return { ...data, settings: { ...data.settings, topicDefaultProfileId: normalizeTopicDefaultProfileId(data.settings.topicDefaultProfileId) } };
 	}
 

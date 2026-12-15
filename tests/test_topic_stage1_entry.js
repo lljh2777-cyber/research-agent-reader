@@ -178,6 +178,9 @@ async function citationsAndSettings(plugin, opened, md) {
 		getState: () => ({ settings: plugin.settings, taskRuns: [], querySessions: [], activeQuerySessionId: "", latestLintReport: null }) });
 	plugin.saveSettings = () => persistence.save();
 	assert.equal(plugin.getTopicDefaultProfileId(), "");
+	await plugin.saveSettings();
+	assert.equal(Object.hasOwn(saved.settings, "topicDefaultProfileId"), false);
+	assert.equal(Object.hasOwn((await persistence.load()).settings, "topicDefaultProfileId"), false);
 	await plugin.setTopicDefaultProfileId("x".repeat(240));
 	assert.equal((await persistence.load()).settings.topicDefaultProfileId.length, 200);
 	saved.settings.topicDefaultProfileId = { invalid: true };
