@@ -126,6 +126,39 @@ async function run(f,action,complete){const s=await f.get();await f.service.gene
   const reopened=await (new TopicStudyService(store,topics)).get(id,route);
   assert.equal(reopened.nodes[1].parentId,parent.id);assert.deepEqual(reopened.nodes[0].attempts[0].evidence.citations,[quote]);assert.equal(reopened.nodes[1].attempts[0].evidence.materials.mode,'free');
  }
+ // Excerpt numbers are local to each turn. Only PDFs carry a page number.
+ {
+  const storage = io(), topics = new TopicLearningService(new TopicSessionStore(storage));
+  const selected = { mode: 'selected', papers: ['file:A.pdf', 'file:B.pdf', 'file:Notes.md'] };
+  const first = await topics.createMap('比较两篇报告', selected);
+  const a = { source: 'A.pdf', title: 'A', kind: '论文原文', digest: 'a'.repeat(64), at: 0, page: 7, text: 'A result' };
+  const b = { source: 'B.pdf', title: 'B', kind: '论文原文', digest: 'b'.repeat(64), at: 0, page: 3, text: 'B result' };
+  const note = { source: 'Notes.md', title: 'Notes', kind: '知识笔记', digest: 'c'.repeat(64), at: 15, text: 'Note' };
+  const followUp = '先说明第二篇';
+  const service = new TopicStudyService(new TopicStudyStore(storage), topics,
+   async (_, question) => question === followUp ? [b, a] : [a, note, b]);
+  const id = first.session.id, route = await service.start(id, first.digest);
+  const requests = [];
+  const capture = () => backend(async request => {
+   requests.push(JSON.parse(request.prompt).excerpts);
+   return answer;
+  });
+  const initial = await service.get(id, route);
+  await service.generate(id, route, initial.head, { kind: 'next' }, capture);
+  const study = await service.get(id, route);
+  await service.generate(id, route, study.head, { kind: 'ask', parentId: study.nodes[0].id, question: followUp, newBranch: true }, capture);
+  assert.deepEqual(requests, [
+   [
+    { number: 1, kind: '论文原文', title: 'A', page: 7, text: 'A result' },
+    { number: 2, kind: '知识笔记', title: 'Notes', text: 'Note' },
+    { number: 3, kind: '论文原文', title: 'B', page: 3, text: 'B result' },
+   ],
+   [
+    { number: 1, kind: '论文原文', title: 'B', page: 3, text: 'B result' },
+    { number: 2, kind: '论文原文', title: 'A', page: 7, text: 'A result' },
+   ],
+  ]);
+ }
  // A long branch keeps the originating unit and recent ancestors; siblings stay excluded.
  {
   const f=await fixture();let s=await run(f,{kind:'next'}),main=s.nodes[0].id,parent=main;
