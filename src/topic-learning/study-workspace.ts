@@ -75,6 +75,35 @@ export class TopicStudyController {
 		this.ui.collapsed = this.ui.collapsed.filter(key => !ancestors.has(key));
 	}
 	returnToMain(): void { this.select(this.ui.mainFocusId || this.study?.graph.mainIds.slice(-1)[0] || ""); }
+	get collapsibleIds(): string[] {
+		const nodes = this.study?.nodes;
+		if (!nodes?.length) return [];
+		const parents = new Set<string>();
+		for (const n of nodes) if (n.parentId && n.branchId) parents.add(n.parentId);
+		return nodes.filter(n => parents.has(n.id)).map(n => n.id);
+	}
+	setAllCollapsed(collapse: boolean): void {
+		if (this.busy || !this.study) return;
+		if (!collapse) {
+			if (!this.ui.collapsed.length) return;
+			this.ui.collapsed = [];
+			this.notify();
+			return;
+		}
+		const { nodes, graph } = this.study;
+		const mainCollapsible = this.collapsibleIds.filter(id => !nodes.find(n => n.id === id)?.branchId);
+		const targets = mainCollapsible.length ? mainCollapsible : this.collapsibleIds;
+		if (!targets.length) return;
+		if (this.selected?.branchId) {
+			const root = this.mapAncestors(this.ui.selectedId)[0]?.id;
+			if (root) {
+				this.ui.selectedId = root;
+				if (graph.mainIds.includes(root)) this.ui.mainFocusId = root;
+			}
+		}
+		this.ui.collapsed = [...new Set([...this.ui.collapsed, ...targets])];
+		this.notify();
+	}
 	toggle(id: string): void {
 		if (this.busy || !this.study) return;
 		const { nodes, graph } = this.study;

@@ -128,6 +128,11 @@ function folds() {
 	c.toggle("alpha"); assert(!c.ui.collapsed.includes("a"));
 	c.toggle("main"); c.select("other");
 	assert.deepEqual(c.ui.collapsed, ["gamma", "main"]);
+	c.setAllCollapsed(true);
+	assert.deepEqual(c.ui.collapsed, ["gamma", "main", "second"]);
+	assert.equal(c.ui.selectedId, "second");
+	c.setAllCollapsed(false);
+	assert.deepEqual(c.ui.collapsed, []);
 }
 
 class Element {
@@ -158,7 +163,7 @@ class Element {
 	action(name) { return this.tree.find(el => el.attrs["data-study-action"] === name); }
 	closest(selector) {
 		for (const part of selector.split(", ")) {
-			if (part === this.tag || this.classes.has(part.slice(1)) || part === "[data-study-node]" && this.dataset.studyNode) return this;
+			if (part === this.tag || (part.startsWith(".") && this.classes.has(part.slice(1))) || part === "[data-study-node]" && this.dataset.studyNode) return this;
 		}
 		return this.parentElement?.closest(selector);
 	}
@@ -236,17 +241,29 @@ async function interactions() {
 		assert.equal(root.byClass(group).parentElement, toolbar);
 	}
 	assert.deepEqual(root.byClass("rar-study-map-panel").children, [viewport()]);
-	for (const action of ["back-topics", "layout-inline", "layout-side", "zoom-in", "zoom-out", "focus-map"]) {
+	for (const action of ["back-topics", "layout-inline", "layout-side", "zoom-in", "zoom-out", "focus-map", "toggle-folds"]) {
 		assert(toolbar.action(action).attrs["aria-label"], action);
 	}
+	assert.equal(toolbar.byClass("rar-study-map-stat").text, `${study.nodes.length} 节点`);
 	assert.equal(toolbar.byClass("rar-study-map-help").attrs.tabindex, "0");
 	assert.match(card("main").textContent, /选定文献引用 1/);
 	assert.equal(card("main").action("map-select").title, study.nodes[0].title);
+	assert.equal(card("main").dataset.nodeRole, "main");
+	assert.equal(card("a").dataset.nodeRole, "branch");
 	assert.match(card("third").textContent, /生成失败/);
+	assert.equal(card("third").dataset.status, "failed");
+	assert(card("third").action("quick-retry"));
 	assert(!card("third").action("quick-ask")); assert(!card("tail").action("collapse"));
 	card("a").action("collapse").click(); assert(!card("c"));
+	assert.equal(card("a").dataset.collapsed, "true");
 	assert.equal(card("a").action("collapse").text, "展开 (+3)");
 	card("a").action("collapse").click(); assert(card("c"));
+	assert.equal(card("a").dataset.collapsed, undefined);
+	assert(card("b").fire("click", { target: card("b") }) === false);
+	assert.equal(c.ui.selectedId, "b");
+	assert(card("b").classes.has("is-inline-expanded"));
+	card("b").action("map-select").click();
+	assert(!root.byClass("is-inline-expanded"));
 	for (const [id, fork, key] of [["main", false, null], ["c", false, "metaKey"], ["a", true, "ctrlKey"]]) {
 		card(id).action("quick-ask").click();
 		assert.equal(c.ui.selectedId, id);
@@ -385,6 +402,58 @@ async function interactions() {
 	assert.equal(card("main").style.maxHeight, undefined);
 	root.action("close-answer").click();
 	assert.equal(c.ui.zoom, 1.2);
+	// Review pill cycling and attached passage ref split on single-node study.
+	single.nodes[0].understanding = { state: "revisit" };
+	panel.render();
+	assert.equal(root.action("cycle-review").text, "待复习 1");
+	root.action("cycle-review").click();
+	assert.equal(c.ui.selectedId, "main");
+	assert(card("main").classes.has("is-inline-expanded"));
+	assert(root.byClass("rar-study-passage-ref"));
+	root.action("close-answer").click();
+	// Active lineage highlighting, breadcrumbs, fold-all, and keyboard shortcuts on multi-unit map.
+	c.study = study;
+	c.ui.collapsed = [];
+	c.ui.selectedId = "main";
+	c.ui.mainFocusId = "main";
+	panel.render();
+	card("c").action("map-select").click();
+	assert.equal(card("main").dataset.lineage, "ancestor");
+	assert.equal(card("a").dataset.lineage, "ancestor");
+	assert.equal(card("b").dataset.lineage, "ancestor");
+	assert.equal(card("parallel").dataset.lineage, undefined);
+	const svgPaths = root.byClass("rar-study-map-canvas").children.find(el => el.tag === "svg").children;
+	assert.equal(svgPaths.filter(p => (p.attrs.class || "").includes("is-active")).length, 3);
+	assert.equal(svgPaths.filter(p => (p.attrs.class || "").includes("is-vertical")).length, 2);
+	const crumbs = card("c").tree.filter(el => el.attrs["data-study-action"] === "breadcrumb");
+	assert.deepEqual(crumbs.map(el => el.text), ["标题 main", "标题 a", "标题 b"]);
+	crumbs[1].click();
+	assert.equal(c.ui.selectedId, "a");
+	assert(card("a").classes.has("is-inline-expanded"));
+	assert(viewport().fire("keydown", { key: "Escape" }));
+	assert(!root.byClass("is-inline-expanded"));
+	assert(viewport().fire("keydown", { key: "Enter", target: viewport() }));
+	assert(card("a").classes.has("is-inline-expanded"));
+	viewport().clientWidth = parseFloat(root.byClass("rar-study-map-canvas").style.width) * 0.72;
+	viewport().clientHeight = 6000;
+	assert(viewport().fire("keydown", { key: "f" }));
+	assert(Math.abs(c.ui.zoom - 0.72) < 1e-6);
+	assert(viewport().fire("keydown", { key: "0" }));
+	assert.equal(c.ui.zoom, 1);
+	assert(viewport().fire("keydown", { key: "+" }));
+	assert.equal(c.ui.zoom, 1.1);
+	assert(viewport().fire("keydown", { key: "-" }));
+	assert.equal(c.ui.zoom, 1);
+	assert(viewport().fire("keydown", { key: "Home" }));
+	assert.equal(c.ui.selectedId, "main");
+	assert.equal(doc.activeElement, card("main").action("map-select"));
+	root.action("toggle-folds").click();
+	assert(!card("a"));
+	assert(!card("other"));
+	assert.equal(root.action("toggle-folds").attrs["aria-label"], "展开全部支线");
+	root.action("toggle-folds").click();
+	assert(card("c"));
+	assert(card("other"));
 	panel.dispose();
 	assert(!doc.events.selectionchange);
 }
