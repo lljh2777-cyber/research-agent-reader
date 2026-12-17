@@ -2,18 +2,34 @@ import { topicScopeControl } from "./topic-scope";
 import { parseMaterials, retrievalSummary, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { learningAncestors } from "../learning/graph";
-import { Component, ItemView, MarkdownRenderer, setIcon, type App, type WorkspaceLeaf } from "obsidian";
+import { readingWebLinks } from "../reading/web";
+import { safeLearningMarkdown } from "../learning/presentation";
+import { Component, ItemView, MarkdownRenderer, Modal, setIcon, type App, type WorkspaceLeaf } from "obsidian";
 import { layoutTopicMap, topicMapNeighbor, type TopicMapNodeLayout } from "../topic-learning/map-layout";
-import { topicAnswerMarkdown } from "../topic-learning/teaching";
+import { parseStreamingTopicTeaching, topicAnswerMarkdown } from "../topic-learning/teaching";
 import type { ReadingBackend } from "../reading/types";
 import { TopicStudyController } from "../topic-learning/study-workspace";
-import type { TopicStudyService } from "../topic-learning/study-service";
-import { UNDERSTANDING_LABELS, type TopicStudyNode } from "../topic-learning/study";
+import type { TopicGenerateAction, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "../topic-learning/study-service";
+import { STUDY_PROMPT_VERSION, UNDERSTANDING_LABELS, type TopicStudyNode } from "../topic-learning/study";
 import type { TopicStudyExports } from "../topic-learning/export";
 import { TopicExportModal } from "./topic-export";
 import { topicAnswerSnapshot, type AnswerSnapshot } from "../learning/answer-snapshot";
 import type { TopicLearningEntry } from "../learning/entry";
 export const TOPIC_STUDY_VIEW_TYPE = "research-topic-study";
+export interface TopicModelOption {
+	id: string;
+	name: string;
+	model: string;
+	vision?: boolean;
+	webSearch?: boolean;
+	webReason?: string;
+	reasoningEfforts?: string[];
+}
+export interface TopicPendingImage {
+	id: string;
+	label: string;
+	dataUrl: string;
+}
 export interface TopicStudyHost {
 	topicPaperChoices(): Promise<{ id: string; title: string }[]>;
 	getTopicLayout(): "side" | "inline";
@@ -25,16 +41,35 @@ export interface TopicStudyHost {
 	getTopicStudy(): TopicStudyService;
 	getTopicExports(): TopicStudyExports;
 	openTopicExport(path: string): Promise<void>;
-	getTopicModels(): Array<{ id: string; name: string; model: string }>;
+	getTopicModels(): TopicModelOption[];
 	getTopicDefaultProfileId(): string;
 	setTopicDefaultProfileId(id: string): Promise<void>;
-	createTopicBackend(profileId: string): ReadingBackend;
+	getTopicReasoningEffort?(): string;
+	setTopicReasoningEffort?(effort: string): Promise<void>;
+	createTopicBackend(profileId: string, options?: { streaming?: boolean; reasoningEffort?: string; requestWeb?: boolean }): ReadingBackend;
+	topicFigureChoices?(materials: TopicMaterials): Promise<{ path: string; label: string }[]>;
+	readTopicFigure?(path: string): Promise<{ label: string; dataUrl: string }>;
+	openExternalTopicUrl?(url: string): void;
 	activateLearningSpace(entry?: TopicLearningEntry): Promise<void>;
 	openAnswerExcerpt?(answer: AnswerSnapshot): void;
 	openAnswerExcerptBrowser?(): void;
 }
 
 const statusLabels = { done: "讲解已返回", failed: "生成失败", cancelled: "生成已取消", interrupted: "生成中断" };
+const livePhaseLabels: Record<TopicGenerationPhase, string> = {
+	retrieving: "检索中…",
+	web: "联网中…",
+	thinking: "思考中…",
+	streaming: "生成中…",
+};
+const effortLabels: Record<string, string> = {
+	none: "关闭 (none)",
+	low: "低 (low)",
+	medium: "中 (medium)",
+	high: "高 (high)",
+	xhigh: "超高 (xhigh)",
+	max: "最大 (max)",
+};
 
 // Direct questions retain a longer copy in the goal, even when the saved title
 // ends partway through a word. Never include the appended source passage.
@@ -68,20 +103,158 @@ export async function openTopicSource(host: TopicStudyHost, { origin, passage }:
 }
 
 export function topicModelControl(root: HTMLElement, host: TopicStudyHost, disabled: boolean, change: (id: string) => void): void {
-	const models = host.getTopicModels();
+	const models = host.getTopicModels?.() ?? [];
 	const label = root.createEl("label");
 	label.createSpan({ text: "讲解模型" });
 	const model = label.createEl("select");
 	if (!models.length) model.createEl("option", { value: "", text: "请在设置中连接模型" });
 	for (const p of models) model.createEl("option", { value: p.id, text: p.name + " · " + p.model });
-	model.value = topicProfileId(host);
+	const activeId = topicProfileId(host);
+	model.value = activeId;
 	model.disabled = disabled || !models.length;
 	model.onchange = () => change(model.value);
+	const current = models.find(p => p.id === activeId);
+	if (current?.reasoningEfforts?.length && host.getTopicReasoningEffort && host.setTopicReasoningEffort) {
+		const effortField = root.createEl("label", { cls: "rar-topic-effort" });
+		effortField.createSpan({ text: "推理强度" });
+		const effort = effortField.createEl("select", { attr: { "aria-label": "推理强度" } });
+		effort.createEl("option", { value: "", text: "默认" });
+		for (const level of current.reasoningEfforts) effort.createEl("option", { value: level, text: effortLabels[level] || level });
+		const saved = host.getTopicReasoningEffort();
+		effort.value = current.reasoningEfforts.includes(saved) ? saved : "";
+		effort.disabled = disabled;
+		effort.onchange = () => { void host.setTopicReasoningEffort!(effort.value).then(() => change(model.value)); };
+	}
 }
 
 export function topicProfileId(host: TopicStudyHost): string {
-	const models = host.getTopicModels(), saved = host.getTopicDefaultProfileId();
+	const models = host.getTopicModels?.() ?? [], saved = host.getTopicDefaultProfileId?.() ?? "";
 	return models.some(p => p.id === saved) ? saved : models[0]?.id || "";
+}
+
+export function topicCurrentModel(host: TopicStudyHost): TopicModelOption | undefined {
+	const id = topicProfileId(host);
+	return (host.getTopicModels?.() ?? []).find(p => p.id === id);
+}
+
+function readImageBlob(file: Blob): Promise<string> {
+	return new Promise((resolve, reject) => {
+		if (file.size > 5 * 1024 * 1024) { reject(new Error("图片大小超过 5 MB 上限")); return; }
+		const reader = new FileReader();
+		reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(new Error("读取图片失败"));
+		reader.onerror = () => reject(new Error("读取图片失败"));
+		reader.readAsDataURL(file);
+	});
+}
+
+class TopicFigureModal extends Modal {
+	constructor(app: App, private readonly choices: { path: string; label: string }[], private readonly choose: (path: string) => void) { super(app); }
+	onOpen(): void {
+		this.titleEl.setText("选择论文附图");
+		this.contentEl.empty();
+		if (!this.choices.length) {
+			this.contentEl.createEl("p", { text: "当前所选资料目录下未找到 PNG / JPG / WEBP 图片。", cls: "rar-topic-muted" });
+			return;
+		}
+		const list = this.contentEl.createDiv("rar-topic-paper-list");
+		for (const item of this.choices) {
+			const btn = list.createEl("button", { text: item.label, attr: { type: "button" } });
+			btn.onclick = () => { this.close(); this.choose(item.path); };
+		}
+	}
+}
+
+export function attachTopicComposerExtras(opts: {
+	app: App;
+	host: TopicStudyHost;
+	doc: Document;
+	actionsRoot: HTMLElement;
+	chipsRoot: HTMLElement;
+	materials: TopicMaterials;
+	images: TopicPendingImage[];
+	requestWeb: boolean;
+	disabled: boolean;
+	textarea?: HTMLTextAreaElement;
+	studyAttr?: boolean;
+	onImagesChange: (next: TopicPendingImage[]) => void;
+	onWebChange: (next: boolean) => void;
+	onError: (message: string) => void;
+}): void {
+	const { app, host, doc, actionsRoot, chipsRoot, materials, images, requestWeb, disabled, textarea, studyAttr, onImagesChange, onWebChange, onError } = opts;
+	const attrKey = studyAttr ? "data-study-action" : "data-topic-action";
+	const addBtn = (text: string, action: string, run: () => void, btnDisabled = false, title = "") => {
+		const b = actionsRoot.createEl("button", { text, attr: { type: "button", [attrKey]: action } });
+		b.disabled = btnDisabled;
+		if (title) b.title = title;
+		b.onclick = run;
+		return b;
+	};
+	const appendImages = async (items: Array<{ label: string; dataUrl: string }>) => {
+		if (!items.length) return;
+		const next = [...images];
+		for (const item of items) {
+			if (next.length >= 4) { onError("单轮最多附加 4 张图片"); break; }
+			next.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, ...item });
+		}
+		onImagesChange(next);
+	};
+	addBtn("附图", "add-image", () => {
+		const picker = doc.createElement?.("input");
+		if (!picker) return;
+		picker.type = "file";
+		picker.accept = "image/png,image/jpeg,image/webp";
+		picker.multiple = true;
+		picker.onchange = () => {
+			const files = Array.from(picker.files || []);
+			void Promise.all(files.slice(0, 4).map(async f => ({ label: f.name || "附图", dataUrl: await readImageBlob(f) })))
+				.then(list => appendImages(list))
+				.catch(e => onError(e instanceof Error ? e.message : String(e)));
+		};
+		picker.click();
+	}, disabled || images.length >= 4, "上传 PNG / JPG / WEBP 图片（也可直接在输入框粘贴截图）");
+	if (materials.mode === "selected" && host.topicFigureChoices && host.readTopicFigure) {
+		addBtn("论文图表", "pick-figure", () => {
+			void host.topicFigureChoices!(materials).then(choices => {
+				new TopicFigureModal(app, choices, chosen => {
+					void host.readTopicFigure!(chosen).then(fig => appendImages([fig])).catch(e => onError(e instanceof Error ? e.message : String(e)));
+				}).open();
+			}).catch(e => onError(e instanceof Error ? e.message : String(e)));
+		}, disabled || images.length >= 4, "从所选论文目录中选择已提取图表");
+	}
+	const model = topicCurrentModel(host);
+	const webBlocked = Boolean(model && model.webSearch === false);
+	const webBtn = addBtn(
+		"联网补充",
+		"toggle-web",
+		() => onWebChange(!requestWeb),
+		disabled || webBlocked,
+		webBlocked ? (model?.webReason || "当前模型未启用联网搜索") : "开启后本轮将联网检索补充资料，并与库内证据区分展示",
+	);
+	webBtn.setAttribute("aria-pressed", String(Boolean(requestWeb && !webBlocked)));
+	if (typeof textarea?.addEventListener === "function") {
+		textarea.addEventListener("paste", event => {
+			const items = Array.from(event.clipboardData?.items || []).filter(item => /^image\/(png|jpeg|webp)$/i.test(item.type));
+			if (!items.length) return;
+			event.preventDefault();
+			const blobs = items.map(item => item.getAsFile()).filter((f): f is File => Boolean(f));
+			void Promise.all(blobs.slice(0, 4).map(async (f, i) => ({ label: f.name || `粘贴截图 ${images.length + i + 1}`, dataUrl: await readImageBlob(f) })))
+				.then(list => appendImages(list))
+				.catch(e => onError(e instanceof Error ? e.message : String(e)));
+		});
+	}
+	if (images.length) {
+		const chips = chipsRoot.createDiv("rar-study-image-chips");
+		for (const img of images) {
+			const chip = chips.createSpan({ cls: "rar-study-image-chip" });
+			chip.createSpan({ text: img.label });
+			const rm = chip.createEl("button", { text: "×", attr: { type: "button", "aria-label": `移除 ${img.label}`, [attrKey]: "remove-image" } });
+			rm.disabled = disabled;
+			rm.onclick = () => onImagesChange(images.filter(item => item.id !== img.id));
+		}
+		if (model && model.vision === false) {
+			chipsRoot.createEl("p", { text: "当前所选模型未启用识图能力，请切换支持视觉的模型或移除附图。", cls: "rar-study-fallback" });
+		}
+	}
 }
 
 /** Renders the map and answers for the unified tab and restored legacy tabs. */
@@ -91,15 +264,24 @@ export class TopicStudyPanel {
 	private expanded = false;
 	private overview?: { zoom: number; mapX: number; mapY: number; fit: boolean };
 	private closed = false; private renderer?: Component; private renderId = 0;
+	private streamComp?: Component; private streamFrame = 0; private pendingLive?: TopicLiveNodeState;
 	private mapSelection?: string; private focusMap = false;
 	private mapSplit = 0.5;
+	private pendingImages: Record<string, TopicPendingImage[]> = {};
+	private webDrafts: Record<string, boolean> = {};
 	private exportModal?: TopicExportModal;
 	constructor(private readonly app: App, private readonly contentEl: HTMLElement, private readonly host: TopicStudyHost, private readonly navigation: {
 		back: () => Promise<void>;
 		editRoute?: () => Promise<void>;
 		source: () => TopicSource;
 		visible?: () => boolean;
-	}) { this.controller = new TopicStudyController(host.getTopicStudy(), () => { this.render(); this.persist(); }); }
+	}) {
+		this.controller = new TopicStudyController(
+			host.getTopicStudy(),
+			() => { this.render(); this.persist(); },
+			(live, phaseChanged) => this.handleLiveProgress(live, phaseChanged),
+		);
+	}
 	getState(): Record<string, unknown> {
 		const state = this.controller.state();
 		// Restored tabs open with the answer closed.
@@ -121,22 +303,151 @@ export class TopicStudyPanel {
 		const c = this.controller;
 		if ((c.topicId !== topicId || c.route !== route) && !c.hasDrafts) {
 			this.materials = materials; this.expanded = false; this.mapSelection = undefined; this.overview = undefined;
+			this.pendingImages = {}; this.webDrafts = {};
 		} else if (materials) this.materials = materials;
 		await c.open(topicId, route);
 	}
-	hide(): void { this.exportModal?.close(); this.exportModal = undefined; this.renderer?.unload(); this.renderer = undefined; }
+	hide(): void {
+		const win = this.contentEl.doc?.defaultView;
+		if (this.streamFrame && win?.cancelAnimationFrame) win.cancelAnimationFrame(this.streamFrame);
+		this.streamFrame = 0; this.pendingLive = undefined;
+		this.streamComp?.unload(); this.streamComp = undefined;
+		this.exportModal?.close(); this.exportModal = undefined; this.renderer?.unload(); this.renderer = undefined;
+	}
 	dispose(): void { this.closed = true; this.hide(); this.controller.dispose(); }
 	private persist(): void { if (!this.closed) this.app.workspace.requestSaveLayout(); }
 	private button(root: HTMLElement, text: string, action: string, run: () => void, disabled = false): HTMLButtonElement {
 		const b = root.createEl("button", { text, attr: { type: "button", "data-study-action": action } }); b.disabled = disabled; b.onclick = run; return b;
 	}
 	get modelReady(): boolean { return Boolean(topicProfileId(this.host)); }
+	private canSendImages(images: TopicPendingImage[]): boolean {
+		return !images.length || topicCurrentModel(this.host)?.vision !== false;
+	}
 	revealNode(id: string): void { this.expanded = true; this.focusMap = true; this.controller.select(id); }
-	async generate(action: Parameters<TopicStudyController["generate"]>[0]): Promise<void> {
+	async generate(action: TopicGenerateAction, extras?: { images?: TopicPendingImage[]; requestWeb?: boolean }): Promise<void> {
 		const profileId = topicProfileId(this.host);
 		if (!profileId) return;
+		const key = action.kind === "ask" ? action.parentId : action.kind === "retry" ? action.nodeId : "__root__";
+		const pending = extras?.images ?? this.pendingImages[key] ?? [];
+		const model = topicCurrentModel(this.host);
+		if (pending.length && model?.vision === false) {
+			this.showError("当前所选模型未启用识图能力，请切换支持视觉的模型或移除附图");
+			return;
+		}
+		const requestWeb = Boolean((extras?.requestWeb ?? this.webDrafts[key]) && model?.webSearch !== false);
+		const effort = this.host.getTopicReasoningEffort?.() || "";
+		const images = pending.map((img, i) => ({ evidenceId: `topic-img-${i + 1}`, dataUrl: img.dataUrl }));
+		const imageLabels = pending.map(img => img.label);
 		this.expanded = true;
-		await this.controller.generate(action, () => this.host.createTopicBackend(profileId), this.materials);
+		await this.controller.generate(
+			action,
+			() => this.host.createTopicBackend(profileId, { streaming: true, reasoningEffort: effort, requestWeb }),
+			{
+				scope: this.materials,
+				...(images.length ? { images, imageLabels } : {}),
+				...(requestWeb ? { requestWeb: true } : {}),
+			},
+		);
+		const updated = action.kind === "retry"
+			? this.controller.study?.nodes.find(n => n.id === action.nodeId)
+			: this.controller.study?.nodes.slice(-1)[0];
+		if (updated?.status === "done") {
+			delete this.pendingImages[key];
+			delete this.webDrafts[key];
+		}
+	}
+	private handleLiveProgress(live: TopicLiveNodeState, phaseChanged: boolean): void {
+		if (this.closed || this.navigation.visible?.() === false) return;
+		if (phaseChanged && live.phase !== "streaming") { this.render(); return; }
+		const card = this.contentEl.querySelector?.(`[data-study-node="${live.node.id}"]`);
+		if (!card) { this.render(); return; }
+		if (phaseChanged) {
+			const liveBadge = card.querySelector?.('[data-badge="live"]');
+			if (!liveBadge) { this.render(); return; }
+		}
+		this.pendingLive = live;
+		const win = this.contentEl.doc?.defaultView;
+		if (!win?.requestAnimationFrame) {
+			this.pendingLive = undefined;
+			this.patchLiveDom(live);
+			return;
+		}
+		if (!this.streamFrame) {
+			this.streamFrame = win.requestAnimationFrame(() => {
+				this.streamFrame = 0;
+				const next = this.pendingLive;
+				this.pendingLive = undefined;
+				if (next && !this.closed) this.patchLiveDom(next);
+			});
+		}
+	}
+	private patchLiveDom(live: TopicLiveNodeState): void {
+		const card = this.contentEl.querySelector?.(`[data-study-node="${live.node.id}"]`) as HTMLElement | null;
+		if (!card) { this.render(); return; }
+		card.dataset.livePhase = live.phase;
+		const titleBtn = card.querySelector?.('[data-study-action="map-select"]') as HTMLButtonElement | null;
+		if (titleBtn && live.title) { titleBtn.setText(live.title); titleBtn.title = live.title; }
+		const badge = card.querySelector?.('[data-badge="live"]') as HTMLElement | null;
+		badge?.setText(livePhaseLabels[live.phase]);
+		if (this.controller.ui.selectedId !== live.node.id) return;
+		const answer = this.contentEl.querySelector?.(`[data-answer-node="${live.node.id}"]`) as HTMLElement | null;
+		if (!answer) return;
+		const phaseEl = answer.querySelector?.(".rar-study-live-phase") as HTMLElement | null;
+		phaseEl?.setText(livePhaseLabels[live.phase]);
+		const body = answer.querySelector?.(".rar-study-stream-body") as HTMLElement | null;
+		if (!body || !live.content) return;
+		this.streamComp?.unload();
+		this.streamComp = new Component();
+		this.streamComp.load();
+		body.empty();
+		const serial = this.renderId;
+		const md = safeLearningMarkdown(live.content);
+		try { void MarkdownRenderer.render(this.app, md, body, "", this.streamComp).catch(() => { if (!this.closed && serial === this.renderId) body.setText(live.content); }); }
+		catch { body.setText(live.content); }
+	}
+	private displayStudy() {
+		const c = this.controller, s = c.study!;
+		const live = c.live && c.live.topicId === c.topicId && c.live.route === c.route ? c.live : undefined;
+		if (!live) return { nodes: s.nodes, graph: s.graph, selected: c.selected, live: undefined };
+		const idx = s.nodes.findIndex(n => n.id === live.node.id);
+		const prevEvidence = idx >= 0 ? s.nodes[idx].attempts.slice(-1)[0]?.evidence : undefined;
+		const liveNode: TopicStudyNode = {
+			...live.node,
+			title: live.title || live.node.question,
+			content: live.content,
+			status: "interrupted",
+			attempts: [{
+				requestId: "e-00000000-0000-0000-0000-000000000000",
+				provider: "",
+				model: "",
+				promptVersion: STUDY_PROMPT_VERSION,
+				date: "",
+				contextIds: [],
+				omitted: 0,
+				evidence: prevEvidence || {
+					materials: live.materials,
+					citations: [],
+					...(live.images ? { images: live.images } : {}),
+					...(live.web ? { web: live.web } : {}),
+				},
+			}],
+		};
+		if (idx >= 0) {
+			const nodes = [...s.nodes];
+			nodes[idx] = { ...s.nodes[idx], title: liveNode.title, content: live.content, status: "interrupted" };
+			return { nodes, graph: s.graph, selected: nodes.find(n => n.id === c.ui.selectedId), live };
+		}
+		const nodes = [...s.nodes, liveNode];
+		const graph = {
+			mainIds: live.node.branchId ? s.graph.mainIds : [...s.graph.mainIds, live.node.id],
+			branches: live.node.branchId
+				? (s.graph.branches.some(b => b.id === live.node.branchId)
+					? s.graph.branches.map(b => b.id === live.node.branchId ? { ...b, nodeIds: [...b.nodeIds, live.node.id] } : b)
+					: [...s.graph.branches, { id: live.node.branchId, parentNodeId: live.node.parentId!, nodeIds: [live.node.id] }])
+				: s.graph.branches,
+			collapsed: s.graph.collapsed,
+		};
+		return { nodes, graph, selected: nodes.find(n => n.id === c.ui.selectedId), live };
 	}
 	private showError(error: unknown): void { this.controller.message = String(error); this.render(); }
 	private returnButton(root: HTMLElement): void {
@@ -146,7 +457,12 @@ export class TopicStudyPanel {
 	render(): void {
 		if (this.closed || this.navigation.visible?.() === false) return;
 		const c = this.controller, s = c.study;
-		this.renderId++; this.renderer?.unload(); this.renderer = new Component(); this.renderer.load(); this.contentEl.empty(); this.contentEl.addClass("rar-study");
+		this.renderId++;
+		const win = this.contentEl.doc?.defaultView;
+		if (this.streamFrame && win?.cancelAnimationFrame) win.cancelAnimationFrame(this.streamFrame);
+		this.streamFrame = 0; this.pendingLive = undefined;
+		this.streamComp?.unload(); this.streamComp = undefined;
+		this.renderer?.unload(); this.renderer = new Component(); this.renderer.load(); this.contentEl.empty(); this.contentEl.addClass("rar-study");
 		if (s) { this.renderTopicMap(); return; }
 		const header = this.contentEl.createDiv("rar-study-header"), title = header.createDiv(); title.createEl("h1", { text: "主题学习" });
 		title.createEl("p", { text: "开发预览 · 一般知识讲解，尚未完成独立教学审阅。", cls: "rar-study-muted" });
@@ -167,29 +483,29 @@ export class TopicStudyPanel {
 		this.contentEl.createEl("p", { text: "选择已有学习记录，或从主题学习页开始。", cls: "rar-study-muted" });
 	}
 	private renderTopicMap(): void {
-		const c = this.controller, s = c.study!, root = this.contentEl.createDiv("rar-study-page");
+		const c = this.controller, s = c.study!, view = this.displayStudy(), root = this.contentEl.createDiv("rar-study-page");
 		this.materials ||= s.nodes.slice(-1)[0]?.attempts.slice(-1)[0]?.evidence?.materials || s.session.materials || {mode:"free",papers:[]};
 		const heading = root.createDiv("rar-study-map-heading");
 		const titleGroup = heading.createDiv("rar-study-map-title-group");
 		const back = this.button(titleGroup, "", "back-topics", () => {
 			void this.navigation.back().catch(e => this.showError(e));
-		}, c.busy);
+		}, c.locked);
 		back.title = "返回主题学习";
 		back.setAttribute("aria-label", back.title);
 		setIcon(back.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-left");
 		back.createSpan({ text: "主题学习", cls: "rar-study-control-label" });
 		const topic = mapTitle(s.session.intent.topic, s.session.intent.goal);
-		const headingTitle = titleGroup.createEl("h1", { text: s.nodes.length ? topic.text : "学习导图" });
-		if (s.nodes.length) {
+		const headingTitle = titleGroup.createEl("h1", { text: view.nodes.length ? topic.text : "学习导图" });
+		if (view.nodes.length) {
 			headingTitle.title = topic.full;
-			titleGroup.createSpan({ text: `${s.nodes.length} 节点`, cls: "rar-study-map-stat" });
-			const reviewNodes = s.nodes.filter(n => n.understanding?.state === "revisit" || n.understanding?.state === "question");
+			titleGroup.createSpan({ text: `${view.nodes.length} 节点`, cls: "rar-study-map-stat" });
+			const reviewNodes = view.nodes.filter(n => n.understanding?.state === "revisit" || n.understanding?.state === "question");
 			if (reviewNodes.length) {
 				const reviewPill = this.button(titleGroup, `待复习 ${reviewNodes.length}`, "cycle-review", () => {
 					const idx = reviewNodes.findIndex(n => n.id === c.ui.selectedId);
 					const next = reviewNodes[(idx + 1) % reviewNodes.length];
 					this.revealNode(next.id);
-				}, c.busy);
+				}, c.locked);
 				reviewPill.addClass("rar-study-review-pill");
 				reviewPill.setAttribute("aria-label", `切换到待复习节点（共 ${reviewNodes.length} 个）`);
 				reviewPill.title = "点击依次跳转待复习节点";
@@ -220,26 +536,35 @@ export class TopicStudyPanel {
 		if (c.hasDrafts && !this.expanded) this.button(bar, "清空未发送问题", "clear-drafts", () => c.clearDrafts(), c.busy);
 		if (c.generating) this.button(bar,"取消生成","cancel",()=>c.cancel());
 		if (c.message) bar.createSpan({ text: c.message, cls: "rar-study-status", attr: { role: "status" } });
-		const showSide = layout === "side" && this.expanded && !!c.selected;
+		const showSide = layout === "side" && this.expanded && !!view.selected;
 		const columns = root.createDiv(showSide ? "rar-study-body is-split" : "rar-study-body"), map = columns.createDiv("rar-study-map-panel");
-		if (!s.nodes.length) {
+		if (!view.nodes.length) {
 			const start = map.createDiv("rar-topic-root");
 			start.createEl("h2", { text: topic.text }).title = topic.full;
 			start.addClass("is-empty");
 			if (s.session.intent.goal !== s.session.intent.topic) start.createEl("p", { text: s.session.intent.goal, cls: "rar-study-muted" });
 			const actions = start.createDiv("rar-topic-compose-actions");
+			const chipsRoot = start.createDiv("rar-study-compose-extras");
 			this.renderScope(actions);
+			const rootImgs = this.pendingImages.__root__ || [];
+			attachTopicComposerExtras({
+				app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
+				materials: this.materials!, images: rootImgs, requestWeb: Boolean(this.webDrafts.__root__), disabled: c.busy, studyAttr: true,
+				onImagesChange: next => { if (next.length) this.pendingImages.__root__ = next; else delete this.pendingImages.__root__; this.render(); },
+				onWebChange: next => { if (next) this.webDrafts.__root__ = true; else delete this.webDrafts.__root__; this.render(); },
+				onError: msg => this.showError(msg),
+			});
 			if (!this.modelReady) start.createEl("p", { text: "请在插件设置中连接并测试讲解模型，再回答这个问题。", cls: "rar-study-muted" });
-			this.button(actions, "回答这个问题", "next", () => { void this.generate({ kind: "next" }); }, c.busy || !this.modelReady).addClass("mod-cta");
+			this.button(actions, "回答这个问题", "next", () => { void this.generate({ kind: "next" }); }, c.busy || !this.modelReady || !this.canSendImages(rootImgs)).addClass("mod-cta");
 			return;
 		}
 		if (s.graph.mainIds.length < s.session.plan!.modules.length) this.button(bar, "讲解下一单元", "next", () => this.generate({kind:"next"}), c.busy || !this.modelReady || s.nodes.filter(n=>!n.branchId).slice(-1)[0]?.status !== "done");
 		if (c.selected?.status === "done") this.button(bar, "导出学习记录", "export", () => {
 			this.exportModal?.close(); this.exportModal = new TopicExportModal(this.app,this.host.getTopicExports(),c.topicId,c.route,c.ui.selectedId,p=>this.host.openTopicExport(p)); this.exportModal.open();
-		}, c.busy);
+		}, c.locked);
 		if (showSide) columns.style.setProperty("--rar-study-map-width", `${Math.round(this.mapSplit * 100)}%`);
-		this.renderMap(map, heading.createDiv("rar-study-map-tools"), layout === "inline" && this.expanded ? c.selected : undefined);
-		if (showSide && c.selected) {
+		this.renderMap(map, heading.createDiv("rar-study-map-tools"), layout === "inline" && this.expanded ? view.selected : undefined, view);
+		if (showSide && view.selected) {
 			const splitter = columns.createDiv({ cls: "rar-study-splitter", attr: { role: "separator", tabindex: "0", "aria-orientation": "vertical", "aria-label": "调整导图与问答宽度", "aria-valuemin": "30", "aria-valuemax": "70", "aria-valuenow": String(Math.round(this.mapSplit * 100)) } });
 			let dragging = false;
 			const applySplit = (next: number) => {
@@ -254,11 +579,12 @@ export class TopicStudyPanel {
 			splitter.addEventListener("pointercancel", stopSplit);
 			splitter.addEventListener("lostpointercapture", stopSplit);
 			splitter.addEventListener("keydown", e => { if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return; e.preventDefault(); applySplit(this.mapSplit + (e.key === "ArrowLeft" ? -0.04 : 0.04)); this.persist(); });
-			this.renderAnswer(columns.createDiv("rar-study-conversation"), c.selected);
+			this.renderAnswer(columns.createDiv("rar-study-conversation"), view.selected, view.nodes);
 		}
 	}
 	private renderScope(root: HTMLElement): void {
-		topicScopeControl(this.app, root, this.materials!, () => this.host.topicPaperChoices(), value => {
+		const current = this.materials || { mode: "free" as const, papers: [] };
+		topicScopeControl(this.app, root, current, () => this.host.topicPaperChoices(), value => {
 			this.materials = value; this.persist();
 		}, this.controller.busy);
 	}
@@ -275,9 +601,11 @@ export class TopicStudyPanel {
 			heading?.focus({ preventScroll: true }); heading?.scrollIntoView({ block: "nearest" });
 		}
 	}
-	private renderAnswer(root: HTMLElement, node: TopicStudyNode): void {
+	private renderAnswer(root: HTMLElement, node: TopicStudyNode, nodes = this.controller.study?.nodes): void {
 		const c = this.controller, article = root.createEl("article"); article.dataset.answerNode = node.id;
-		const ancestors = c.study?.nodes ? activeTreeLineage(c.study.nodes, node.id).slice(0, -1) : [];
+		const isLive = c.live?.topicId === c.topicId && c.live?.route === c.route && c.live.node.id === node.id ? c.live : undefined;
+		const nodeList = nodes || c.study?.nodes;
+		const ancestors = nodeList?.some(n => n.id === node.id) ? activeTreeLineage(nodeList, node.id).slice(0, -1) : [];
 		if (ancestors.length) {
 			const crumbs = article.createEl("nav", { cls: "rar-study-breadcrumbs", attr: { "aria-label": "追问路径" } });
 			for (const [idx, anc] of ancestors.entries()) {
@@ -285,14 +613,14 @@ export class TopicStudyPanel {
 				const ancLabel = mapTitle(anc.title, anc.question);
 				const btn = this.button(crumbs, ancLabel.text, "breadcrumb", () => {
 					this.expanded = true; this.focusMap = true; c.select(anc.id);
-				}, c.busy);
+				}, c.locked);
 				btn.title = ancLabel.full;
 			}
 		}
 		const heading = article.createDiv("rar-study-answer-heading");
 		const title = mapTitle(node.title, node.question);
 		heading.createEl("h3", { text: title.text, attr: { tabindex: "-1" } }).title = title.full;
-		this.button(heading, "收起问答", "close-answer", () => this.toggleNode(node.id), c.busy);
+		this.button(heading, "收起问答", "close-answer", () => this.toggleNode(node.id), c.locked);
 		const sepIdx = node.question.indexOf("\n\n参考选段");
 		const primaryQ = (sepIdx >= 0 ? node.question.slice(0, sepIdx) : node.question).trim();
 		const passageRef = sepIdx >= 0 ? node.question.slice(sepIdx + 2).trim() : "";
@@ -305,7 +633,8 @@ export class TopicStudyPanel {
 		const labels = statusLabels;
 		let content: HTMLElement | undefined;
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
-		article.createEl("p", { text: labels[node.status] + " · " + scopeNames[evidence?.materials.mode || "free"], cls: "rar-study-muted" });
+		const stateText = isLive ? livePhaseLabels[isLive.phase] : labels[node.status];
+		article.createEl("p", { text: stateText + " · " + scopeNames[evidence?.materials.mode || "free"] + (evidence?.images?.length ? ` · 附图 ${evidence.images.length} 张` : "") + (evidence?.web ? " · 已附联网检索" : ""), cls: "rar-study-muted" });
 		const summary = retrievalSummary(evidence);
 		if (summary && evidence) {
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
@@ -319,16 +648,74 @@ export class TopicStudyPanel {
 				if (cite.section) btn.title = cite.section;
 			}
 		}
+		if (evidence?.web) {
+			const web = evidence.web;
+			const webSources = web.sources.length ? web.sources : (web.mode === "native" && node.status === "done" ? readingWebLinks(node.content) : []);
+			const webBox = article.createEl("details", { cls: "rar-study-web-sources" });
+			webBox.createEl("summary", { text: `联网补充来源 · ${webSources.length} 条网页（与库内证据严格区分）` });
+			if (web.warning) webBox.createEl("p", { text: web.warning, cls: "rar-study-muted" });
+			if (webSources.length) {
+				const links = webBox.createDiv("rar-study-citations");
+				for (const [i, src] of webSources.entries()) {
+					const btn = this.button(links, `[网络 W${i + 1}] ${src.title || src.url}`, "web-source", () => {
+						this.host.openExternalTopicUrl?.(src.url);
+					});
+					btn.dataset.citationKind = "web";
+					btn.title = src.url;
+				}
+			}
+		}
+		if (isLive) {
+			article.createEl("p", { text: livePhaseLabels[isLive.phase], cls: "rar-study-live-phase" });
+			const body = article.createDiv("rar-study-answer rar-study-stream-body");
+			if (isLive.content) {
+				const serial = this.renderId;
+				const md = safeLearningMarkdown(isLive.content);
+				try { void MarkdownRenderer.render(this.app, md, body, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) body.setText(isLive.content); }); }
+				catch { body.setText(isLive.content); }
+			} else {
+				body.createEl("p", { text: "正在组织讲解… 你可以继续浏览或切换其他节点。", cls: "rar-study-muted" });
+			}
+			const liveActions = article.createDiv("rar-study-tools");
+			this.button(liveActions, "取消生成", "cancel", () => c.cancel());
+			return;
+		}
 		if (node.status === "done") {
 			const serial = this.renderId;
 			content = article.createDiv("rar-study-answer");
 			try { void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), content, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) content?.setText(node.content); }); }
 			catch { content.setText(node.content); }
 		} else {
-			article.createEl("p", { text: node.attempts[node.attempts.length - 1].result?.error || "没有已提交的返回正文，重载不会自动重发请求。" });
+			const lastAttempt = node.attempts[node.attempts.length - 1];
+			article.createEl("p", { text: lastAttempt?.result?.error || "没有已提交的返回正文，重载不会自动重发请求。" });
+			const rawPartial = lastAttempt?.result?.response || "";
+			const parsedPartial = rawPartial ? parseStreamingTopicTeaching(rawPartial, title.full) : { title: "", content: "" };
+			if (parsedPartial.content.trim()) {
+				article.createEl("p", { text: "生成未完整结束 · 已保留已输出片段（未作为正式结果提交，可继续生成或重新生成）", cls: "rar-study-partial-banner" });
+				const serial = this.renderId;
+				const partialEl = article.createDiv("rar-study-answer rar-study-partial-preview");
+				const safePartial = safeLearningMarkdown(parsedPartial.content);
+				try { void MarkdownRenderer.render(this.app, safePartial, partialEl, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) partialEl.setText(parsedPartial.content); }); }
+				catch { partialEl.setText(parsedPartial.content); }
+			}
 			const retry = article.createDiv("rar-topic-compose-actions");
+			const chipsRoot = article.createDiv("rar-study-compose-extras");
 			this.renderScope(retry);
-			this.button(retry, "重试此节点", "retry", () => this.generate({ kind: "retry", nodeId: node.id }), c.busy || !this.modelReady);
+			const retryImgs = this.pendingImages[node.id] || [];
+			attachTopicComposerExtras({
+				app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: retry, chipsRoot,
+				materials: this.materials!, images: retryImgs, requestWeb: Boolean(this.webDrafts[node.id]), disabled: c.busy, studyAttr: true,
+				onImagesChange: next => { if (next.length) this.pendingImages[node.id] = next; else delete this.pendingImages[node.id]; this.render(); },
+				onWebChange: next => { if (next) this.webDrafts[node.id] = true; else delete this.webDrafts[node.id]; this.render(); },
+				onError: msg => this.showError(msg),
+			});
+			if (parsedPartial.content.trim()) {
+				const contBtn = this.button(retry, "继续生成", "continue", () => this.generate({
+					kind: "retry", nodeId: node.id, continueFrom: `# ${parsedPartial.title || title.full}\n\n${parsedPartial.content}`,
+				}), c.busy || !this.modelReady || !this.canSendImages(retryImgs));
+				contBtn.addClass("mod-cta");
+			}
+			this.button(retry, "重试此节点", "retry", () => this.generate({ kind: "retry", nodeId: node.id }), c.busy || !this.modelReady || !this.canSendImages(retryImgs));
 		}
 		const history = article.createEl("details"); history.createEl("summary", { text: `${node.attempts.length} 次请求与用量记录` });
 		for (const attempt of node.attempts) {
@@ -363,8 +750,17 @@ export class TopicStudyPanel {
 		});
 		const input = field.createEl("textarea", { attr: { placeholder: "写下想继续探讨的问题…", rows: "3", maxlength: "2000", "aria-label": "主题追问" } }); input.value = c.ui.drafts[node.id] || ""; input.disabled = c.busy;
 		const actions = article.createDiv("rar-study-tools");
+		const chipsRoot = article.createDiv("rar-study-compose-extras");
 		this.renderScope(actions);
-		const disabled = () => c.busy || !this.modelReady || !input.value.trim();
+		const nodeImgs = this.pendingImages[node.id] || [];
+		attachTopicComposerExtras({
+			app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
+			materials: this.materials!, images: nodeImgs, requestWeb: Boolean(this.webDrafts[node.id]), disabled: c.busy, textarea: input, studyAttr: true,
+			onImagesChange: next => { if (next.length) this.pendingImages[node.id] = next; else delete this.pendingImages[node.id]; this.render(); },
+			onWebChange: next => { if (next) this.webDrafts[node.id] = true; else delete this.webDrafts[node.id]; this.render(); },
+			onError: msg => this.showError(msg),
+		});
+		const disabled = () => c.busy || !this.modelReady || !input.value.trim() || !this.canSendImages(nodeImgs);
 		const follow = this.button(actions, "追问", "ask", () => this.generate({
 			kind: "ask", parentId: node.id, question: input.value, newBranch,
 		}), disabled());
@@ -419,27 +815,28 @@ export class TopicStudyPanel {
 		content.addEventListener("keyup", show);
 		this.renderer?.registerDomEvent?.(doc, "selectionchange", show);
 	}
-	private renderCard(canvas: HTMLElement, node: TopicStudyNode, point: TopicMapNodeLayout, inline: boolean, isAncestor = false): HTMLElement {
+	private renderCard(canvas: HTMLElement, node: TopicStudyNode, point: TopicMapNodeLayout, inline: boolean, isAncestor = false, live?: TopicLiveNodeState, nodes?: TopicStudyNode[]): HTMLElement {
 		const c = this.controller, card = canvas.createDiv("rar-study-map-node");
 		card.dataset.studyNode = node.id;
 		const mark = node.understanding?.state || "unmarked";
 		card.dataset.understanding = mark;
 		card.dataset.nodeRole = node.branchId ? "branch" : "main";
 		card.dataset.status = node.status;
+		if (live) card.dataset.livePhase = live.phase;
 		if (point.hiddenCount) card.dataset.collapsed = "true";
 		if (isAncestor) card.dataset.lineage = "ancestor";
 		card.style.width = point.width + "px";
 		if (!inline) {
 			card.style.height = point.height + "px";
 			card.addEventListener("click", event => {
-				if (c.busy) return;
+				if (c.locked) return;
 				const target = event.target as HTMLElement | null;
 				if (target?.closest?.("button, a, input, select, textarea, summary, details, .rar-study-conversation")) return;
 				this.toggleNode(node.id);
 			});
 		}
 		const label = mapTitle(node.title, node.question);
-		const title = this.button(card, label.text, "map-select", () => this.toggleNode(node.id), c.busy);
+		const title = this.button(card, label.text, "map-select", () => this.toggleNode(node.id), c.locked);
 		title.title = label.full;
 		title.setAttribute("aria-label", label.full);
 		title.setAttribute("aria-expanded", String(this.expanded && c.ui.selectedId === node.id));
@@ -450,16 +847,21 @@ export class TopicStudyPanel {
 		const meta = card.createDiv("rar-study-map-meta");
 		meta.createSpan({ text: scopeNames[evidence?.materials.mode || "free"] }).dataset.badge = "scope";
 		if (evidence?.citations.length) meta.createSpan({ text: "引用 " + evidence.citations.length }).dataset.badge = "citations";
-		else if (node.status === "done" && retrievalSummary(evidence)?.fallback) meta.createSpan({ text: "一般知识" }).dataset.badge = "fallback";
-		if (node.status !== "done") meta.createSpan({ text: statusLabels[node.status] }).dataset.badge = "status";
+		else if (!live && node.status === "done" && retrievalSummary(evidence)?.fallback) meta.createSpan({ text: "一般知识" }).dataset.badge = "fallback";
+		if (evidence?.images?.length) meta.createSpan({ text: "附图 " + evidence.images.length }).dataset.badge = "images";
+		if (evidence?.web) meta.createSpan({ text: "联网" }).dataset.badge = "web";
+		if (live) meta.createSpan({ text: livePhaseLabels[live.phase] }).dataset.badge = "live";
+		else if (node.status !== "done") meta.createSpan({ text: statusLabels[node.status] }).dataset.badge = "status";
 		else if (mark !== "unmarked") meta.createSpan({ text: UNDERSTANDING_LABELS[mark], cls: "rar-study-map-mark" }).dataset.badge = "mark";
 		if (c.ui.drafts[node.id]?.trim()) meta.createSpan({ text: "草稿" }).dataset.badge = "draft";
 		const tools = card.createDiv("rar-study-card-tools");
 		if (point.hasChildren) {
-			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => c.toggle(node.id), c.busy);
+			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => c.toggle(node.id), c.locked);
 			fold.setAttribute("aria-expanded", String(!point.hiddenCount));
 		}
-		if (node.status === "done") this.button(tools, "+ 追问", "quick-ask", () => {
+		if (live) {
+			this.button(tools, "取消", "cancel", () => c.cancel());
+		} else if (node.status === "done") this.button(tools, "+ 追问", "quick-ask", () => {
 			this.expanded = true;
 			c.select(node.id);
 			this.contentEl.querySelector<HTMLTextAreaElement>(".rar-study-field textarea")?.focus();
@@ -469,12 +871,13 @@ export class TopicStudyPanel {
 		}, c.busy || !this.modelReady);
 		if (inline) {
 			card.addClass("is-inline-expanded");
-			this.renderAnswer(card.createDiv("rar-study-conversation"), node);
+			this.renderAnswer(card.createDiv("rar-study-conversation"), node, nodes);
 		}
 		return card;
 	}
-	private renderMap(root: HTMLElement, actions: HTMLElement, inline?: TopicStudyNode): void {
-		const c = this.controller, s = c.study!, doc = this.contentEl.doc;
+	private renderMap(root: HTMLElement, actions: HTMLElement, inline: TopicStudyNode | undefined, view: ReturnType<TopicStudyPanel["displayStudy"]>): void {
+		const c = this.controller, doc = this.contentEl.doc;
+		const nodes = view.nodes, graph = view.graph, live = view.live;
 		const refit = !inline && this.overview?.fit;
 		if (inline && !this.overview) {
 			const { zoom, mapX, mapY } = c.ui;
@@ -496,13 +899,13 @@ export class TopicStudyPanel {
 		canvas.appendChild(svg);
 
 		const expanded = inline ? { nodeId: inline.id, width: 580, height: 600 } : undefined;
-		const calculate = () => layoutTopicMap(s.nodes, s.graph, { collapsed: c.ui.collapsed, expanded });
+		const calculate = () => layoutTopicMap(nodes, graph, { collapsed: c.ui.collapsed, expanded });
 		let layout = calculate();
-		const byId = new Map(s.nodes.map(n => [n.id, n]));
-		const lineageIds = new Set(activeTreeLineage(s.nodes, c.ui.selectedId).map(n => n.id));
+		const byId = new Map(nodes.map(n => [n.id, n]));
+		const lineageIds = new Set(activeTreeLineage(nodes, c.ui.selectedId).map(n => n.id));
 		const paths = layout.edges.map(() => svg.appendChild(doc.createElementNS("http://www.w3.org/2000/svg", "path")));
 		const cards = new Map(layout.nodes.map(point => [
-			point.id, this.renderCard(canvas, byId.get(point.id)!, point, inline?.id === point.id, lineageIds.has(point.id) && point.id !== c.ui.selectedId),
+			point.id, this.renderCard(canvas, byId.get(point.id)!, point, inline?.id === point.id, lineageIds.has(point.id) && point.id !== c.ui.selectedId, live?.node.id === point.id ? live : undefined, nodes),
 		]));
 
 		const iconButton = (name: string, icon: string, action: string, run: () => void, disabled = false) => {
@@ -586,7 +989,7 @@ export class TopicStudyPanel {
 				// Only the answer scrolls when its height would push zoom below 90%.
 				const card = cards.get(expanded.nodeId)!;
 				const budget = Math.floor(viewport.clientHeight / 0.9);
-				const otherRows = layoutTopicMap(s.nodes, s.graph, {
+				const otherRows = layoutTopicMap(nodes, graph, {
 					collapsed: c.ui.collapsed, expanded: { ...expanded, height: budget },
 				}).height - budget;
 				card.style.maxHeight = Math.max(300, budget - otherRows) + "px";
@@ -595,10 +998,10 @@ export class TopicStudyPanel {
 			centerMap();
 		};
 		this.button(actions, "适应全图", "fit-map", fitMap);
-		iconButton("定位当前", "locate-fixed", "focus-map", () => { this.focusMap = true; c.select(c.ui.selectedId); }, c.busy || !c.selected);
+		iconButton("定位当前", "locate-fixed", "focus-map", () => { this.focusMap = true; c.select(c.ui.selectedId); }, c.locked || !view.selected);
 		if (c.collapsibleIds.length) {
 			const canCollapse = layout.nodes.some(n => n.hasChildren && !n.hiddenCount);
-			iconButton(canCollapse ? "收起全部支线" : "展开全部支线", canCollapse ? "fold-vertical" : "unfold-vertical", "toggle-folds", () => c.setAllCollapsed(canCollapse), c.busy);
+			iconButton(canCollapse ? "收起全部支线" : "展开全部支线", canCollapse ? "fold-vertical" : "unfold-vertical", "toggle-folds", () => c.setAllCollapsed(canCollapse), c.locked);
 		}
 		const help = actions.createSpan({ cls: "rar-study-map-help", attr: { tabindex: "0", "aria-label": shortcuts } });
 		setIcon(help.createSpan({ attr: { "aria-hidden": "true" } }), "keyboard");
@@ -610,14 +1013,14 @@ export class TopicStudyPanel {
 			zoomBy(event.deltaY < 0 ? 0.1 : -0.1, event.clientX - rect.left, event.clientY - rect.top);
 		}, { passive: false });
 		viewport.addEventListener("dblclick", event => {
-			if (c.busy) return;
+			if (c.locked) return;
 			const target = event.target as HTMLElement | null;
 			if (target?.closest?.("button, a, input, select, textarea, .rar-study-map-node, .rar-study-conversation")) return;
 			fitMap();
 		});
 		viewport.addEventListener("keydown", event => {
 			const key = event.key, target = event.target as HTMLElement;
-			if (c.busy || event.defaultPrevented) return;
+			if (c.locked || event.defaultPrevented) return;
 			if (key === "Escape") {
 				if (!target.closest?.("input, textarea, select") && this.expanded && c.ui.selectedId) {
 					event.preventDefault();
@@ -659,7 +1062,7 @@ export class TopicStudyPanel {
 			}
 			if (key !== "ArrowLeft" && key !== "ArrowRight" && key !== "ArrowUp" && key !== "ArrowDown") return;
 			const current = target.closest?.<HTMLElement>("[data-study-node]")?.dataset.studyNode || c.ui.selectedId;
-			const next = topicMapNeighbor(layout, s.nodes, current, key);
+			const next = topicMapNeighbor(layout, nodes, current, key);
 			event.preventDefault();
 			if (!next) return;
 			c.select(next);

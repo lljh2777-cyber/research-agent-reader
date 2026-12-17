@@ -201,6 +201,9 @@ export function sanitizeSettingsForStorage(settings: DashboardSettings): Dashboa
 	if (Object.prototype.hasOwnProperty.call(settings, "topicDefaultProfileId")) {
 		sanitized.topicDefaultProfileId = normalizeTopicDefaultProfileId(settings.topicDefaultProfileId);
 	}
+	if (Object.prototype.hasOwnProperty.call(settings, "topicReasoningEffort")) {
+		sanitized.topicReasoningEffort = normalizeTopicReasoningEffort(settings.topicReasoningEffort);
+	}
 	sanitized.providerProfiles = Array.isArray(settings.providerProfiles)
 		? settings.providerProfiles.slice(0, 20).map((profile) => normalizeProviderProfile(profile))
 		: [];
@@ -214,6 +217,11 @@ export function sanitizeSettingsForStorage(settings: DashboardSettings): Dashboa
 
 export function normalizeTopicDefaultProfileId(value: unknown): string {
 	return typeof value === "string" ? value.slice(0, 200) : "";
+}
+
+const TOPIC_REASONING_EFFORTS = new Set(["", "none", "low", "medium", "high", "xhigh", "max"]);
+export function normalizeTopicReasoningEffort(value: unknown): string {
+	return typeof value === "string" && TOPIC_REASONING_EFFORTS.has(value) ? value : "";
 }
 
 export function createPersistenceSnapshot(state: DashboardPersistenceState): DashboardStoredData {
@@ -292,8 +300,18 @@ export class DashboardPersistence {
 	async load(): Promise<DashboardStoredData> {
 		const loaded = await this.options.load();
 		const data = asRecord(loaded) as DashboardStoredData;
-		if (!data.settings || !Object.prototype.hasOwnProperty.call(data.settings, "topicDefaultProfileId")) return data;
-		return { ...data, settings: { ...data.settings, topicDefaultProfileId: normalizeTopicDefaultProfileId(data.settings.topicDefaultProfileId) } };
+		if (!data.settings) return data;
+		const settings = { ...data.settings };
+		let changed = false;
+		if (Object.prototype.hasOwnProperty.call(settings, "topicDefaultProfileId")) {
+			settings.topicDefaultProfileId = normalizeTopicDefaultProfileId(settings.topicDefaultProfileId);
+			changed = true;
+		}
+		if (Object.prototype.hasOwnProperty.call(settings, "topicReasoningEffort")) {
+			settings.topicReasoningEffort = normalizeTopicReasoningEffort(settings.topicReasoningEffort);
+			changed = true;
+		}
+		return changed ? { ...data, settings } : data;
 	}
 
 	async save(): Promise<void> {

@@ -4,7 +4,7 @@ import type { LearningEntry, TopicLearningEntry, TopicPassage } from "../learnin
 import { ItemView, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import type { TopicLearningService } from "../topic-learning/service";
 import { restoreTopicDraft, TopicWorkspaceController } from "../topic-learning/workspace";
-import { openTopicSource, topicModelControl, topicProfileId, TopicStudyPanel, type TopicStudyHost } from "./topic-study";
+import { openTopicSource, topicCurrentModel, topicModelControl, topicProfileId, attachTopicComposerExtras, TopicStudyPanel, type TopicPendingImage, type TopicStudyHost } from "./topic-study";
 
 export const TOPIC_LEARNING_VIEW_TYPE = "research-topic-learning";
 export interface TopicLearningHost extends TopicStudyHost {
@@ -28,6 +28,8 @@ export class TopicLearningView extends ItemView {
 	private focusQuestion = false;
 	private passage?: TopicPassage;
 	private query = "";
+	private pendingImages: TopicPendingImage[] = [];
+	private requestWeb = false;
 	private closed = false;
 	private restoring: Promise<void> = Promise.resolve();
 	constructor(leaf: WorkspaceLeaf, private readonly host: TopicLearningHost) {
@@ -110,6 +112,8 @@ export class TopicLearningView extends ItemView {
 		this.passage = entry?.passage;
 		this.materials = materials;
 		this.question = entry?.subject?.slice(0, 500) || "";
+		this.pendingImages = [];
+		this.requestWeb = false;
 	}
 	private setScreen(screen: TopicScreen): void {
 		if (this.screen === screen) return;
@@ -268,27 +272,42 @@ export class TopicLearningView extends ItemView {
 		input.readOnly = this.opening;
 		const chips = composer.createDiv("rar-topic-suggestions");
 		const actions = composer.createDiv("rar-topic-compose-actions");
+		const extras = composer.createDiv("rar-study-compose-extras");
 		topicScopeControl(this.app, actions, this.materials, () => this.host.topicPaperChoices(), value => {
 			this.materials = value; this.render(); this.persist();
 		}, this.opening);
-		topicModelControl(actions, this.host, this.opening, id => { void this.host.setTopicDefaultProfileId(id).catch(e => this.reportError(e)); });
+		topicModelControl(actions, this.host, this.opening, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.reportError(e)); });
+		attachTopicComposerExtras({
+			app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot: extras,
+			materials: this.materials, images: this.pendingImages, requestWeb: this.requestWeb, disabled: this.opening, textarea: input, studyAttr: false,
+			onImagesChange: next => { this.pendingImages = next; this.render(); },
+			onWebChange: next => { this.requestWeb = next; this.render(); },
+			onError: msg => this.reportError(msg),
+		});
 		this.button(actions, c.dirty ? "继续编辑路线" : "规划多单元路线", "plan-route", () => { void this.navigate(() => this.beginRoute()); }, this.busy);
 		const blocked = this.busy || c.dirty || this.studyController.hasDrafts;
+		const visionBlocked = this.pendingImages.length > 0 && topicCurrentModel(this.host)?.vision === false;
 		const start = this.button(actions, "开始学习", "start-map", () => {
 			const question = input.value.trim();
 			if (!question) return;
+			const images = [...this.pendingImages];
+			const requestWeb = this.requestWeb && topicCurrentModel(this.host)?.webSearch !== false;
+			this.pendingImages = [];
+			this.requestWeb = false;
 			void this.navigate(async () => {
 				const passage = this.passage && { quote: this.passage.quote, label: this.passage.page ? `PDF 第 ${this.passage.page} 页` : this.passage.source.split("/").pop() };
 				const rev = await this.host.getTopicLearning().createMap(question, this.materials, passage);
 				await this.openMap(rev.session.id, undefined, rev.digest, { kind: "topic", contextTitle: this.contextTitle, origin: this.origin, passage: this.passage, materials: this.materials });
-				if (!this.closed && this.map.modelReady && this.studyController.study?.nodes.length === 0) void this.map.generate({ kind: "next" });
+				if (!this.closed && this.map.modelReady && this.studyController.study?.nodes.length === 0) {
+					void this.map.generate({ kind: "next" }, { ...(images.length ? { images } : {}), ...(requestWeb ? { requestWeb } : {}) });
+				}
 			});
-		}, !input.value.trim() || blocked);
+		}, !input.value.trim() || blocked || visionBlocked);
 		start.addClass("mod-cta");
 		setIcon(start.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-right");
 		const updateQuestion = () => {
 			this.question = input.value;
-			start.disabled = !input.value.trim() || blocked;
+			start.disabled = !input.value.trim() || blocked || visionBlocked;
 			this.persist();
 		};
 		input.oninput = updateQuestion;

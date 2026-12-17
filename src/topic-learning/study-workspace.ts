@@ -2,7 +2,7 @@ import type { ReadingBackend } from "../reading/types";
 import { learningAncestors } from "../learning/graph";
 import { TOPIC_HASH, TOPIC_ID } from "./contracts";
 import { UNDERSTANDING_LABELS, type TopicStudy, type TopicUnderstanding } from "./study";
-import type { TopicStudyService } from "./study-service";
+import type { TopicGenerateAction, TopicGenerateOptions, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "./study-service";
 
 export interface TopicStudyUI { selectedId: string; mainFocusId: string; collapsed: string[]; drafts: Record<string, string>; zoom: number; mapX: number; mapY: number; }
 const blankUI = (): TopicStudyUI => ({ selectedId: "", mainFocusId: "", collapsed: [], drafts: {}, zoom: 0.8, mapX: 0, mapY: 0 });
@@ -10,8 +10,10 @@ export class TopicStudyController {
 	topicId = ""; route = ""; study?: TopicStudy; ui = blankUI();
 	routes: { digest: string; title: string; goal: string }[] = [];
 	busy = false; generating = false; message = "";
+	live?: TopicLiveNodeState;
 	private abort?: AbortController; private closed = false;
-	constructor(readonly service: TopicStudyService, private readonly changed: () => void) {}
+	constructor(readonly service: TopicStudyService, private readonly changed: () => void, private readonly liveChanged?: (live: TopicLiveNodeState, phaseChanged: boolean) => void) {}
+	get locked(): boolean { return this.busy && !this.generating; }
 	get selected() { return this.study?.nodes.find(n => n.id === this.ui.selectedId); }
 	get hasDrafts(): boolean { return Object.values(this.ui.drafts).some(v => v.trim()); }
 	state(): Record<string, unknown> { return { topicId: this.topicId, route: this.route, ui: structuredClone(this.ui) }; }
@@ -60,9 +62,11 @@ export class TopicStudyController {
 		await this.refresh();
 	}
 	select(id: string): void {
-		if (this.busy || !this.study?.nodes.some(n => n.id === id)) return;
-		this.reveal(id);
-		this.ui.selectedId = id; if (!this.selected?.branchId) this.ui.mainFocusId = id; this.notify();
+		if (this.locked) return;
+		const liveMatch = this.live?.topicId === this.topicId && this.live?.route === this.route && this.live.node.id === id;
+		if (!liveMatch && !this.study?.nodes.some(n => n.id === id)) return;
+		if (!liveMatch) this.reveal(id);
+		this.ui.selectedId = id; if (!liveMatch && !this.selected?.branchId) this.ui.mainFocusId = id; this.notify();
 	}
 	private mapAncestors(id: string) {
 		const path = learningAncestors(this.study!.nodes, id);
@@ -83,7 +87,7 @@ export class TopicStudyController {
 		return nodes.filter(n => parents.has(n.id)).map(n => n.id);
 	}
 	setAllCollapsed(collapse: boolean): void {
-		if (this.busy || !this.study) return;
+		if (this.locked || !this.study) return;
 		if (!collapse) {
 			if (!this.ui.collapsed.length) return;
 			this.ui.collapsed = [];
@@ -105,7 +109,7 @@ export class TopicStudyController {
 		this.notify();
 	}
 	toggle(id: string): void {
-		if (this.busy || !this.study) return;
+		if (this.locked || !this.study) return;
 		const { nodes, graph } = this.study;
 		const branch = graph.branches.find(b => b.id === id || b.nodeIds[0] === id);
 		const root = branch?.nodeIds[0] ?? id;
@@ -130,21 +134,43 @@ export class TopicStudyController {
 		catch (e) { this.message = String(e); try { await this.reload(); } catch { /* Preserve the marking error. */ } }
 		finally { this.busy = false; this.notify(); }
 	}
-	async generate(action: Parameters<TopicStudyService["generate"]>[3], makeBackend: () => ReadingBackend, scope?: import('./materials').TopicMaterials): Promise<void> {
+	async generate(action: TopicGenerateAction, makeBackend: () => ReadingBackend, scopeOrOptions?: import('./materials').TopicMaterials | TopicGenerateOptions): Promise<void> {
 		if (this.busy || this.closed || !this.study) return;
 		const head = this.study.head, parentDraft = action.kind === "ask" ? this.ui.drafts[action.parentId] : undefined;
-		const controller = new AbortController(); this.abort = controller; this.busy = this.generating = true; this.message = "正在生成当前讲解，可取消…"; this.notify();
+		const opts: TopicGenerateOptions = scopeOrOptions && "mode" in scopeOrOptions ? { scope: scopeOrOptions } : (scopeOrOptions || {});
+		const controller = new AbortController(); this.abort = controller; this.busy = this.generating = true; this.live = undefined; this.message = "正在生成当前讲解，可取消…"; this.notify();
+		let liveNodeId = "", lastPhase: TopicGenerationPhase | "" = "";
 		try {
-			await this.service.generate(this.topicId, this.route, head, action, makeBackend, controller.signal, scope); await this.reload();
+			await this.service.generate(this.topicId, this.route, head, action, makeBackend, controller.signal, {
+				...opts,
+				onProgress: live => {
+					if (this.closed) return;
+					const phaseChanged = live.phase !== lastPhase;
+					lastPhase = live.phase;
+					this.live = live;
+					if (!liveNodeId) {
+						liveNodeId = live.node.id;
+						this.ui.selectedId = live.node.id;
+						if (!live.node.branchId) this.ui.mainFocusId = live.node.id;
+					}
+					if (this.liveChanged) this.liveChanged(live, phaseChanged);
+					else if (phaseChanged) this.notify();
+				},
+			});
+			this.live = undefined;
+			await this.reload();
 			if (this.closed) return;
 			const node = action.kind === "retry" ? this.study?.nodes.find(n => n.id === action.nodeId) : this.study?.nodes.slice(-1)[0];
-			if (node) { this.reveal(node.id); this.ui.selectedId = node.id; if (!node.branchId) this.ui.mainFocusId = node.id;
+			if (node) {
+				if (!liveNodeId || this.ui.selectedId === node.id || this.ui.selectedId === liveNodeId) {
+					this.reveal(node.id); this.ui.selectedId = node.id; if (!node.branchId) this.ui.mainFocusId = node.id;
+				}
 				if (action.kind === "ask" && node.status === "done" && this.ui.drafts[action.parentId] === parentDraft) delete this.ui.drafts[action.parentId];
 				if (action.kind === "retry" && node.status === "done" && node.parentId && this.ui.drafts[node.parentId]?.trim() === node.question) delete this.ui.drafts[node.parentId];
 				this.message = node.status === "done" ? "讲解已保存，生成不表示已经掌握。" : node.attempts.slice(-1)[0]?.result?.error || "讲解未完成，可显式重试。";
 			}
-		} catch (e) { this.message = String(e); try { await this.reload(); } catch { /* Keep the original actionable failure. */ } }
-		finally { this.abort = undefined; this.busy = this.generating = false; this.notify(); }
+		} catch (e) { this.live = undefined; this.message = String(e); try { await this.reload(); } catch { /* Keep the original actionable failure. */ } }
+		finally { this.live = undefined; this.abort = undefined; this.busy = this.generating = false; this.notify(); }
 	}
 	cancel(): void { this.abort?.abort(); }
 	dispose(): void { this.closed = true; this.abort?.abort(); }

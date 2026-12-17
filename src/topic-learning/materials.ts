@@ -3,7 +3,10 @@ export const scopeNames = { free: "自由讨论", selected: "选定文献", vaul
 export interface TopicMaterials { mode: keyof typeof scopeNames; papers: string[] }
 export interface TopicCitation { kind: "论文原文" | "中文译文" | "原句摘录" | "个人批注" | "知识笔记" | "仅书目"; title: string; source: string; at: number; digest: string; text: string; page?: number; section?: string }
 export const TOPIC_CITATION_LIMIT = 16;
-export interface TopicEvidence { materials: TopicMaterials; citations: TopicCitation[] }
+export interface TopicImageReceipt { label: string }
+export interface TopicWebSource { url: string; title: string; content?: string }
+export interface TopicWebEvidence { mode: "native" | "tavily"; query: string; sources: TopicWebSource[]; warning: string }
+export interface TopicEvidence { materials: TopicMaterials; citations: TopicCitation[]; images?: TopicImageReceipt[]; web?: TopicWebEvidence }
 export const paperRefs = (p: LibraryPaper): string[] => p.objects.filter(o => ["record","source","note"].includes(o.kind)).map(o => o.kind + ":" + o.id);
 export function parseTopicFileRef(id: string): string | undefined {
 	if (!id.startsWith("file:") || id.length > 800) return;
@@ -26,7 +29,25 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 		if (c?.section !== undefined && (typeof c.section !== "string" || c.section.length > 500)) throw new Error("引用章节无效");
 		if (!c || !["论文原文","中文译文","原句摘录","个人批注","知识笔记","仅书目"].includes(c.kind) || typeof c.title !== "string" || c.title.length > 500 || typeof c.source !== "string" || c.source.length > 900 || !Number.isSafeInteger(c.at) || c.at < 0 || !/^[a-f0-9]{64}$/.test(c.digest) || typeof c.text !== "string" || c.text.length > 1200 || (c.page !== undefined && (!Number.isSafeInteger(c.page) || c.page < 1))) throw new Error("引用片段无效");
 	}
-	return { materials, citations: v.citations };
+	let images: TopicImageReceipt[] | undefined;
+	if (v.images !== undefined) {
+		if (!Array.isArray(v.images) || v.images.length > 4) throw new Error("附图回执数量无效");
+		images = v.images.map(item => {
+			if (!item || typeof item !== "object" || typeof item.label !== "string" || !item.label.trim() || item.label.length > 200 || /[\x00-\x1f\x7f]/.test(item.label)) throw new Error("附图回执无效");
+			return { label: item.label.trim() };
+		});
+	}
+	let web: TopicWebEvidence | undefined;
+	if (v.web !== undefined) {
+		const w = v.web;
+		if (!w || typeof w !== "object" || !["native", "tavily"].includes(w.mode) || typeof w.query !== "string" || w.query.length > 500 || typeof w.warning !== "string" || w.warning.length > 500 || !Array.isArray(w.sources) || w.sources.length > 5) throw new Error("联网回执无效");
+		const sources: TopicWebSource[] = w.sources.map(s => {
+			if (!s || typeof s !== "object" || typeof s.url !== "string" || !/^https?:\/\//i.test(s.url) || s.url.length > 1000 || typeof s.title !== "string" || s.title.length > 500 || (s.content !== undefined && (typeof s.content !== "string" || s.content.length > 1500))) throw new Error("联网来源条目无效");
+			return { url: s.url, title: s.title, ...(s.content !== undefined ? { content: s.content } : {}) };
+		});
+		web = { mode: w.mode, query: w.query, sources, warning: w.warning };
+	}
+	return { materials, citations: v.citations, ...(images !== undefined ? { images } : {}), ...(web !== undefined ? { web } : {}) };
 }
 
 export function retrievalSummary(evidence?: TopicEvidence) {

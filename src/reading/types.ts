@@ -161,6 +161,7 @@ export interface ReadingBackendRequest {
 }
 export interface ReadingBackend {
 	profileId?: string;
+	readonly topicStreaming?: boolean;
 	webSearch?: () => import("../services/web-search").WebSearchBackendResolution;
 	name: string; model: string; images: boolean;
 	complete(request: ReadingBackendRequest): Promise<string>;

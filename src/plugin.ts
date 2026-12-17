@@ -1,5 +1,5 @@
 import { resolvePaperProfileId } from "./reading/paper-agent";
-import { gptAnnotationRequest, supportsGptAnnotations } from "./annotations/gpt-options";
+import { gptAnnotationRequest, gptOptions, supportsGptAnnotations } from "./annotations/gpt-options";
 import { KnowledgeFinder, KNOWLEDGE_FINDER } from "./views/knowledge-finder";
 import { AnnotationHighlights } from "./annotations/annotation-highlights";
 import {
@@ -38,7 +38,7 @@ import { TopicLearningView, TOPIC_LEARNING_VIEW_TYPE } from "./views/topic-learn
 import { TopicStudyService } from "./topic-learning/study-service";
 import { TopicStudyStore } from "./topic-learning/study-store";
 import { TopicStudyExports, TOPIC_EXPORT_ROOT } from "./topic-learning/export";
-import { TopicStudyView, TOPIC_STUDY_VIEW_TYPE } from "./views/topic-study";
+import { TopicStudyView, TOPIC_STUDY_VIEW_TYPE, type TopicModelOption } from "./views/topic-study";
 import { libraryMineruVerifier } from "./library/mineru-verifier";
 import { JournalPaperRecordStore, readPaperRecordIdentities } from "./library/record-store";
 import { PaperRecordService, type PaperRecordEdit } from "./library/record-service";
@@ -120,6 +120,7 @@ import {
 	normalizeTaskRunArtifacts,
 	normalizeStoredTaskRuns,
 	normalizeTopicDefaultProfileId,
+	normalizeTopicReasoningEffort,
 	sanitizeSettingsForStorage,
 } from "./runtime/persistence";
 import {
@@ -3103,6 +3104,42 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.settings.topicDefaultProfileId = normalizeTopicDefaultProfileId(id);
 		await this.saveSettings();
 	}
+	getTopicReasoningEffort(): string { return normalizeTopicReasoningEffort(this.settings.topicReasoningEffort); }
+	async setTopicReasoningEffort(effort: string): Promise<void> {
+		this.settings.topicReasoningEffort = normalizeTopicReasoningEffort(effort);
+		await this.saveSettings();
+	}
+	async topicFigureChoices(materials: TopicMaterials): Promise<{ path: string; label: string }[]> {
+		const prefixes = new Set<string>();
+		if (materials.mode === "selected") {
+			const refs = new Set(materials.papers);
+			const { papers } = await this.inspectPaperLibrary();
+			for (const p of papers) {
+				if (!paperRefs(p).some(id => refs.has(id))) continue;
+				for (const o of p.objects) if (o.source?.path.includes("/")) prefixes.add(o.source.path.slice(0, o.source.path.lastIndexOf("/") + 1));
+			}
+			for (const id of refs) {
+				const file = parseTopicFileRef(id);
+				if (file?.includes("/")) prefixes.add(file.slice(0, file.lastIndexOf("/") + 1));
+			}
+		}
+		const images = this.app.vault.getFiles().filter(f => /\.(?:png|jpe?g|webp)$/i.test(f.path) && !f.path.split("/").some(seg => seg.startsWith(".")));
+		const matched = prefixes.size ? images.filter(f => [...prefixes].some(dir => f.path.startsWith(dir))) : [];
+		return (matched.length ? matched : images).slice(0, 40).map(f => ({ path: f.path, label: f.path }));
+	}
+	async readTopicFigure(vaultPath: string): Promise<{ label: string; dataUrl: string }> {
+		const file = this.app.vault.getFileByPath(vaultPath);
+		const match = file && /\.(png|jpe?g|webp)$/i.exec(file.path);
+		if (!file || !match) throw new Error("未找到有效图像文件（支持 PNG / JPG / WEBP）");
+		const bytes = await this.app.vault.readBinary(file);
+		if (bytes.byteLength > 5 * 1024 * 1024) throw new Error("图像大小超过 5 MB 上限");
+		const mime = match[1].toLowerCase() === "jpg" ? "jpeg" : match[1].toLowerCase();
+		return { label: file.name, dataUrl: `data:image/${mime};base64,${Buffer.from(bytes).toString("base64")}` };
+	}
+	openExternalTopicUrl(url: string): void {
+		if (!/^https?:\/\//i.test(url)) return;
+		window.open(url, "_blank", "noopener,noreferrer");
+	}
 	async openTopicCitation(c: TopicCitation): Promise<void> {
 		if (c.kind === "仅书目") { await this.activatePaperLibrary(c.source); return; }
 		const temporary = c.source.startsWith("file:");
@@ -3155,11 +3192,56 @@ export default class AgentDashboardPlugin extends Plugin {
 	activateTopicStudy(topicId: string, confirmedRevision?: string, passage?: TopicPassage): Promise<void> {
 		return this.activateTopicLearning({ kind: "topic", screen: "map", sessionId: topicId, route: confirmedRevision ? undefined : "", passage }, confirmedRevision);
 	}
-	getTopicModels(): Array<{ id: string; name: string; model: string }> { return this.getVerifiedProviderProfiles().map(({ id, name, model }) => ({ id, name, model })); }
-	createTopicBackend(profileId: string): ReadingBackend {
+	getTopicModels(): TopicModelOption[] {
+		const direct: TopicModelOption[] = this.getVerifiedProviderProfiles().map((profile) => {
+			let vision = Boolean(profile.capabilities?.vision);
+			if (!vision) try { vision = this.createLLMProvider(profile).capabilities.vision; } catch { vision = false; }
+			const isGpt = profile.type === "openai" && supportsGptAnnotations(profile.model);
+			const web = isGpt ? { kind: "native" as const } : this.resolveWebSearchBackend(profile);
+			return {
+				id: profile.id,
+				name: profile.name,
+				model: profile.model,
+				vision,
+				webSearch: web.kind !== "unavailable",
+				...(web.kind === "unavailable" ? { webReason: web.reason } : {}),
+				...(isGpt ? { reasoningEfforts: [...gptOptions(profile.model).efforts] } : {}),
+			};
+		});
+		if (this.isCliBackendAvailable("codex-cli")) {
+			direct.push({
+				id: "codex-cli",
+				name: "Codex CLI",
+				model: (!this.settings.codexFollowDefaults && this.settings.codexModel) || "本机默认",
+				vision: true,
+				webSearch: false,
+				webReason: "Codex CLI 阅读沙箱禁用联网搜索",
+				reasoningEfforts: ["low", "medium", "high", "xhigh"],
+			});
+		}
+		return direct;
+	}
+	createTopicBackend(profileId: string, options?: { streaming?: boolean; reasoningEffort?: string; requestWeb?: boolean }): ReadingBackend {
+		if (profileId === "codex-cli") {
+			if (!this.isCliBackendAvailable("codex-cli")) throw new Error("未找到可用的 Codex CLI 可执行文件");
+			if (options?.requestWeb) throw new Error("Codex CLI 阅读沙箱不支持联网检索，请切换 Direct API 模型或关闭联网");
+			const effort = options?.reasoningEffort && ["low", "medium", "high", "xhigh"].includes(options.reasoningEffort)
+				? options.reasoningEffort
+				: (this.settings.codexReasoningEffort || "");
+			return new CodexReadingBackend(this.settings.codexExecutable, this.settings.codexFollowDefaults ? "" : this.settings.codexModel, this.readingPluginDirectory(), effort, Boolean(options?.streaming));
+		}
 		const profile = this.getVerifiedProviderProfiles().find(p => p.id === profileId);
-		if (!profile) throw new Error("请选择已通过连接测试的 Direct API 模型");
-		return this.createReadingBackend({ backend: profile.id, model: profile.model }, false);
+		if (!profile) throw new Error("请选择已通过连接测试的 Direct API 或已配置的 CLI 模型");
+		const isGpt = profile.type === "openai" && supportsGptAnnotations(profile.model);
+		const allowedEfforts = isGpt ? gptOptions(profile.model).efforts : [];
+		const chosenEffort = options?.reasoningEffort && allowedEfforts.includes(options.reasoningEffort) ? options.reasoningEffort : undefined;
+		const gpt = isGpt ? gptAnnotationRequest(profile.model, "context", { ...(chosenEffort ? { effort: chosenEffort } : {}), ...(options?.requestWeb ? { search: true } : {}) }) : undefined;
+		const streaming = Boolean(options?.streaming) && profile.lastTest?.streamingVerified === true;
+		const structured = !options?.streaming && supportsReadingSchema(profile);
+		const webResolver = isGpt
+			? (() => ({ kind: "native" as const, protocol: "openrouter" as import("./types/contracts").NativeWebSearchProtocol }))
+			: (() => this.resolveWebSearchBackend(profile));
+		return new DirectReadingBackend(this.createLLMProvider({ ...profile, timeoutSeconds: 120 }), profile.name, profile.model, streaming, structured, webResolver, profile.id, gpt, Boolean(options?.streaming));
 	}
 	private stopReadingClock?: () => void;
 	private isTimedReadingLeaf(leaf: WorkspaceLeaf): boolean {

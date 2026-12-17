@@ -160,6 +160,7 @@ export interface DashboardSettings {
 	libraryClassificationCache?: Record<string, string>;
 	topicAnswerLayout?: "side" | "inline";
 	topicDefaultProfileId?: string;
+	topicReasoningEffort?: string;
 	clipperProgress: Record<string, import("../views/clipper-reader").ClipProgress>;
 	paperReadingPlaces: Record<string, import("../reader/paper-files").PaperReadingPlace>;
 	readingTime?: import("../reader/reading-time").ReadingTimeLog;

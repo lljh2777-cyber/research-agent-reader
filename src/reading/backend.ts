@@ -21,7 +21,7 @@ export class DirectReadingBackend implements ReadingBackend {
 	readonly images: boolean;
 	constructor(private provider: LLMProvider, readonly name: string, readonly model: string, private streaming: boolean, private structuredOutput = false,
 		readonly webSearch?: () => import("../services/web-search").WebSearchBackendResolution, readonly profileId?: string,
-		private gptOptions?: import("../types/contracts").ProviderChatRequest["gptAnnotation"]) { this.images = provider.capabilities.vision; }
+		private gptOptions?: import("../types/contracts").ProviderChatRequest["gptAnnotation"], readonly topicStreaming = false) { this.images = provider.capabilities.vision; }
 	async complete(request: ReadingBackendRequest): Promise<string> {
 		request.signal.throwIfAborted();
 		if (request.images.length && !this.images) throw new Error("当前模型未启用图像能力");
@@ -33,7 +33,7 @@ export class DirectReadingBackend implements ReadingBackend {
 		try {
 			const options = { timeoutMs: 120_000, registerCancel: (callback: () => void) => { cancel = callback; if (request.signal.aborted) callback(); } };
 			const payload = { model: this.model, messages, ...(this.gptOptions ? {gptAnnotation:this.gptOptions} : {}), maxTokens: request.maxTokens ?? 6000, ...(request.webSearch ? { webSearch: { protocol: request.webSearch, maxResults: 3 } } : {}), ...(request.disableReasoning ? { disableReasoning: true } : {}), ...(this.structuredOutput && request.schema ? { responseSchema: { name: "reading_result", schema: request.schema } } : {}) };
-			const result = this.streaming && !this.gptOptions ? await this.provider.stream(payload, (delta) => request.onDelta?.(delta), options) : await this.provider.complete(payload, options);
+			const result = this.streaming && (!this.gptOptions || this.topicStreaming) ? await this.provider.stream(payload, (delta) => request.onDelta?.(delta), options) : await this.provider.complete(payload, options);
 			request.signal.throwIfAborted();
 			const usage = readingUsage(result.raw?.usage); if (usage) request.onUsage?.(usage);
 			if (request.rejectTruncated && outputLimitReached(result.raw)) throw new OutputLimitError("模型输出达到上限");
@@ -41,16 +41,16 @@ export class DirectReadingBackend implements ReadingBackend {
 		} finally { request.signal.removeEventListener("abort", abort); }
 	}
 }
-export function readingCodexArgs(directory: string, model: string, images: string[]): string[] {
+export function readingCodexArgs(directory: string, model: string, images: string[], reasoningEffort = ""): string[] {
 	return ["exec", "--ephemeral", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
 		"--disable", "shell_tool", "--disable", "apps", "--disable", "browser_use", "--disable", "browser_use_external",
-		"-c", 'web_search="disabled"', "-C", directory, ...(model ? ["--model", model] : []),
+		"-c", 'web_search="disabled"', ...(reasoningEffort ? ["-c", `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`] : []), "-C", directory, ...(model ? ["--model", model] : []),
 		...images.flatMap((filename) => ["--image", filename]), "-"];
 }
 export class CodexReadingBackend implements ReadingBackend {
 	readonly images = true;
 	readonly name = "Codex CLI";
-	constructor(private executable: string, readonly model: string, private pluginDirectory: string) {}
+	constructor(private executable: string, readonly model: string, private pluginDirectory: string, private reasoningEffort = "", readonly topicStreaming = false) {}
 	async complete(request: ReadingBackendRequest): Promise<string> {
 		request.signal.throwIfAborted();
 		const directory = path.join(this.pluginDirectory, "reading-runs", randomUUID());
@@ -63,14 +63,14 @@ export class CodexReadingBackend implements ReadingBackend {
 			await fs.writeFile(filename, Buffer.from(match[2], "base64"), { flag: "wx", mode: 0o600 }); imagePaths.push(filename);
 		}
 		request.signal.throwIfAborted();
-		let executable = this.executable; let args = readingCodexArgs(directory, this.model, imagePaths);
+		let executable = this.executable; let args = readingCodexArgs(directory, this.model, imagePaths, this.reasoningEffort);
 		if (process.platform === "win32" && /\.(cmd|bat)$/i.test(executable)) {
 			const shim = executable.replace(/\.(cmd|bat)$/i, ".ps1"); await fs.access(shim);
 			executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");
 			args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", shim, ...args];
 		}
 		return new Promise((resolve, reject) => {
-			let pending = ""; let errorText = ""; let answer = ""; let total = 0; let settled = false;
+			let pending = ""; let errorText = ""; let answer = ""; let streamedLen = 0; let total = 0; let settled = false;
 			const child = spawn(executable, args, { cwd: directory, windowsHide: true, shell: false, stdio: ["pipe", "pipe", "pipe"] });
 			const finish = (error?: Error): void => {
 				if (settled) return; settled = true; request.signal.removeEventListener("abort", abort); clearTimeout(timer);
@@ -82,7 +82,13 @@ export class CodexReadingBackend implements ReadingBackend {
 				try {
 					const event = JSON.parse(line);
 					if (event.type === "turn.completed") { const usage = readingUsage(event.usage); if (usage) request.onUsage?.(usage); }
-					if (event.type === "item.completed" && event.item?.type === "agent_message" && typeof event.item.text === "string") answer = event.item.text;
+					if ((event.type === "item.updated" || event.type === "item.completed") && event.item?.type === "agent_message" && typeof event.item.text === "string") {
+						answer = event.item.text;
+						if (answer.length > streamedLen) {
+							request.onDelta?.(answer.slice(streamedLen));
+							streamedLen = answer.length;
+						}
+					}
 					if (event.type === "error" || event.type === "turn.failed") errorText += "\n" + (event.message || event.error?.message || "Codex 请求失败");
 				} catch { /* Non-JSON CLI diagnostics are not assistant messages. */ }
 			};
