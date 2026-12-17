@@ -47,10 +47,16 @@ export function readingCodexArgs(directory: string, model: string, images: strin
 		"-c", 'web_search="disabled"', ...(reasoningEffort ? ["-c", `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`] : []), "-C", directory, ...(model ? ["--model", model] : []),
 		...images.flatMap((filename) => ["--image", filename]), "-"];
 }
+export const CODEX_DEFAULT_MODEL_LABEL = "本机默认";
 export class CodexReadingBackend implements ReadingBackend {
 	readonly images = true;
 	readonly name = "Codex CLI";
-	constructor(private executable: string, readonly model: string, private pluginDirectory: string, private reasoningEffort = "", readonly topicStreaming = false) {}
+	readonly model: string;
+	private readonly cliModel: string;
+	constructor(private executable: string, cliModel: string, private pluginDirectory: string, private reasoningEffort = "", readonly topicStreaming = false, displayModel?: string) {
+		this.cliModel = cliModel.trim();
+		this.model = (displayModel ?? this.cliModel).trim();
+	}
 	async complete(request: ReadingBackendRequest): Promise<string> {
 		request.signal.throwIfAborted();
 		const directory = path.join(this.pluginDirectory, "reading-runs", randomUUID());
@@ -63,7 +69,7 @@ export class CodexReadingBackend implements ReadingBackend {
 			await fs.writeFile(filename, Buffer.from(match[2], "base64"), { flag: "wx", mode: 0o600 }); imagePaths.push(filename);
 		}
 		request.signal.throwIfAborted();
-		let executable = this.executable; let args = readingCodexArgs(directory, this.model, imagePaths, this.reasoningEffort);
+		let executable = this.executable; let args = readingCodexArgs(directory, this.cliModel, imagePaths, this.reasoningEffort);
 		if (process.platform === "win32" && /\.(cmd|bat)$/i.test(executable)) {
 			const shim = executable.replace(/\.(cmd|bat)$/i, ".ps1"); await fs.access(shim);
 			executable = path.join(process.env.SystemRoot || "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe");

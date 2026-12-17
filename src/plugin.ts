@@ -173,7 +173,7 @@ import { ReadingWorkspaceView } from "./views/reading-workspace";
 import { ReadingWorkspaceService } from "./reading/workspace";
 import { ReadingEngine } from "./reading/engine";
 import { readingHash } from "./reading/document";
-import { DirectReadingBackend, CodexReadingBackend } from "./reading/backend";
+import { CODEX_DEFAULT_MODEL_LABEL, DirectReadingBackend, CodexReadingBackend } from "./reading/backend";
 import { READING_VIEW_TYPE, type ReadingBackend, type ReadingSession } from "./reading/types";
 import { latestReading } from "./reading/catalog";
 import { InlinePaperReading } from "./views/inline-paper-reading";
@@ -3209,10 +3209,12 @@ export default class AgentDashboardPlugin extends Plugin {
 			};
 		});
 		if (this.isCliBackendAvailable("codex-cli")) {
+			const inherit = this.settings.codexFollowDefaults || this.settings.codexConfigSource === "cc-switch";
+			const cliModel = inherit ? "" : this.settings.codexModel.trim();
 			direct.push({
 				id: "codex-cli",
 				name: "Codex CLI",
-				model: (!this.settings.codexFollowDefaults && this.settings.codexModel) || "本机默认",
+				model: cliModel || CODEX_DEFAULT_MODEL_LABEL,
 				vision: true,
 				webSearch: false,
 				webReason: "Codex CLI 阅读沙箱禁用联网搜索",
@@ -3225,10 +3227,12 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (profileId === "codex-cli") {
 			if (!this.isCliBackendAvailable("codex-cli")) throw new Error("未找到可用的 Codex CLI 可执行文件");
 			if (options?.requestWeb) throw new Error("Codex CLI 阅读沙箱不支持联网检索，请切换 Direct API 模型或关闭联网");
+			const inherit = this.settings.codexFollowDefaults || this.settings.codexConfigSource === "cc-switch";
+			const cliModel = inherit ? "" : this.settings.codexModel.trim();
 			const effort = options?.reasoningEffort && ["low", "medium", "high", "xhigh"].includes(options.reasoningEffort)
 				? options.reasoningEffort
-				: (this.settings.codexReasoningEffort || "");
-			return new CodexReadingBackend(this.settings.codexExecutable, this.settings.codexFollowDefaults ? "" : this.settings.codexModel, this.readingPluginDirectory(), effort, Boolean(options?.streaming));
+				: (inherit ? "" : (this.settings.codexReasoningEffort || ""));
+			return new CodexReadingBackend(this.settings.codexExecutable, cliModel, this.readingPluginDirectory(), effort, Boolean(options?.streaming), cliModel || CODEX_DEFAULT_MODEL_LABEL);
 		}
 		const profile = this.getVerifiedProviderProfiles().find(p => p.id === profileId);
 		if (!profile) throw new Error("请选择已通过连接测试的 Direct API 或已配置的 CLI 模型");

@@ -1,7 +1,7 @@
 import type { ReadingBackend } from "../reading/types";
 import { learningAncestors } from "../learning/graph";
 import { TOPIC_HASH, TOPIC_ID } from "./contracts";
-import { UNDERSTANDING_LABELS, type TopicStudy, type TopicUnderstanding } from "./study";
+import { UNDERSTANDING_LABELS, type TopicNodeSpec, type TopicStudy, type TopicUnderstanding } from "./study";
 import type { TopicGenerateAction, TopicGenerateOptions, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "./study-service";
 
 export interface TopicStudyUI { selectedId: string; mainFocusId: string; collapsed: string[]; drafts: Record<string, string>; zoom: number; mapX: number; mapY: number; }
@@ -14,6 +14,14 @@ export class TopicStudyController {
 	private abort?: AbortController; private closed = false;
 	constructor(readonly service: TopicStudyService, private readonly changed: () => void, private readonly liveChanged?: (live: TopicLiveNodeState, phaseChanged: boolean) => void) {}
 	get locked(): boolean { return this.busy && !this.generating; }
+	private get activeLive(): TopicLiveNodeState | undefined {
+		return this.live && this.live.topicId === this.topicId && this.live.route === this.route ? this.live : undefined;
+	}
+	private effectiveNodes(): TopicNodeSpec[] {
+		const nodes: TopicNodeSpec[] = this.study?.nodes ?? [];
+		const live = this.activeLive;
+		return live && !nodes.some(n => n.id === live.node.id) ? [...nodes, live.node] : nodes;
+	}
 	get selected() { return this.study?.nodes.find(n => n.id === this.ui.selectedId); }
 	get hasDrafts(): boolean { return Object.values(this.ui.drafts).some(v => v.trim()); }
 	state(): Record<string, unknown> { return { topicId: this.topicId, route: this.route, ui: structuredClone(this.ui) }; }
@@ -63,13 +71,17 @@ export class TopicStudyController {
 	}
 	select(id: string): void {
 		if (this.locked) return;
-		const liveMatch = this.live?.topicId === this.topicId && this.live?.route === this.route && this.live.node.id === id;
-		if (!liveMatch && !this.study?.nodes.some(n => n.id === id)) return;
-		if (!liveMatch) this.reveal(id);
-		this.ui.selectedId = id; if (!liveMatch && !this.selected?.branchId) this.ui.mainFocusId = id; this.notify();
+		const node = this.effectiveNodes().find(n => n.id === id);
+		if (!node) return;
+		this.reveal(id);
+		this.ui.selectedId = id;
+		if (!node.branchId) this.ui.mainFocusId = id;
+		this.notify();
 	}
-	private mapAncestors(id: string) {
-		const path = learningAncestors(this.study!.nodes, id);
+	private mapAncestors(id: string): TopicNodeSpec[] {
+		const nodes = this.effectiveNodes();
+		if (!id || !nodes.some(n => n.id === id)) return [];
+		const path = learningAncestors(nodes, id);
 		let start = path.length - 1;
 		while (start > 0 && path[start].branchId) start--;
 		return path.slice(start, -1);
@@ -80,8 +92,8 @@ export class TopicStudyController {
 	}
 	returnToMain(): void { this.select(this.ui.mainFocusId || this.study?.graph.mainIds.slice(-1)[0] || ""); }
 	get collapsibleIds(): string[] {
-		const nodes = this.study?.nodes;
-		if (!nodes?.length) return [];
+		const nodes = this.effectiveNodes();
+		if (!nodes.length) return [];
 		const parents = new Set<string>();
 		for (const n of nodes) if (n.parentId && n.branchId) parents.add(n.parentId);
 		return nodes.filter(n => parents.has(n.id)).map(n => n.id);
@@ -94,11 +106,12 @@ export class TopicStudyController {
 			this.notify();
 			return;
 		}
-		const { nodes, graph } = this.study;
+		const nodes = this.effectiveNodes(), { graph } = this.study;
 		const mainCollapsible = this.collapsibleIds.filter(id => !nodes.find(n => n.id === id)?.branchId);
 		const targets = mainCollapsible.length ? mainCollapsible : this.collapsibleIds;
 		if (!targets.length) return;
-		if (this.selected?.branchId) {
+		const current = nodes.find(n => n.id === this.ui.selectedId);
+		if (current?.branchId) {
 			const root = this.mapAncestors(this.ui.selectedId)[0]?.id;
 			if (root) {
 				this.ui.selectedId = root;
@@ -110,7 +123,7 @@ export class TopicStudyController {
 	}
 	toggle(id: string): void {
 		if (this.locked || !this.study) return;
-		const { nodes, graph } = this.study;
+		const nodes = this.effectiveNodes(), { graph } = this.study;
 		const branch = graph.branches.find(b => b.id === id || b.nodeIds[0] === id);
 		const root = branch?.nodeIds[0] ?? id;
 		const remaining = this.ui.collapsed.filter(key => key !== root && key !== branch?.id);
@@ -119,7 +132,7 @@ export class TopicStudyController {
 		} else {
 			if (!nodes.some(n => n.parentId === root && n.branchId)) return;
 			this.ui.collapsed.push(id);
-			if (this.selected && this.mapAncestors(this.ui.selectedId).some(n => n.id === root)) {
+			if (this.ui.selectedId && this.mapAncestors(this.ui.selectedId).some(n => n.id === root)) {
 				this.ui.selectedId = root;
 				if (graph.mainIds.includes(root)) this.ui.mainFocusId = root;
 			}

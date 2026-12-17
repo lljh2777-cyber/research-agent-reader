@@ -264,7 +264,7 @@ export class TopicStudyPanel {
 	private expanded = false;
 	private overview?: { zoom: number; mapX: number; mapY: number; fit: boolean };
 	private closed = false; private renderer?: Component; private renderId = 0;
-	private streamComp?: Component; private streamFrame = 0; private pendingLive?: TopicLiveNodeState;
+	private streamComp?: Component; private streamFrame = 0; private pendingLive?: TopicLiveNodeState; private mountedLiveId = "";
 	private mapSelection?: string; private focusMap = false;
 	private mapSplit = 0.5;
 	private pendingImages: Record<string, TopicPendingImage[]> = {};
@@ -310,7 +310,7 @@ export class TopicStudyPanel {
 	hide(): void {
 		const win = this.contentEl.doc?.defaultView;
 		if (this.streamFrame && win?.cancelAnimationFrame) win.cancelAnimationFrame(this.streamFrame);
-		this.streamFrame = 0; this.pendingLive = undefined;
+		this.streamFrame = 0; this.pendingLive = undefined; this.mountedLiveId = "";
 		this.streamComp?.unload(); this.streamComp = undefined;
 		this.exportModal?.close(); this.exportModal = undefined; this.renderer?.unload(); this.renderer = undefined;
 	}
@@ -358,13 +358,16 @@ export class TopicStudyPanel {
 	}
 	private handleLiveProgress(live: TopicLiveNodeState, phaseChanged: boolean): void {
 		if (this.closed || this.navigation.visible?.() === false) return;
-		if (phaseChanged && live.phase !== "streaming") { this.render(); return; }
-		const card = this.contentEl.querySelector?.(`[data-study-node="${live.node.id}"]`);
-		if (!card) { this.render(); return; }
-		if (phaseChanged) {
-			const liveBadge = card.querySelector?.('[data-badge="live"]');
-			if (!liveBadge) { this.render(); return; }
+		if (this.mountedLiveId !== live.node.id || (phaseChanged && live.phase !== "streaming")) {
+			this.render();
+			return;
 		}
+		const card = this.contentEl.querySelector?.(`[data-study-node="${live.node.id}"]`);
+		if (card && phaseChanged && !card.querySelector?.('[data-badge="live"]')) {
+			this.render();
+			return;
+		}
+		if (!card && this.controller.ui.selectedId !== live.node.id) return;
 		this.pendingLive = live;
 		const win = this.contentEl.doc?.defaultView;
 		if (!win?.requestAnimationFrame) {
@@ -383,12 +386,16 @@ export class TopicStudyPanel {
 	}
 	private patchLiveDom(live: TopicLiveNodeState): void {
 		const card = this.contentEl.querySelector?.(`[data-study-node="${live.node.id}"]`) as HTMLElement | null;
-		if (!card) { this.render(); return; }
-		card.dataset.livePhase = live.phase;
-		const titleBtn = card.querySelector?.('[data-study-action="map-select"]') as HTMLButtonElement | null;
-		if (titleBtn && live.title) { titleBtn.setText(live.title); titleBtn.title = live.title; }
-		const badge = card.querySelector?.('[data-badge="live"]') as HTMLElement | null;
-		badge?.setText(livePhaseLabels[live.phase]);
+		if (card) {
+			card.dataset.livePhase = live.phase;
+			const titleBtn = card.querySelector?.('[data-study-action="map-select"]') as HTMLButtonElement | null;
+			if (titleBtn && live.title) { titleBtn.setText(live.title); titleBtn.title = live.title; }
+			const badge = card.querySelector?.('[data-badge="live"]') as HTMLElement | null;
+			badge?.setText(livePhaseLabels[live.phase]);
+		} else if (this.mountedLiveId !== live.node.id) {
+			this.render();
+			return;
+		}
 		if (this.controller.ui.selectedId !== live.node.id) return;
 		const answer = this.contentEl.querySelector?.(`[data-answer-node="${live.node.id}"]`) as HTMLElement | null;
 		if (!answer) return;
@@ -460,10 +467,11 @@ export class TopicStudyPanel {
 		this.renderId++;
 		const win = this.contentEl.doc?.defaultView;
 		if (this.streamFrame && win?.cancelAnimationFrame) win.cancelAnimationFrame(this.streamFrame);
-		this.streamFrame = 0; this.pendingLive = undefined;
+		this.streamFrame = 0; this.pendingLive = undefined; this.mountedLiveId = "";
 		this.streamComp?.unload(); this.streamComp = undefined;
 		this.renderer?.unload(); this.renderer = new Component(); this.renderer.load(); this.contentEl.empty(); this.contentEl.addClass("rar-study");
 		if (s) { this.renderTopicMap(); return; }
+		this.mountedLiveId = "";
 		const header = this.contentEl.createDiv("rar-study-header"), title = header.createDiv(); title.createEl("h1", { text: "主题学习" });
 		title.createEl("p", { text: "开发预览 · 一般知识讲解，尚未完成独立教学审阅。", cls: "rar-study-muted" });
 		this.button(header, "← 主题学习", "back-topics", () => { void this.navigation.back().catch(e => this.showError(e)); }, c.busy);
@@ -484,6 +492,7 @@ export class TopicStudyPanel {
 	}
 	private renderTopicMap(): void {
 		const c = this.controller, s = c.study!, view = this.displayStudy(), root = this.contentEl.createDiv("rar-study-page");
+		this.mountedLiveId = view.live?.node.id || "";
 		this.materials ||= s.nodes.slice(-1)[0]?.attempts.slice(-1)[0]?.evidence?.materials || s.session.materials || {mode:"free",papers:[]};
 		const heading = root.createDiv("rar-study-map-heading");
 		const titleGroup = heading.createDiv("rar-study-map-title-group");
@@ -856,7 +865,13 @@ export class TopicStudyPanel {
 		if (c.ui.drafts[node.id]?.trim()) meta.createSpan({ text: "草稿" }).dataset.badge = "draft";
 		const tools = card.createDiv("rar-study-card-tools");
 		if (point.hasChildren) {
-			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => c.toggle(node.id), c.locked);
+			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => {
+				if (!point.hiddenCount && this.expanded && this.host.getTopicLayout() === "inline" && c.ui.selectedId !== node.id
+					&& (nodes || []).some(n => n.id === c.ui.selectedId) && activeTreeLineage(nodes || [], c.ui.selectedId).some(n => n.id === node.id)) {
+					this.expanded = false;
+				}
+				c.toggle(node.id);
+			}, c.locked);
 			fold.setAttribute("aria-expanded", String(!point.hiddenCount));
 		}
 		if (live) {
@@ -941,7 +956,8 @@ export class TopicStudyPanel {
 			svg.setAttribute("width", String(layout.width));
 			svg.setAttribute("height", String(layout.height));
 			layout.nodes.forEach(point => {
-				const card = cards.get(point.id)!;
+				const card = cards.get(point.id);
+				if (!card) return;
 				card.style.left = point.x + "px";
 				card.style.top = point.y + "px";
 			});
@@ -987,13 +1003,15 @@ export class TopicStudyPanel {
 			if (expanded) {
 				// Reserve the other branches' space before fitting a long answer.
 				// Only the answer scrolls when its height would push zoom below 90%.
-				const card = cards.get(expanded.nodeId)!;
-				const budget = Math.floor(viewport.clientHeight / 0.9);
-				const otherRows = layoutTopicMap(nodes, graph, {
-					collapsed: c.ui.collapsed, expanded: { ...expanded, height: budget },
-				}).height - budget;
-				card.style.maxHeight = Math.max(300, budget - otherRows) + "px";
-				measure();
+				const card = cards.get(expanded.nodeId);
+				if (card) {
+					const budget = Math.floor(viewport.clientHeight / 0.9);
+					const otherRows = layoutTopicMap(nodes, graph, {
+						collapsed: c.ui.collapsed, expanded: { ...expanded, height: budget },
+					}).height - budget;
+					card.style.maxHeight = Math.max(300, budget - otherRows) + "px";
+					measure();
+				}
 			}
 			centerMap();
 		};
@@ -1001,7 +1019,12 @@ export class TopicStudyPanel {
 		iconButton("定位当前", "locate-fixed", "focus-map", () => { this.focusMap = true; c.select(c.ui.selectedId); }, c.locked || !view.selected);
 		if (c.collapsibleIds.length) {
 			const canCollapse = layout.nodes.some(n => n.hasChildren && !n.hiddenCount);
-			iconButton(canCollapse ? "收起全部支线" : "展开全部支线", canCollapse ? "fold-vertical" : "unfold-vertical", "toggle-folds", () => c.setAllCollapsed(canCollapse), c.locked);
+			iconButton(canCollapse ? "收起全部支线" : "展开全部支线", canCollapse ? "fold-vertical" : "unfold-vertical", "toggle-folds", () => {
+				if (canCollapse && this.expanded && this.host.getTopicLayout() === "inline" && view.selected?.branchId) {
+					this.expanded = false;
+				}
+				c.setAllCollapsed(canCollapse);
+			}, c.locked);
 		}
 		const help = actions.createSpan({ cls: "rar-study-map-help", attr: { tabindex: "0", "aria-label": shortcuts } });
 		setIcon(help.createSpan({ attr: { "aria-hidden": "true" } }), "keyboard");
@@ -1092,29 +1115,31 @@ export class TopicStudyPanel {
 		// Only move cards and paths on resize so selection and focused controls survive.
 		function measure() {
 			if (!expanded) return;
-			const height = cards.get(expanded.nodeId)!.offsetHeight;
+			const card = cards.get(expanded.nodeId);
+			if (!card) return;
+			const height = card.offsetHeight;
 			if (!(height > 0) || height === expanded.height) return;
 			expanded.height = height;
 			layout = calculate();
 			position();
 		}
-		if (expanded) {
-			const card = cards.get(expanded.nodeId)!;
+		const expandedCard = expanded ? cards.get(expanded.nodeId) : undefined;
+		if (expanded && expandedCard) {
 			measure();
 			const win = doc.defaultView;
-			if (win) {
+			if (win?.ResizeObserver) {
 				let frame = 0;
 				const schedule = () => {
 					if (!frame) frame = win.requestAnimationFrame(() => {
 						frame = 0;
-						if (card.offsetHeight === expanded.height) return;
+						if (expandedCard.offsetHeight === expanded.height) return;
 						measure();
 						if (this.overview?.fit) centerMap();
 					});
 				};
 				const observer = new win.ResizeObserver(schedule);
-				observer.observe(card);
-				this.renderer!.register(() => { observer.disconnect(); win.cancelAnimationFrame(frame); });
+				observer.observe(expandedCard);
+				this.renderer!.register(() => { observer.disconnect(); win.cancelAnimationFrame?.(frame); });
 			}
 		}
 		viewport.scrollLeft = c.ui.mapX;
