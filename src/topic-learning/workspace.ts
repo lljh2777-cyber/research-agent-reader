@@ -5,9 +5,32 @@ import type { TopicLearningService } from "./service";
 import type { TopicHistory, TopicRevision } from "./store";
 import type { TopicIntent, TopicModule, TopicPlan } from "./types";
 import type { TopicMaterials } from "./materials";
+import { TopicStudyStore } from "./study-store";
+import type { TopicStudy } from "./study";
 
 export interface TopicDraft { id: string; base: string; intent: TopicIntent; plan?: TopicPlan; }
-export interface TopicListItem { id: string; title: string; goal: string; updatedAt: string; status: string; scope?: TopicMaterials["mode"]; }
+export type TopicFilter = "all" | "draft" | "question" | "revisit";
+interface Activity { route: string; date: string; stamp?: string; search: string; draft: boolean; question: boolean; revisit: boolean; }
+export interface TopicListItem {
+	id: string; title: string; goal: string; updatedAt: string; status: string; scope?: TopicMaterials["mode"];
+	search: string; draft: boolean; activity: Activity[];
+}
+function summarize(study: TopicStudy, date: string): Activity {
+	const terms = new Set<string>();
+	for (const node of study.nodes) {
+		terms.add(node.question); terms.add(node.title);
+		for (const { evidence } of node.attempts) {
+			if (evidence?.materials.mode === "selected") for (const id of evidence.materials.papers) terms.add(id);
+			for (const row of evidence?.coverage || []) terms.add(row.title);
+			for (const citation of evidence?.citations || []) { terms.add(citation.title); terms.add(citation.source); }
+		}
+	}
+	return { route: study.routeDigest, date, search: [...terms].join("\n").toLowerCase(),
+		draft: study.nodes.some(n => n.status !== "done" && !!n.attempts.slice(-1)[0]?.result?.response),
+		question: study.nodes.some(n => n.understanding?.state === "question"),
+		revisit: study.nodes.some(n => n.understanding?.state === "revisit") };
+}
+const recentFirst = (a: TopicListItem, b: TopicListItem) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
 export interface TopicUsage { state: "running" | "returned" | "failed" | "cancelled"; provider: string; model: string; input?: number; output?: number; cachedInput?: number; }
 const blank = (): TopicDraft => ({ id: "", base: "", intent: { topic: "", goal: "", background: "" } });
 const fromRevision = (r: TopicRevision): TopicDraft => ({ id: r.session.id, base: r.digest, intent: structuredClone(r.session.intent), ...(r.session.plan ? { plan: structuredClone(r.session.plan) } : {}) });
@@ -26,15 +49,37 @@ export class TopicWorkspaceController {
 	draft = blank();
 	history?: TopicHistory;
 	current?: TopicRevision;
-	items: TopicListItem[] = [];
-	total = 0;
+	private catalog: TopicListItem[] = [];
+	get items(): TopicListItem[] { return this.catalog.slice(0, this.limit); }
+	get total(): number { return this.catalog.length; }
 	limit = 40;
 	phase: "idle" | "loading" | "saving" | "generating" = "idle";
 	message = "";
 	usage?: TopicUsage;
 	private closed = false;
 	private abort?: AbortController;
-	constructor(readonly service: TopicLearningService, private readonly changed: () => void) {}
+	constructor(readonly service: TopicLearningService, private readonly changed: () => void,
+		private readonly studies = new TopicStudyStore(service.store.storage)) {}
+	page(query: string, filter: TopicFilter = "all", draftTopic = "") {
+		const term = query.trim().toLowerCase();
+		const editing = filter === "draft" && this.dirty ? this.draft.id : "";
+		const matches = this.catalog.filter(item => {
+			const text = !term || item.search.includes(term) || item.activity.some(a => a.search.includes(term));
+			if (!text || filter === "all") return text;
+			if (filter === "draft" && (item.draft || draftTopic === item.id || editing === item.id)) return true;
+			return item.activity.some(a => a[filter]);
+		});
+		return { items: matches.slice(0, this.limit), count: matches.length };
+	}
+	recordActivity(study: TopicStudy, date: string): void {
+		const item = this.catalog.find(row => row.id === study.session.id);
+		if (!item || !date) return;
+		const previous = item.activity.find(a => a.route === study.routeDigest);
+		if (previous && previous.date > date) return;
+		item.activity = [summarize(study, date), ...item.activity.filter(a => a.route !== study.routeDigest)];
+		if (item.updatedAt < date) item.updatedAt = date;
+		this.catalog.sort(recentFirst);
+	}
 	get busy(): boolean { return this.phase !== "idle"; }
 	get dirty(): boolean { return topicDigest(this.draft) !== topicDigest(this.current ? fromRevision(this.current) : { ...blank(), id: this.draft.id }); }
 	get intentDirty(): boolean { return !this.current || topicDigest(this.draft.intent) !== topicDigest(this.current.session.intent); }
@@ -56,14 +101,37 @@ export class TopicWorkspaceController {
 	async refresh(): Promise<void> { await this.operation("loading", async () => { await this.readSelected(); await this.readList(); }); }
 	private async readList(): Promise<void> {
 		const ids = await this.service.store.list(), items: TopicListItem[] = [];
-		for (const id of ids.slice(0, this.limit)) {
+		const cached = new Map(this.catalog.map(item => [item.id, item.activity]));
+		const read = async (id: string) => {
 			if (this.closed) return;
 			const h = id === this.draft.id && this.history ? this.history : await this.service.store.read(id);
 			const session = h.current?.session;
-			items.push({ id, title: session?.intent.topic || (h.errors.length ? "需处理的主题历史" : id), goal: session?.intent.goal || "请查看保留的历史版本", updatedAt: session?.updatedAt || "", status: topicStatus(h),
+			const title = session?.intent.topic || (h.errors.length ? "需处理的主题历史" : id), goal = session?.intent.goal || "请查看保留的历史版本";
+			const activity: Activity[] = [];
+			let updatedAt = session?.updatedAt || "", status = topicStatus(h);
+			try {
+				for (const route of await this.studies.list(id)) {
+					if (this.closed) return;
+					const prior = cached.get(id)?.find(a => a.route === route);
+					try {
+						const next = await this.studies.readForList(id, route, prior?.stamp);
+						const entry = !next ? prior : next.study ? { ...summarize(next.study, next.date), stamp: next.stamp } : undefined;
+						if (!entry) continue;
+						if (entry.date > updatedAt) updatedAt = entry.date;
+						activity.push(entry);
+					} catch { status = "问答历史需处理"; }
+				}
+			} catch { status = "问答历史需处理"; }
+			activity.sort((a,b) => b.date.localeCompare(a.date));
+			const search = [title, goal, id, ...(session?.materials?.papers || []), ...(session?.plan?.modules.map(m => m.question) || [])].join("\n").toLowerCase();
+			items.push({ id, title, goal, updatedAt, status, search, activity, draft: !!session && !session.confirmation,
 				scope: !h.errors.length && session?.confirmation ? session.materials?.mode : undefined });
+		};
+		// Bound concurrent vault work. Pagination is applied only after sorting and filtering.
+		for (let i = 0; i < ids.length && !this.closed; i += 4) {
+			await Promise.all(ids.slice(i, i + 4).map(read));
 		}
-		if (!this.closed) { this.total = ids.length; this.items = items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)); }
+		if (!this.closed) this.catalog = items.sort(recentFirst);
 	}
 	async select(id: string, discard = false): Promise<void> {
 		if (this.busy || this.closed) return;

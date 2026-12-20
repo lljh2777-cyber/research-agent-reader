@@ -6664,6 +6664,8 @@ body.agent-dashboard-mineru-resizing {
 .rar-topic-status:empty { display: none; }
 .rar-topic-home .rar-topic-recent > h2 { margin: 0 0 10px; font-size: 13px; font-weight: 600; color: var(--text-muted); }
 .rar-topic-recent-list { display: grid; gap: 6px; }
+.rar-topic-history-filters { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.rar-topic-history-filters .rar-topic-field { flex: 1 1 180px; margin: 0; }
 .rar-topic-recent-list button {
 	display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; text-align: start;
 	border: 1px solid var(--rar-border); border-radius: var(--rar-radius-md); background: var(--rar-bg-elevated); box-shadow: none;

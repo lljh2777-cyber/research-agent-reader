@@ -11,7 +11,7 @@ import { contentHash } from "../retrieval/chunks";
 import type { KnowledgeRetrievalService } from "../retrieval/service";
 import type { KnowledgeHit } from "../retrieval/types";
 import { articleAnnotationNames, isAnnotationFile, noteDirectory } from "../runtime/library-directories";
-import { paperRefs, parseTopicFileRef, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicCoverage } from "./materials";
+import { paperRefs, parseTopicFileRef, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicCoverage, type TopicScan } from "./materials";
 import { jatsPassages, textPassages, topicPdfText } from "./material-text";
 import { topicQueryTerms } from "./retrieval-query";
 
@@ -35,12 +35,13 @@ async function rankedNotes(search: KnowledgeSearch | undefined, query: string, i
 }
 
 export async function searchTopicMaterials(app: App, papers: LibraryPaper[], scope: TopicMaterials, question: string,
-	signal: AbortSignal, search?: KnowledgeSearch, report?: (coverage: TopicCoverage[]) => void): Promise<TopicSearchHit[]> {
+	signal: AbortSignal, search?: KnowledgeSearch, report?: (coverage: TopicCoverage[], scan: TopicScan) => void): Promise<TopicSearchHit[]> {
 	if (scope.mode === "free") return [];
 	signal.throwIfAborted();
 	const selected = scope.mode === "selected", refs = new Set(scope.papers);
 	const limit = selected && refs.size === 1 ? 8 : TOPIC_CITATION_LIMIT;
 	const query = topicQueryTerms(question);
+	const scanStats: TopicScan = { files: 0, pdfReads: 0, pdfBytes: 0 };
 	const documents = new Map<string, Document>(), mineru = new Set<string>();
 	const annotations = new Set<string>(), owners = new Map<string, string>();
 	const learningRecords = new Set<string>();
@@ -137,6 +138,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const ranks = await rankedNotes(search, query.expanded, question.split("\n")[0], paths, signal);
 	for (const [source, { title, kind, group }] of documents) {
 		signal.throwIfAborted();
+		scanStats.files++;
 		const scan = (passages: ReturnType<typeof textPassages>, digest: string, page?: number) => {
 			const ranked = ranks.get(source)?.filter(({ hit }) => hit.hash === digest);
 			// One indexed chunk may span many paragraphs. Apply its rank only once.
@@ -159,7 +161,9 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		};
 		try {
 			if (/\.pdf$/i.test(source)) {
-				const { pages, digest } = await topicPdfText(app, source, signal);
+				const { pages, digest } = await topicPdfText(app, source, signal, size => {
+					scanStats.pdfReads++; scanStats.pdfBytes += size;
+				});
 				pages.forEach((text, index) => scan(textPassages(text, false), digest, index + 1));
 			} else if (/\.(md|xml)$/i.test(source)) {
 				const file = fileByPath(source);
@@ -183,6 +187,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	}
 	for (const path of annotations) {
 		signal.throwIfAborted();
+		scanStats.files++;
 		try {
 			const file = fileByPath(path);
 			const raw = file ? await app.vault.cachedRead(file) : isClipperPath(path) ? await readAnnotationDocument(app, path) : null;
@@ -237,14 +242,14 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	}
 	signal.throwIfAborted();
 	const ranked = [...chosen].sort(byScore);
-	if (selected && report) report([...refs].map(id => {
+	if (report) report(selected ? [...refs].map(id => {
 		const group = aliases.get(id) ?? id;
 		const title = (titles.get(group) || parseTopicFileRef(id) || id).slice(0, 500);
 		const numbers = ranked.flatMap((hit, i) => hit.group === group ? [i + 1] : []);
 		const hits = best.get(group) ?? [];
 		const failed = !readable.has(group) || (hits.length && hits.every(hit => checked.get(hit.row.source) === false));
 		return { id, title, numbers, status: numbers.length ? "included" : failed ? "failed" : hits.length ? "limit" : "miss" };
-	}));
+	}) : [], scanStats);
 	const result: TopicSearchHit[] = ranked.map(hit => hit.row);
 	// Preserve the standalone temporary-file preview API. Previews never enter study evidence.
 	if (selected && refs.size === 1 && result.length < limit) for (const preview of previews.values()) {

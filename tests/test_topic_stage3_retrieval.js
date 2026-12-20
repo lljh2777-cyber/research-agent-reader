@@ -139,6 +139,14 @@ async function pdfCache() {
 	assert.deepEqual(await run(), first); assert.equal(pages, 2); assert.equal(destroyed, 1);
 	app.vault.getFileByPath("a.pdf").body[1] = 3;
 	assert.notEqual((await run())[0].digest, first[0].digest); assert.equal(pages, 4); assert.equal(destroyed, 2);
+	const multi = fixture({ "a.pdf": Uint8Array.of(1,2), "b.pdf": Uint8Array.of(3,4,5), "wiki/sources/p.md":"calibration protocol" });
+	const stats = [], all = () => search(multi,[paper("a.pdf"),paper("b.pdf")],vault,"calibration",signal,undefined,(rows,scan)=>{
+		assert.deepEqual(rows,[]); stats.push(scan);
+	});
+	await all(); await all();
+	assert.deepEqual(stats,Array(2).fill({files:3,pdfReads:2,pdfBytes:5}));
+	assert.equal(pages,8,"second scan rechecks bytes without reparsing the same PDF pages");
+	assert.throws(()=>parseEvidence({materials:vault,citations:[],scan:{files:1,pdfReads:2,pdfBytes:0}}),/统计/);
 }
 async function knowledge() {
 	const path = "wiki/sources/example.md", other = "wiki/sources/other.md";

@@ -1,9 +1,15 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
+export interface StorageEntry {
+	name: string;
+	directory: boolean;
+	/** Opaque identity/change stamp. Without it consumers must read the file again. */
+	version?: string;
+}
 export interface SourceStorage {
 	read(relative: string, limit?: number): Promise<Uint8Array | null>;
-	list(relative: string): Promise<Array<{name:string;directory:boolean}>>;
+	list(relative: string, versions?: boolean): Promise<StorageEntry[]>;
 	mkdir(relative: string, exclusive?: boolean): Promise<void>;
 	create(relative: string, bytes: Uint8Array): Promise<void>;
 }
@@ -36,10 +42,20 @@ export class FileSourceStorage implements SourceStorage {
 			const after=await handle.stat();if(read!==stat.size || read>limit || after.size!==stat.size || after.mtimeMs!==stat.mtimeMs || after.ctimeMs!==stat.ctimeMs || (await this.resolve(relative)).nodes!==resolved.nodes)throw new Error("原文文件读取期间变化");return buffer.subarray(0,read);
 		}finally{await handle.close();}
 	}
-	async list(relative:string):Promise<Array<{name:string;directory:boolean}>> {
+	async list(relative:string, versions = false):Promise<StorageEntry[]> {
 		let resolved;try{resolved=await this.resolve(relative);}catch(error){if((error as NodeJS.ErrnoException).code==="ENOENT")return [];throw error;}
-		const directory=await fs.opendir(resolved.file),entries:Array<{name:string;directory:boolean}>=[];
+		const directory=await fs.opendir(resolved.file),entries:StorageEntry[]=[];
 		try{for(;;){const item=await directory.read();if(!item)break;if(entries.length>=4096)throw new Error("原文目录超过 4096 项，请先整理");if(item.isSymbolicLink() || (!item.isFile()&&!item.isDirectory()))throw new Error("原文目录包含链接或特殊文件");entries.push({name:item.name,directory:item.isDirectory()});}}finally{await directory.close();}
+		if (versions) {
+			for (let i = 0; i < entries.length; i += 16) {
+				await Promise.all(entries.slice(i, i + 16).map(async entry => {
+					if (entry.directory) return;
+					const stat = await fs.lstat(path.join(resolved.file, entry.name), { bigint: true });
+					if (stat.isSymbolicLink() || !stat.isFile()) throw new Error("原文目录包含链接或特殊文件");
+					entry.version = [resolved.nodes, stat.dev, stat.ino, stat.birthtimeNs, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+				}));
+			}
+		}
 		if((await this.resolve(relative)).nodes!==resolved.nodes)throw new Error("原文目录读取期间变化");return entries;
 	}
 	async mkdir(relative:string,exclusive=false):Promise<void> {

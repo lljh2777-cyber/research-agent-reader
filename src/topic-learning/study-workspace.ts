@@ -3,6 +3,7 @@ import { learningAncestors } from "../learning/graph";
 import { TOPIC_HASH, TOPIC_ID } from "./contracts";
 import { TOPIC_ASSESSMENT_PROMPT, UNDERSTANDING_LABELS, type TopicNodeSpec, type TopicStudy, type TopicStudyNode, type TopicUnderstanding } from "./study";
 import type { TopicGenerateAction, TopicGenerateOptions, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "./study-service";
+import type { TopicStudyHistory } from "./study-store";
 
 export interface TopicStudyUI { selectedId: string; mainFocusId: string; collapsed: string[]; drafts: Record<string, string>; zoom: number; mapX: number; mapY: number; }
 const blankUI = (): TopicStudyUI => ({ selectedId: "", mainFocusId: "", collapsed: [], drafts: {}, zoom: 0.8, mapX: 0, mapY: 0 });
@@ -11,6 +12,7 @@ export class TopicStudyController {
 	routes: { digest: string; title: string; goal: string }[] = [];
 	busy = false; generating = false; message = "";
 	live?: TopicLiveNodeState;
+	lastActivity = "";
 	private abort?: AbortController; private closed = false;
 	constructor(readonly service: TopicStudyService, private readonly changed: () => void, private readonly liveChanged?: (live: TopicLiveNodeState, phaseChanged: boolean) => void) {}
 	get locked(): boolean { return this.busy && !this.generating; }
@@ -28,14 +30,14 @@ export class TopicStudyController {
 	restore(raw: unknown): void {
 		if (this.busy || this.closed) return;
 		const value = raw as { topicId?: string; route?: string; ui?: TopicStudyUI } | undefined;
-		this.study = undefined; this.routes = []; this.message = "";
+		this.study = undefined; this.routes = []; this.message = ""; this.lastActivity = "";
 		this.topicId = value?.topicId && TOPIC_ID.test(value.topicId) ? value.topicId : ""; this.route = value?.route && TOPIC_HASH.test(value.route) ? value.route : "";
 		const ui = value?.ui; this.ui = blankUI();
 		if (ui && typeof ui === "object") {
 			this.ui.selectedId = typeof ui.selectedId === "string" ? ui.selectedId.slice(0, 80) : ""; this.ui.mainFocusId = typeof ui.mainFocusId === "string" ? ui.mainFocusId.slice(0, 80) : "";
 			this.ui.collapsed = Array.isArray(ui.collapsed) ? ui.collapsed.filter(id => typeof id === "string").slice(0, 192) : [];
 			if (ui.drafts && typeof ui.drafts === "object") for (const [id, text] of Object.entries(ui.drafts).slice(0, 192)) if (/^(main-unit-|n-)[a-z0-9-]+$/.test(id) && typeof text === "string") this.ui.drafts[id] = text.slice(0, 2000);
-			for (const key of ["zoom", "mapX", "mapY"] as const) if (typeof ui[key] === "number" && Number.isFinite(ui[key])) this.ui[key] = Math.max(key === "zoom" ? 0.4 : 0, Math.min(key === "zoom" ? 1.5 : 100000, ui[key]));
+			for (const key of ["zoom", "mapX", "mapY"] as const) if (typeof ui[key] === "number" && Number.isFinite(ui[key])) this.ui[key] = Math.max(key === "zoom" ? 0.001 : 0, Math.min(key === "zoom" ? 1.5 : 100000, ui[key]));
 		}
 	}
 	private notify(): void { if (!this.closed) this.changed(); }
@@ -54,9 +56,10 @@ export class TopicStudyController {
 		} catch (e) { this.message = String(e); }
 		finally { this.busy = false; this.notify(); }
 	}
-	private async reload(): Promise<void> {
-		const h = await this.service.store.read(this.topicId, this.route); if (this.closed) return;
+	private async reload(verified?: TopicStudyHistory): Promise<void> {
+		const h = verified ?? await this.service.store.read(this.topicId, this.route); if (this.closed) return;
 		this.study = h.study;
+		this.lastActivity = h.commits?.slice(-1)[0]?.date ?? "";
 		if (h.errors.length) throw new Error(h.errors.join("；")); if (!h.study) throw new Error("学习记录尚未提交，请从已确认路线打开");
 		if (h.pending.length) this.message = `${h.pending.length} 次未完成保存已保留，未作为当前结果。`;
 		if (!h.study.nodes.some(n => n.id === this.ui.selectedId)) this.ui.selectedId = h.study.graph.mainIds.slice(-1)[0] || "";
@@ -154,7 +157,7 @@ export class TopicStudyController {
 		const controller = new AbortController(); this.abort = controller; this.busy = this.generating = true; this.live = undefined; this.message = "正在生成当前讲解，可取消…"; this.notify();
 		let liveNodeId = "", lastPhase: TopicGenerationPhase | "" = "";
 		try {
-			await this.service.generate(this.topicId, this.route, head, action, makeBackend, controller.signal, {
+			const saved = await this.service.generate(this.topicId, this.route, head, action, makeBackend, controller.signal, {
 				...opts,
 				onProgress: live => {
 					if (this.closed) return;
@@ -163,6 +166,7 @@ export class TopicStudyController {
 					this.live = live;
 					if (!liveNodeId) {
 						liveNodeId = live.node.id;
+						this.reveal(liveNodeId);
 						this.ui.selectedId = live.node.id;
 						if (!live.node.branchId) this.ui.mainFocusId = live.node.id;
 					}
@@ -171,7 +175,7 @@ export class TopicStudyController {
 				},
 			});
 			this.live = undefined;
-			await this.reload();
+			await this.reload(saved);
 			if (this.closed) return;
 			const node = this.study?.nodes.find(n => n.id === liveNodeId);
 			if (node) {

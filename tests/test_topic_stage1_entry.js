@@ -436,6 +436,14 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	studyAction("back-topics").click();
 	await until(() => view.getState().screen === "home" && !view.controller.busy);
 	assert.match(el.textContent, /已有主题/);
+	field("history-search").value = "no-match-123"; field("history-search").oninput();
+	assert.equal(topicAction("open-map"),null);
+	field("history-search").value = question; field("history-search").oninput();
+	assert(topicAction("open-map"));
+	field("history-filter").value = "question"; field("history-filter").onchange();
+	assert.equal(topicAction("open-map"),null);
+	field("history-filter").value = "all"; field("history-filter").onchange();
+	field("history-search").value = ""; field("history-search").oninput();
 	el.all(node => node.dataset.topicAction === "open-map" && node.dataset.topicId === mapState.study.topicId)[0].click();
 	await until(() => view.getState().screen === "map" && view.studyController.study?.nodes.length === 1);
 	assert.equal(backendCalls, 1);

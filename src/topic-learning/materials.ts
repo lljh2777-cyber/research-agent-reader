@@ -13,7 +13,15 @@ export interface TopicCoverage {
 	status: "included" | "miss" | "failed" | "limit";
 	numbers: number[];
 }
-export interface TopicEvidence { materials: TopicMaterials; citations: TopicCitation[]; coverage?: TopicCoverage[]; images?: TopicImageReceipt[]; web?: TopicWebEvidence }
+export interface TopicScan { files: number; pdfReads: number; pdfBytes: number }
+export interface TopicEvidence {
+	materials: TopicMaterials;
+	citations: TopicCitation[];
+	coverage?: TopicCoverage[];
+	scan?: TopicScan;
+	images?: TopicImageReceipt[];
+	web?: TopicWebEvidence;
+}
 export const paperRefs = (p: LibraryPaper): string[] => p.objects.filter(o => ["record","source","note"].includes(o.kind)).map(o => o.kind + ":" + o.id);
 export function parseTopicFileRef(id: string): string | undefined {
 	if (!id.startsWith("file:") || id.length > 800) return;
@@ -54,14 +62,18 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 				|| entry.numbers.some(n => !Number.isInteger(n) || n < 1 || n > v.citations.length)) throw new Error("逐篇覆盖记录无效");
 		}
 	}
-	return { materials, citations: v.citations, ...(v.coverage ? { coverage: v.coverage } : {}), ...(images !== undefined ? { images } : {}), ...(v.web !== undefined ? { web: parseTopicWeb(v.web) } : {}) };
+	if (v.scan !== undefined && (!v.scan || ![v.scan.files, v.scan.pdfReads, v.scan.pdfBytes].every(n => Number.isSafeInteger(n) && n >= 0)
+		|| v.scan.pdfReads > v.scan.files)) throw new Error("检索统计无效");
+	return { materials, citations: v.citations, ...(v.coverage ? { coverage: v.coverage } : {}),
+		...(v.scan ? { scan: { files: v.scan.files, pdfReads: v.scan.pdfReads, pdfBytes: v.scan.pdfBytes } } : {}),
+		...(images !== undefined ? { images } : {}), ...(v.web !== undefined ? { web: parseTopicWeb(v.web) } : {}) };
 }
 
 export function parseTopicWeb(raw: unknown): TopicWebEvidence {
 	const w = raw as TopicWebEvidence;
 	if (!w || typeof w !== "object" || !["native", "tavily"].includes(w.mode) || typeof w.query !== "string" || w.query.length > 500 || typeof w.warning !== "string" || w.warning.length > 500 || !Array.isArray(w.sources) || w.sources.length > 5) throw new Error("联网回执无效");
 	const sources: TopicWebSource[] = w.sources.map(s => {
-		if (!s || typeof s !== "object" || typeof s.url !== "string" || !/^https?:\/\//i.test(s.url) || s.url.length > 1000 || typeof s.title !== "string" || s.title.length > 500 || (s.content !== undefined && (typeof s.content !== "string" || s.content.length > 1500))) throw new Error("联网来源条目无效");
+		if (!s || typeof s !== "object" || typeof s.url !== "string" || !/^https?:\/\//i.test(s.url) || s.url.length > 3000 || typeof s.title !== "string" || s.title.length > 500 || (s.content !== undefined && (typeof s.content !== "string" || s.content.length > 1500))) throw new Error("联网来源条目无效");
 		return { url: s.url, title: s.title, ...(s.content !== undefined ? { content: s.content } : {}) };
 	});
 	return { mode: w.mode, query: w.query, sources, warning: w.warning };

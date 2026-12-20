@@ -55,12 +55,16 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
   ...(scope.papers[0].endsWith('.pdf')?{page:4}:{})
  }]);
  const otherRoute=await service.start(otherId,comparison.digest);
+ const diskRead=f.io.read.bind(f.io);let eventReads=0;
+ f.io.read=async(file,...args)=>{if(file.startsWith(TOPIC_STUDY_DIRECTORY+'/'))eventReads++;return diskRead(file,...args)};
  const compare=()=>({name:'Mock',model:'mixed',complete:async()=>JSON.stringify({title:'结果',content:'证据 [1]'})});
  for(let turn=0;turn<12;turn++){
   const state=await service.get(otherId,otherRoute);
   const action=turn?{kind:'ask',parentId:state.nodes.at(-1).id,question:'追问 '+turn,newBranch:false}:{kind:'next'};
   const scope=turn===0?selected:turn===11?{mode:'selected',papers:['file:B/记录.md']}:{mode:'free',papers:[]};
+  eventReads=0;
   await service.generate(otherId,otherRoute,state.head,action,compare,undefined,scope);
+  assert.equal(eventReads,4,'the verified file journal must only read the new request/result pairs');
  }
  await fs.writeFile(path.join(root,'comparison.json'),JSON.stringify({id:otherId,route:otherRoute}),{flag:'wx'});
  const names=await fs.readdir(folder),snapshot=await Promise.all(names.map(n=>fs.readFile(path.join(folder,n))));

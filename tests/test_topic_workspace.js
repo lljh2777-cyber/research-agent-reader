@@ -5,6 +5,8 @@ const { loadReading } = require("./reading-test-helpers");
 const { TopicSessionStore } = loadReading("topic-learning/store.ts");
 const { TopicLearningService } = loadReading("topic-learning/service.ts");
 const { TopicWorkspaceController, restoreTopicDraft } = loadReading("topic-learning/workspace.ts");
+const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
+const { TopicStudyService } = loadReading("topic-learning/study-service.ts");
 const intent = { topic: "机器学习", goal: "理解训练与评估", background: "零基础" };
 const plan = { version: 1, modules: [
   { id: "unit-a", title: "预测与目标", question: "预测什么？", objective: "能区分输入和目标", prerequisites: [] },
@@ -20,6 +22,38 @@ const backend = complete => ({ name: "Mock", model: "route-model", images: false
 const deferred = () => { let resolve; return { promise: new Promise(r => resolve = r), resolve }; };
 async function initial(f) { f.c.draft.intent = structuredClone(intent); await f.c.saveIntent(); assert(f.c.current); return f.c.current; }
 (async () => {
+  // Pages must be ordered by the most recent plan or dialogue event, never the random directory ID.
+  {
+    const f = fixture(), sessions = [], RealDate = Date;
+    let tick = RealDate.now();
+    global.Date = class extends RealDate {
+      constructor(...args) { super(...(args.length ? args : [++tick])); }
+      static now() { return ++tick; }
+    };
+    try {
+      for(let i=0;i<80;i++) {
+        const session = await f.service.createMap("主题 #"+i, {mode:"selected",papers:["file:SpecialPaper-"+i+".pdf"]});
+        sessions.push(session);
+      }
+      await f.c.refresh(); assert.equal(f.c.total,80); assert.equal(f.c.items.length,40);
+      assert.equal(f.c.items[0].id,sessions[79].session.id);
+      assert.equal(f.c.page("specialpaper-0.pdf").items[0].id,sessions[0].session.id);
+      const study = new TopicStudyService(new TopicStudyStore(f.storage), f.service);
+      const id = sessions[0].session.id, route = await study.start(id,sessions[0].digest);
+      const generate = async action => study.generate(id,route,(await study.get(id,route)).head,action,()=>backend(async()=>"# 模拟\n\n正文"));
+      await generate({kind:"next"});
+      const root = (await study.get(id,route)).nodes[0].id;
+      await generate({kind:"ask",parentId:root,question:"跨页检索的独特问题",newBranch:true});
+      await f.c.refresh(); assert.equal(f.c.items[0].id,id);
+      assert.equal(f.c.page("独特问题").items[0].id,id);
+      const after = await study.get(id,route);
+      await study.mark(id,route,after.head,root,"question");
+      await study.mark(id,route,(await study.get(id,route)).head,after.nodes[1].id,"revisit");
+      await f.c.refresh();
+      for (const filter of ["revisit","question"]) assert.deepEqual(f.c.page("",filter).items.map(item=>item.id),[id]);
+      assert.deepEqual(f.c.page("","draft",sessions[4].session.id).items.map(item=>item.id),[sessions[4].session.id]);
+    } finally { global.Date = RealDate; }
+  }
   // Startup is read-only; invalid/partial editor drafts are bounded and restorable.
   {
     const f = fixture(); await f.c.refresh(); assert.equal(f.storage.writes.length, 0); assert.equal(f.c.total, 0);

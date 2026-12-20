@@ -23,7 +23,7 @@ function validateRevision(raw: unknown, sessionId: string, revisionId: string): 
 
 /** Reuses fixed-root create-only IO, not paper identity/storage semantics. No startup writes. */
 export class TopicSessionStore {
-	constructor(private readonly storage: SourceStorage) {}
+	constructor(readonly storage: SourceStorage) {}
 	async list(): Promise<string[]> {
 		const entries = await this.storage.list(TOPIC_DIRECTORY);
 		if (entries.length > 4096 || entries.some(entry => !entry.directory || !TOPIC_ID.test(entry.name))) throw new Error("主题学习目录包含无效条目或超过上限");

@@ -676,12 +676,15 @@ async function testCollapseDuringInlineAndSideStreaming() {
 	const rootId = c.study.nodes[0].id;
 	await panel.generate({ kind: "ask", parentId: rootId, question: "已有子节点", newBranch: true });
 	assert.equal(c.study.nodes.length, 2);
+	c.toggle(rootId);
+	assert(c.ui.collapsed.includes(rootId));
 
 	const genLive = panel.generate({ kind: "ask", parentId: rootId, question: "流式追问", newBranch: true });
 	await new Promise(r => setImmediate(r));
 	flushFrames();
 	const liveId = c.live.node.id;
 	assert.equal(c.ui.selectedId, liveId);
+	assert(!c.ui.collapsed.includes(rootId));
 	assert(root.querySelector(`[data-study-node="${liveId}"]`).classes.has("is-inline-expanded"));
 
 	// Collapse root mid-stream: must not throw offsetHeight, fallback selection to rootId, and allow fit-map.

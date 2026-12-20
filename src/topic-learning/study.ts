@@ -81,8 +81,18 @@ export function studyContext(study: TopicStudy, parentId: string | null): { ids:
 export function projectStudy(commits: TopicStudyCommit[]): TopicStudy {
 	if (!commits.length || commits[0].event.type !== "start") throw new Error("主题讲解缺少起始路线");
 	const first = commits[0].event, study: TopicStudy = { session: first.session, revision: first.revision, routeDigest: topicPlanDigest(first.session), head: commits[0].digest, nodes: [], graph: { mainIds: [], branches: [], collapsed: [] } };
+	return applyStudyEvents(study, commits.slice(1));
+}
+
+/** Apply only the suffix of a verified chain to a private projection. */
+export function applyStudyEvents(study: TopicStudy, commits: TopicStudyCommit[]): TopicStudy {
 	const requests = new Map<string, TopicStudyNode>();
-	for (const commit of commits.slice(1)) {
+	for (const node of study.nodes) {
+		const attempt = node.attempts.slice(-1)[0];
+		if (attempt && !attempt.result) requests.set(attempt.requestId, node);
+	}
+	for (const commit of commits) {
+		if (commit.parent !== study.head) throw new Error("学习历史缺少前置事件");
 		const e = commit.event; if (e.type === "start") throw new Error("主题讲解路线不能在同一记录中替换");
 		if (e.type === "request") {
 			const spec = e.node, parent = study.nodes.find(n => n.id === spec.parentId), existing = study.nodes.find(n => n.id === spec.id);

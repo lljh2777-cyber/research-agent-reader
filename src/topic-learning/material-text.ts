@@ -9,10 +9,11 @@ interface PdfText { digest: string; pages: string[]; length: number }
 const caches = new WeakMap<App, Map<string, PdfText>>();
 const CACHE_CHARACTERS = 8_000_000;
 
-export async function topicPdfText(app: App, path: string, signal: AbortSignal): Promise<PdfText> {
+export async function topicPdfText(app: App, path: string, signal: AbortSignal, onRead?: (size: number) => void): Promise<PdfText> {
 	const cache = caches.get(app) || new Map<string, PdfText>();
 	caches.set(app, cache);
 	const bytes = await readPdfBytes(app, path, signal), digest = bytesDigest(bytes);
+	onRead?.(bytes.byteLength);
 	const cached = cache.get(path);
 	if (cached?.digest === digest) {
 		cache.delete(path);

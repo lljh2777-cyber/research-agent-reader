@@ -4,13 +4,13 @@ import { prepareReadingWeb } from "../reading/web";
 import { topicPlanDigest } from "./contracts";
 import type { TopicLearningService } from "./service";
 import { nextTopicNode, STUDY_PROMPT_VERSION, studyContext, TOPIC_ASSESSMENT_PROMPT, topicQuestion, topicWebInput, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
-import { TopicStudyStore } from "./study-store";
+import { TopicStudyStore, type TopicStudyHistory } from "./study-store";
 import { checkedTopicWeb, parseStreamingTopicTeaching, parseTopicTeaching, topicPartialDraft, topicTeachingRequest } from "./teaching";
 import { topicRetrievalQuery } from "./retrieval-query";
-import { continuationIssue, type TopicCoverage, type TopicEvidence, type TopicMaterials } from "./materials";
+import { continuationIssue, type TopicCoverage, type TopicEvidence, type TopicMaterials, type TopicScan } from "./materials";
 import type { TopicSearchHit } from "./vault-materials";
 
-type Lookup = (scope: TopicMaterials, question: string, signal: AbortSignal, query: string, report: (coverage: TopicCoverage[]) => void) => Promise<TopicSearchHit[]>;
+type Lookup = (scope: TopicMaterials, question: string, signal: AbortSignal, query: string, report: (coverage: TopicCoverage[], scan: TopicScan) => void) => Promise<TopicSearchHit[]>;
 export type TopicGenerationPhase = "retrieving" | "web" | "thinking" | "streaming";
 export interface TopicLiveNodeState extends TopicEvidence {
 	topicId: string;
@@ -37,7 +37,7 @@ export type TopicGenerateAction =
 	| { kind: "retry"; nodeId: string; continueFrom?: string };
 
 export class TopicStudyService {
-	private active = new Map<string, { controller: AbortController; promise: Promise<void> }>();
+	private active = new Map<string, { controller: AbortController; promise: Promise<unknown> }>();
 	private closed = false;
 	constructor(readonly store: TopicStudyStore, private readonly topics: TopicLearningService, private readonly lookup?: Lookup) {}
 	async start(topicId: string, revision: string): Promise<string> {
@@ -49,7 +49,9 @@ export class TopicStudyService {
 		return route;
 	}
 	async get(topicId: string, route: string, expected?: string): Promise<TopicStudy> {
-		const h = await this.store.read(topicId, route);
+		return this.checkedStudy(await this.store.read(topicId, route), expected);
+	}
+	private checkedStudy(h: TopicStudyHistory, expected?: string): TopicStudy {
 		if (h.errors.length) throw new Error(h.errors.join("；")); if (!h.study) throw new Error("学习记录不存在或尚未提交");
 		if (expected !== undefined && h.study.head !== expected) throw new Error("学习记录已变化，请重新读取"); return h.study;
 	}
@@ -64,7 +66,7 @@ export class TopicStudyService {
 		});
 		this.active.set(key, { controller, promise }); try { await promise; } finally { this.active.delete(key); }
 	}
-	async generate(topicId: string, route: string, expected: string, action: TopicGenerateAction, makeBackend: () => ReadingBackend, signal?: AbortSignal, scopeOrOptions?: TopicMaterials | TopicGenerateOptions): Promise<void> {
+	async generate(topicId: string, route: string, expected: string, action: TopicGenerateAction, makeBackend: () => ReadingBackend, signal?: AbortSignal, scopeOrOptions?: TopicMaterials | TopicGenerateOptions): Promise<TopicStudyHistory> {
 		const key = topicId + "/" + route;
 		if (this.closed || this.active.has(key)) throw new Error("主题学习已关闭或正在生成，请等待或取消");
 		const opts: TopicGenerateOptions = scopeOrOptions && "mode" in scopeOrOptions ? { scope: scopeOrOptions } : (scopeOrOptions || {});
@@ -72,8 +74,10 @@ export class TopicStudyService {
 		signal?.addEventListener("abort", abort, { once: true }); if (signal?.aborted) abort();
 		const timer = setTimeout(() => controller.abort(new Error("主题讲解超过 3 分钟，可显式重试")), 180000);
 		const promise = Promise.resolve().then(async () => {
-			controller.signal.throwIfAborted(); const study = await this.get(topicId, route, expected); controller.signal.throwIfAborted();
+			controller.signal.throwIfAborted();
 			const capacity = await this.store.read(topicId, route);
+			const study = this.checkedStudy(capacity, expected);
+			controller.signal.throwIfAborted();
 			if (capacity.commits.length + capacity.pending.length > 509) throw new Error("学习记录剩余空间不足以保存请求与返回，请保留历史并开启新的路线记录");
 			let spec: TopicNodeSpec;
 			let saved: TopicEvidence | undefined;
@@ -112,7 +116,10 @@ export class TopicStudyService {
 			};
 			if (!saved && materials.mode !== "free" && this.lookup) {
 				emit("retrieving");
-				const hits = await this.lookup(materials, spec.question, controller.signal, topicRetrievalQuery(study, spec), rows => { evidence.coverage = rows; });
+				const hits = await this.lookup(materials, spec.question, controller.signal, topicRetrievalQuery(study, spec), (rows, scan) => {
+					if (materials.mode === "selected") evidence.coverage = rows;
+					if (scan) evidence.scan = scan;
+				});
 				evidence.citations = hits.filter(hit => !hit.previewOnly);
 			}
 			controller.signal.throwIfAborted();
@@ -167,15 +174,15 @@ export class TopicStudyService {
 			finally { reporting = false; detach?.(); }
 			// Publish a cancelled/failed receipt as well; do not erase an already published request.
 			if (result.status === "done" && controller.signal.aborted) { result.status = "cancelled"; result.title = ""; result.content = ""; result.error = "主题讲解已取消"; }
-			try { await this.store.append(topicId, route, committed.digest, result, result.status === "done" ? controller.signal : undefined); }
+			try { return await this.store.appendVerified(topicId, route, committed.digest, result, result.status === "done" ? controller.signal : undefined); }
 			catch (error) {
 				const h = await this.store.read(topicId, route);
 				if (result.status !== "done" || !controller.signal.aborted || h.errors.length || h.study?.head !== committed.digest) throw error;
-				await this.store.append(topicId, route, committed.digest, { ...result, status: "cancelled", title: "", content: "", error: "提交前已取消讲解，未发布正文" });
+				return this.store.appendVerified(topicId, route, committed.digest, { ...result, status: "cancelled", title: "", content: "", error: "提交前已取消讲解，未发布正文" });
 			}
 		});
 		this.active.set(key, { controller, promise });
-		try { await promise; } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); this.active.delete(key); }
+		try { return await promise; } finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); this.active.delete(key); }
 	}
 	async dispose(): Promise<void> { this.closed = true; for (const { controller } of this.active.values()) controller.abort(new Error("主题学习服务已关闭")); await Promise.allSettled([...this.active.values()].map(a => a.promise)); }
 }

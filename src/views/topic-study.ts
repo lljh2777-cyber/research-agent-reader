@@ -490,6 +490,7 @@ export class TopicStudyPanel {
 					materials: live.materials,
 					citations: live.citations,
 					coverage: live.coverage,
+					scan: live.scan,
 					...(live.images ? { images: live.images } : {}),
 					...(live.web ? { web: live.web } : {}),
 				},
@@ -656,6 +657,7 @@ export class TopicStudyPanel {
 	}
 	private toggleNode(id: string): void {
 		this.expanded = !this.expanded || this.controller.ui.selectedId !== id;
+		if (this.expanded) this.focusMap = true;
 		this.controller.select(id);
 		const button = this.contentEl.querySelector<HTMLButtonElement>(`[data-study-node="${id}"] > [data-study-action="map-select"]`);
 		button?.focus({ preventScroll: true });
@@ -710,6 +712,10 @@ export class TopicStudyPanel {
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
 			details.createEl("summary", { text: `检索摘要 · ${summary.scope} · 命中 ${summary.count} 条片段` });
 			if (summary.distribution) details.createEl("p", { text: summary.distribution, cls: "rar-study-muted" });
+			if (evidence.scan) {
+				const { files, pdfReads, pdfBytes } = evidence.scan;
+				details.createEl("p", { text: "资料检索时扫描 " + files + " 个文件 · 读取 PDF " + pdfReads + " 份，共 " + pdfBytes.toLocaleString() + " 字节", cls: "rar-study-muted" });
+			}
 			if (summary.fallback && node.status === "done") article.createEl("p", { text: summary.fallback, cls: "rar-study-fallback" });
 			const citations = details.createDiv("rar-study-citations");
 			for (const [i,cite] of evidence.citations.entries()) {
@@ -970,7 +976,7 @@ export class TopicStudyPanel {
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
 		const meta = card.createDiv("rar-study-map-meta");
 		meta.createSpan({ text: scopeNames[evidence?.materials.mode || "free"] }).dataset.badge = "scope";
-		if (evidence?.citations.length) meta.createSpan({ text: "引用 " + evidence.citations.length }).dataset.badge = "citations";
+		if (evidence?.citations.length) meta.createSpan({ text: "片段 " + evidence.citations.length }).dataset.badge = "citations";
 		else if (!live && node.status === "done" && retrievalSummary(evidence)?.fallback) meta.createSpan({ text: evidence?.web || evidence?.images?.length ? "无库内命中" : "一般知识" }).dataset.badge = "fallback";
 		if (evidence?.images?.length) meta.createSpan({ text: "附图 " + evidence.images.length }).dataset.badge = "images";
 		if (evidence?.web) meta.createSpan({ text: "联网" }).dataset.badge = "web";
@@ -992,8 +998,7 @@ export class TopicStudyPanel {
 		if (live) {
 			this.button(tools, "取消", "cancel", () => c.cancel());
 		} else if (node.status === "done") this.button(tools, "+ 追问", "quick-ask", () => {
-			this.expanded = true;
-			c.select(node.id);
+			this.revealNode(node.id);
 			this.contentEl.querySelector<HTMLTextAreaElement>(".rar-study-field textarea")?.focus();
 		}, c.busy);
 		else this.button(tools, "↻ 重试", "quick-retry", () => {
@@ -1008,7 +1013,8 @@ export class TopicStudyPanel {
 	private renderMap(root: HTMLElement, actions: HTMLElement, inline: TopicStudyNode | undefined, view: ReturnType<TopicStudyPanel["displayStudy"]>): void {
 		const c = this.controller, doc = this.contentEl.doc;
 		const nodes = view.nodes, graph = view.graph, live = view.live;
-		const refit = !inline && this.overview?.fit;
+		const wasOverview = c.ui.zoom < 0.4;
+		let refit = !inline && this.overview?.fit;
 		if (inline && !this.overview) {
 			const { zoom, mapX, mapY } = c.ui;
 			this.overview = { zoom, mapX, mapY, fit: false };
@@ -1018,6 +1024,12 @@ export class TopicStudyPanel {
 			const { zoom, mapX, mapY } = this.overview;
 			Object.assign(c.ui, { zoom, mapX, mapY });
 			this.overview = undefined;
+		}
+		if ((wasOverview || c.ui.zoom < 0.4) && (this.focusMap || this.mapSelection !== undefined && this.mapSelection !== c.ui.selectedId)) {
+			c.ui.zoom = 1;
+			if (this.overview) this.overview.fit = false;
+			refit = false;
+			this.focusMap = true;
 		}
 		const viewport = root.createDiv("rar-study-map-scroll");
 		viewport.tabIndex = 0;
@@ -1059,8 +1071,8 @@ export class TopicStudyPanel {
 			extent.style.width = layout.width * c.ui.zoom + "px";
 			extent.style.height = layout.height * c.ui.zoom + "px";
 			canvas.style.transform = `translate(-50%, -50%) scale(${c.ui.zoom})`;
-			const value = Math.round(c.ui.zoom * 100) + "%";
-			percent.setText(inline && c.ui.zoom < 0.9 ? value + " · 恢复原大" : value);
+			const value = (c.ui.zoom < 0.01 ? "<1" : Math.round(c.ui.zoom * 100)) + "%";
+			percent.setText((inline && c.ui.zoom < 0.9 || c.ui.zoom < 0.4) ? value + " · 恢复原大" : value);
 			percent.setAttribute("aria-label", "当前缩放 " + value + "，恢复 100% 并定位当前节点");
 			zoomOut.disabled = c.ui.zoom <= 0.4;
 			zoomIn.disabled = c.ui.zoom >= 1.5;
@@ -1093,6 +1105,7 @@ export class TopicStudyPanel {
 		};
 		const zoomBy = (step: number, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) => {
 			const previous = c.ui.zoom;
+			if (step < 0 && previous <= 0.4) return;
 			const bounds = canvas.getBoundingClientRect(), view = viewport.getBoundingClientRect();
 			c.ui.zoom = Math.min(1.5, Math.max(0.4, Math.round((previous + step) * 100) / 100));
 			if (previous === c.ui.zoom) return;
@@ -1106,10 +1119,10 @@ export class TopicStudyPanel {
 		const centerMap = () => {
 			const { clientWidth, clientHeight } = viewport;
 			if (!clientWidth || !clientHeight) return;
-			c.ui.zoom = Math.max(0.4, Math.min(1.2, clientWidth / layout.width, clientHeight / layout.height));
+			// Fit is an overview, independent of the manual reading zoom floor.
+			c.ui.zoom = Math.min(1.2, clientWidth / layout.width, clientHeight / layout.height);
 			scale();
-			viewport.scrollLeft = Math.max(0, (layout.width * c.ui.zoom - viewport.clientWidth) / 2);
-			viewport.scrollTop = Math.max(0, (layout.height * c.ui.zoom - viewport.clientHeight) / 2);
+			viewport.scrollLeft = viewport.scrollTop = 0;
 			saveScroll();
 		};
 		const fitMap = () => {

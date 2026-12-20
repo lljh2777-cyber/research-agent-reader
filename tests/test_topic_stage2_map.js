@@ -246,7 +246,7 @@ async function interactions() {
 	}
 	assert.equal(toolbar.byClass("rar-study-map-stat").text, `${study.nodes.length} 节点`);
 	assert.equal(toolbar.byClass("rar-study-map-help").attrs.tabindex, "0");
-	assert.match(card("main").textContent, /选定文献引用 1/);
+	assert.match(card("main").textContent, /选定文献片段 1/);
 	assert.equal(card("main").action("map-select").title, study.nodes[0].title);
 	assert.equal(card("main").dataset.nodeRole, "main");
 	assert.equal(card("a").dataset.nodeRole, "branch");
@@ -341,9 +341,10 @@ async function interactions() {
 	view.clientHeight = 6000;
 	root.action("fit-map").click(); assert(Math.abs(c.ui.zoom - 0.72) < 1e-6);
 	view.clientWidth = 6000; root.action("fit-map").click(); assert.equal(c.ui.zoom, 1.2);
-	view.clientWidth = 100; root.action("fit-map").click(); assert.equal(c.ui.zoom, 0.4); assert(view.scrollLeft > 0);
+	view.clientWidth = 100; root.action("fit-map").click(); assert(c.ui.zoom < 0.4); assert.equal(view.scrollLeft, 0);
 	assert.match(root.action("reset-zoom").text, /恢复原大/);
 	mode = "side"; card("main").action("quick-ask").click();
+	assert(c.ui.zoom >= 0.9);
 	assert(!resize); assert(!root.byClass("is-inline-expanded"));
 	assert.equal(root.byClass("rar-study-map-tools").parentElement, root.byClass("rar-study-map-heading"));
 	assert.deepEqual(root.byClass("rar-study-map-panel").children, [viewport()]);
@@ -454,6 +455,25 @@ async function interactions() {
 	root.action("toggle-folds").click();
 	assert(card("c"));
 	assert(card("other"));
+	for (mode of ["side", "inline"]) for (const chain of [true, false]) {
+		const wide = fixture();
+		wide.nodes.length = 1; wide.graph.branches.length = 0;
+		for (let i=1; i<=12; i++) {
+			const id = "wide-" + i, parentId = chain ? wide.nodes.at(-1).id : "main", branchId = chain ? "chain" : id;
+			wide.nodes.push({...wide.nodes[0],id,parentId,branchId});
+			if (chain && i>1) wide.graph.branches[0].nodeIds.push(id);
+			else wide.graph.branches.push({ id:branchId,parentNodeId:parentId,nodeIds:[id] });
+		}
+		c.study = wide; c.ui.selectedId = "main"; panel.expanded = false; panel.render();
+		const viewportWidth = mode === "side" ? 480 : 1200;
+		viewport().clientWidth = viewportWidth; viewport().clientHeight = 650;
+		root.action("fit-map").click();
+		const canvas = root.byClass("rar-study-map-canvas");
+		assert(parseFloat(canvas.style.width)*c.ui.zoom <= viewportWidth + 0.01);
+		assert(parseFloat(canvas.style.height)*c.ui.zoom <= 650.01);
+		card("wide-12").action("map-select").click();
+		assert(c.ui.zoom >= 0.9); assert(input());
+	}
 	panel.dispose();
 	assert(!doc.events.selectionchange);
 }
