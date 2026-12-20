@@ -265,7 +265,7 @@ export class TopicLearningView extends ItemView {
 	}
 	private suggestions(): string[] {
 		if (this.passage) return ["结合上下文解释这段话的核心含义", "这段话在全文论证中起什么作用？", "拆解其中涉及的前置概念"];
-		if (this.materials.mode === "selected" && this.materials.papers.length > 1) return ["对比所选文献的研究问题与方法异同", "归纳这些文献的共同结论与主要分歧"];
+		if (this.materials.mode === "selected" && this.materials.papers.length > 1) return ["逐篇比较研究问题、样本、方法、结果和局限", "对比所选文献的研究问题与方法异同", "归纳这些文献的共同结论与主要分歧"];
 		if (this.materials.mode === "selected" && this.materials.papers.length === 1) return ["梳理本文的核心问题、方法与主要结论", "本文方法有哪些关键假设与局限？", "拆解本文的实验设计与评估指标"];
 		return ["从零梳理核心概念与直觉", "对比常见方法与适用边界"];
 	}

@@ -6,6 +6,7 @@ const { loadReading } = require("./reading-test-helpers");
 const { parseEvidence, retrievalSummary } = loadReading("topic-learning/materials.ts");
 const { topicTeachingRequest } = loadReading("topic-learning/teaching.ts");
 const { topicRetrievalQuery } = loadReading("topic-learning/retrieval-query.ts");
+const { comparisonColumns, comparisonRows, requestedRows } = loadReading("topic-learning/comparison.ts");
 const { TopicSessionStore } = loadReading("topic-learning/store.ts");
 const { TopicLearningService } = loadReading("topic-learning/service.ts");
 const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
@@ -131,6 +132,35 @@ async function passagesAndQuotas() {
 	const prompt = JSON.parse(request.prompt);
 	assert.equal(prompt.excerpts.length, 16); assert.equal(prompt.excerpts.at(-1).number, 16);
 	assert(prompt.excerpts[0].section); assert.equal(prompt.context.length, 9); assert.equal(prompt.question, spec.question);
+}
+async function comparison() {
+	const a = "# Objectives\nWhy choose A?\n# Sample\nWe enrolled 53 volunteers.\n# Methods\n" +
+		Array.from({length:25}, (_,i)=>"We used methods " + i + ".").join("\n\n") +
+		"\n# Results\nA was faster.\n# Limitations\nOne country.";
+	const b = "本研究旨在评估 B。纳入 30 人。我们采用方案 B。结果显示差异很小。";
+	const app = fixture({"A.md":a, "B.md":b, "C.md":"plain unrelated text", "B.md.批注.md":annotation("B.md","This is a limitation.", "局限是假设。")});
+	const materials = selected("source:B.md", "source:A.md", "source:C.md", "source:missing.md");
+	const question = "逐篇比较研究问题、样本、方法、结果和局限";
+	assert.deepEqual(requestedRows(question), comparisonRows);
+	assert.deepEqual(requestedRows("Compare methods\n逐篇比较结果"), ["方法"]);
+	assert.deepEqual(requestedRows("如何实现？\n逐篇比较结果"), []);
+	let coverage;
+	const citations = await search(app, ["A.md","B.md","C.md","missing.md"].map(paper), materials, question, signal, undefined, rows => coverage = rows);
+	const evidence = parseEvidence({materials, citations, coverage});
+	const columns = comparisonColumns(evidence);
+	assert.deepEqual(columns.map(c=>c.paper.id),materials.papers);
+	assert.deepEqual(columns.map(c=>c.paper.status),["included","included","miss","failed"]);
+	assert.deepEqual(columns.map(c=>c.cells.size),[4,5,0,0]);
+	assert.equal(columns[0].cells.get("样本")[0].quote,"纳入 30 人。");
+	assert.equal(columns[1].cells.get("局限")[0].quote,"One country.");
+	for (const {paper, cells} of columns) for (const entries of cells.values()) for (const {number,cite,quote} of entries) {
+		assert.equal(citations[number-1],cite); assert.equal("source:" + cite.source,paper.id);
+		assert.equal(cite.kind,"论文原文"); assert(cite.text.includes(quote)); assert(paper.numbers.includes(number));
+	}
+	assert.deepEqual(comparisonColumns({materials,citations}), []);
+	for (const kind of ["仅书目", "中文译文", "个人批注", "原句摘录", "知识笔记"]) {
+		assert(comparisonColumns({...evidence,citations:citations.map(c=>({...c, kind}))}).every(c=> !c.cells.size));
+	}
 }
 async function pdfCache() {
 	const app = fixture({ "a.pdf": Uint8Array.of(1, 2) });
@@ -311,6 +341,6 @@ async function fallback() {
 	assert.equal(requests.length, 2);
 }
 (async () => {
-	await annotations(); await passagesAndQuotas(); await pdfCache(); await knowledge(); await fallback(); await excludeGeneratedLearning();
+	await annotations(); await passagesAndQuotas(); await comparison(); await pdfCache(); await knowledge(); await fallback(); await excludeGeneratedLearning();
 	console.log("TOPIC_STAGE3_RETRIEVAL_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

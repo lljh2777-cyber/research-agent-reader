@@ -14,6 +14,7 @@ import { articleAnnotationNames, isAnnotationFile, noteDirectory } from "../runt
 import { paperRefs, parseTopicFileRef, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicCoverage, type TopicScan } from "./materials";
 import { jatsPassages, textPassages, topicPdfText } from "./material-text";
 import { topicQueryTerms } from "./retrieval-query";
+import { matchingPassages, requestedRows, type ComparisonRow } from "./comparison";
 
 interface Document { title: string; group: string; kind: TopicCitation["kind"] }
 interface Candidate { group: string; score: number; row: TopicCitation }
@@ -49,14 +50,26 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const markdownFiles = () => app.vault.getMarkdownFiles?.() || [];
 	const fileByPath = (path: string) => app.vault.getFileByPath ? app.vault.getFileByPath(path) : markdownFiles().find(file => file.path === path);
 	const best = new Map<string, Candidate[]>();
+	const requested = selected && refs.size > 1 ? requestedRows(question) : [];
+	const byDimension = new Map<string, Map<ComparisonRow, Candidate>>();
 	const previews = new Map<string, TopicSearchHit>();
 	const byScore = (a: Candidate, b: Candidate) => b.score - a.score;
 	// A paper and all its sidecars share the same scoring function and quota.
 	function offer(group: string, row: TopicCitation, score = query.score(row.text, row.section)) {
+		const candidate = { group, score, row };
+		if (requested.length) {
+			// Keep one candidate per requested dimension even if one long section fills the lexical quota.
+			for (const { name } of matchingPassages(row)) {
+				if (!requested.includes(name)) continue;
+				const choices = byDimension.get(group) || new Map<ComparisonRow, Candidate>();
+				if (!choices.has(name) || choices.get(name)!.score < score) choices.set(name, candidate);
+				byDimension.set(group, choices);
+			}
+		}
 		if (!score) return;
 		const hits = best.get(group) || [];
 		if (hits.length === limit && hits[limit - 1].score >= score) return;
-		hits.push({ group, score, row });
+		hits.push(candidate);
 		hits.sort(byScore);
 		if (hits.length > limit) hits.pop();
 		best.set(group, hits);
@@ -208,7 +221,8 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	signal.throwIfAborted();
 	// Verify only packages that can win a slot, then refill from the remaining candidates.
 	const checked = new Map<string, boolean>();
-	const ordered = [...best.values()].flat().sort(byScore);
+	const priority = new Set([...byDimension.values()].flatMap(rows => [...rows.values()]));
+	const ordered = [...priority].sort(byScore).concat([...best.values()].flat().filter(c => !priority.has(c)).sort(byScore));
 	const chosen = new Set<Candidate>();
 	async function choose(hit: Candidate) {
 		const { source, digest } = hit.row;
@@ -226,7 +240,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	}
 	if (selected && refs.size > 1) {
 		const counts = new Map<string, number>();
-		for (const round of [1, 2]) {
+		for (let round = 1; round <= Math.max(2, requested.length) && chosen.size < limit; round++) {
 			for (const hit of ordered) {
 				if (chosen.size >= limit) break;
 				const count = counts.get(hit.group) || 0;
@@ -246,7 +260,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		const group = aliases.get(id) ?? id;
 		const title = (titles.get(group) || parseTopicFileRef(id) || id).slice(0, 500);
 		const numbers = ranked.flatMap((hit, i) => hit.group === group ? [i + 1] : []);
-		const hits = best.get(group) ?? [];
+		const hits = [...(best.get(group) ?? []), ...(byDimension.get(group)?.values() ?? [])];
 		const failed = !readable.has(group) || (hits.length && hits.every(hit => checked.get(hit.row.source) === false));
 		return { id, title, numbers, status: numbers.length ? "included" : failed ? "failed" : hits.length ? "limit" : "miss" };
 	}) : [], scanStats);

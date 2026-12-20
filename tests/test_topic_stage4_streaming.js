@@ -477,6 +477,7 @@ async function testAnswerSources() {
 	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
 	const selected = { mode: "selected", papers: Array.from({length: 20}, (_, i) => "file:Paper" + i + ".md") };
 	const hits = selected.papers.slice(0,16).map(source => ({ source, title: source, kind: "论文原文", digest: "a".repeat(64), at: 0, text: "https://example.org/local" }));
+	Object.assign(hits[3], {section:"Results", page:19, text:"https://example.org/local\nA was faster."});
 	const service = new TopicStudyService(new TopicStudyStore(storage), topics, async (scope, q, signal, query, report) => {
 		report(scope.papers.map((id,i) => ({id, title: id.slice(5), numbers: i < 16 ? [i+1] : [], status: i < 16 ? "included" : "limit"})));
 		return hits;
@@ -497,14 +498,23 @@ async function testAnswerSources() {
 	legacy.content += "\nhttps://example.org/new";
 	assert.deepEqual(topicAnswerWeb(study, legacy).sources.map(s=>s.url),["https://example.org/new"]);
 	const doc = { createElementNS: (_, tag) => new MockElement(doc, tag), getSelection: () => null }, root = new MockElement(doc, "div");
-	const host = {getTopicLayout:()=> "side",getTopicStudy:()=>service,getTopicModels:()=>[{id:"m"}],getTopicDefaultProfileId:()=>"m"};
+	let opened;
+	const host = {getTopicLayout:()=> "side",getTopicStudy:()=>service,getTopicModels:()=>[{id:"m"}],getTopicDefaultProfileId:()=>"m",
+		openTopicCitation:async cite=>{opened=cite;}};
 	const panel = new TopicStudyPanel({workspace:{requestSaveLayout(){}}},root,host,{source:()=>({})});
 	await panel.open(id,route,selected); panel.revealNode(rootNode.id);
 	assert.match(root.textContent,/已选 20 篇，本轮覆盖 16 篇/);
 	assert.match(root.textContent,/已检索但未引用/); assert.match(root.textContent,/正文引用 0 条/);
+	const table = root.byClass("rar-paper-comparison");
+	assert.equal(table.tree.filter(el=>el.tag==="tr").length,6);
+	assert.equal(table.tree.filter(el=>el.tag==="td" && el.textContent==="未找到证据").length,99);
+	assert.match(table.textContent,/\[4\].*Results.*第 19 页.*正文未引用/);
+	table.action("compare-source").click(); assert.deepEqual(opened,hits[3]);
 	assert(!root.action("web-source")); root.action("select-batch").click();
 	assert.deepEqual(panel.materials.papers, selected.papers.slice(16));
-	assert.equal(panel.controller.ui.drafts[rootNode.id],"逐篇比较"); panel.dispose();
+	assert.equal(panel.controller.ui.drafts[rootNode.id],"逐篇比较");
+	assert.equal(root.byClass("rar-paper-comparison").tree.filter(el=>el.tag==="td").length,100);
+	panel.dispose();
 	const ask = {kind:"ask", parentId:rootNode.id, newBranch:true, question:"再核对"};
 	const tavily = () => ({name:"mock", model:"mock", images:true,topicStreaming:true,
 		webSearch:()=>({kind:"tavily",search:async()=>[{url:"https://example.org/web",title:"Web",content:"extra"}]}),
