@@ -63,6 +63,26 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
 	for (const field of ["source", "paperId", "evidenceIds", "depth", "completed", "learningState"]) assert.throws(() => validateTopicSession({ ...session, [field]: "invented" }));
 	assert.throws(() => validateTopicSession({ ...session, evidencePolicy: "paper" }));
 	assert.throws(() => validateTopicSession({ ...session, plan, planOrigin: { kind: "vault" } }));
+	{
+		const f = await fixture(), materials = {mode:"selected", papers:["record:one","record:two"]};
+		const saved = await f.service.create(intent, materials);
+		const paper = {index:0,title:"A",abstract:"Only this",sections:["Introduction"]};
+		let calls = 0;
+		const backend = mock(async()=>{calls++;return JSON.stringify(plan);});
+		const run = (r, papers)=>f.service.plan(r.session.id, r.digest, backend, undefined, undefined, papers);
+		await assert.rejects(run(f.initial,[paper]), /选择/);
+		for (const invalid of [[], [paper,paper], [{...paper,index:2}], [{...paper,path:"private"}], [{...paper,abstract:"a".repeat(801)}]]) {
+			await assert.rejects(run(saved,invalid));
+		}
+		const many = await f.service.create(intent, {mode:"selected",papers:Array.from({length:15},(_,i)=>"record:"+i)});
+		await assert.rejects(run(many,many.session.materials.papers.map((_,index)=>({...paper,index,abstract:"文".repeat(800)}))),/24 KB/);
+		assert.equal(calls,0);
+		const planned = await run(saved,[paper]);
+		const confirmed = await f.service.confirmPlan(saved.session.id, planned.digest);
+		confirmed.session.planOrigin.papers[0].title = "different";
+		assert.throws(()=>validateTopicSession(confirmed.session),/发生变化/);
+		await assert.rejects(run(saved,[paper]),/变化/); assert.equal(calls,1);
+	}
 	assert.throws(() => validateTopicIntent({ ...intent, topic: " " }));
 	assert.throws(() => validateTopicIntent({ ...intent, goal: "a".repeat(2001) }));
 	assert.deepEqual(validateTopicIntent({ ...intent, background: "" }).background, "");

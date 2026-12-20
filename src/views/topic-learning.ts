@@ -3,12 +3,14 @@ import { parseMaterials, parseTopicFileRef, scopeNames, type TopicMaterials } fr
 import type { LearningEntry, TopicLearningEntry, TopicPassage } from "../learning/entry";
 import { ItemView, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import type { TopicLearningService } from "../topic-learning/service";
+import type { TopicPlanPaper, TopicPlanPreview, TopicPlanOrigin } from "../topic-learning/types";
 import { restoreTopicDraft, TopicWorkspaceController, type TopicFilter } from "../topic-learning/workspace";
 import { openTopicSource, topicCurrentModel, topicModelControl, topicProfileId, attachTopicComposerExtras, TopicStudyPanel, type TopicPendingImage, type TopicStudyHost } from "./topic-study";
 
 export const TOPIC_LEARNING_VIEW_TYPE = "research-topic-learning";
 export interface TopicLearningHost extends TopicStudyHost {
 	getTopicLearning(): TopicLearningService;
+	previewTopicPapers(scope: TopicMaterials, signal: AbortSignal): Promise<TopicPlanPreview[]>;
 	activateLearningSpace(entry?: LearningEntry): Promise<void>;
 }
 
@@ -125,6 +127,7 @@ export class TopicLearningView extends ItemView {
 	private setScreen(screen: TopicScreen): void {
 		if (this.screen === screen) return;
 		if (this.screen === "map") this.map.hide();
+		if (this.screen === "route") this.controller.preview = undefined;
 		this.screen = screen;
 		this.contentEl.scrollTop = 0;
 	}
@@ -204,9 +207,11 @@ export class TopicLearningView extends ItemView {
 		const resetHint = root.querySelector<HTMLElement>("[data-topic-reset-hint]"); if (resetHint) resetHint.hidden = !resets;
 		const discard = root.querySelector<HTMLButtonElement>('[data-topic-action="discard"]'); if (discard) { discard.hidden = !c.dirty && !c.stale; discard.disabled = c.busy; }
 		disable("save-plan", !this.canSaveRoute());
-		disable("confirm", !c.editable || c.dirty || !c.current?.session.plan || Boolean(c.current?.session.confirmation));
+		disable("confirm", !c.editable || c.dirty || !!c.preview || !c.current?.session.plan || Boolean(c.current?.session.confirmation));
 		disable("study", !c.editable || c.dirty || !c.current?.session.confirmation || this.studyController.hasDrafts);
 		disable("generate", !c.editable || c.dirty || Boolean(c.current?.session.confirmation) || !this.map.modelReady);
+		disable("plan-preview", !c.editable || c.dirty || Boolean(c.current?.session.confirmation));
+		disable("plan-send", !this.canSendPlan());
 		disable("add-unit", !c.editable || c.intentDirty || (c.draft.plan?.modules.length || 0) >= 12);
 		disable("copy-revision", c.busy || c.dirty); disable("copy-draft", c.busy || !intent.topic.trim() || !intent.goal.trim());
 		const hint = root.querySelector<HTMLElement>("[data-topic-dirty-hint]"); if (hint) hint.hidden = !c.dirty;
@@ -402,12 +407,13 @@ export class TopicLearningView extends ItemView {
 		const source = this.source;
 		if (source.origin || source.passage) this.button(header, source.passage ? "返回论文原段" : "返回原处", "return-source", () => { void openTopicSource(this.host, source).catch(e => this.reportError(e)); });
 		this.button(header, "从资料开始", "document", () => { void this.host.activateLearningSpace({ kind: "document" }).catch(e => { c.message = String(e); this.render(); }); }, c.busy);
-		this.contentEl.createEl("p", { text: "无需添加资料即可保存目标和安排路线。确认后可打开讲解与导图的开发预览；模型使用一般知识，尚未完成独立教学审阅。", cls: "rar-topic-intro" });
+		this.contentEl.createEl("p", { text: "默认根据学习目标和已有基础规划。选定文献后，也可以先核对将发送的资料，再生成路线。确认路线后可打开学习导图。", cls: "rar-topic-intro" });
 		const status = this.contentEl.createDiv({ cls: "rar-topic-status", attr: { role: "status", "aria-live": "polite" } });
-		const phases = { idle: "", loading: "正在读取已保存主题…", saving: "正在保存…", generating: "正在生成路线，可取消；不会自动重试。" };
+		const phases = { idle: "", loading: "正在读取已保存主题…", saving: "正在保存…", previewing: "正在本地读取所选文献，尚未发送。", generating: "正在生成路线，可取消，不会自动重试。" };
 		if (phases[c.phase]) status.createEl("p", { text: phases[c.phase] });
 		if (c.message) status.createEl("p", { text: c.message });
 		if (c.phase === "generating") this.button(status, "取消生成", "cancel", () => c.cancel());
+		if (c.phase === "previewing") this.button(status, "取消预览", "cancel", () => c.cancel());
 		if (c.usage) {
 			const u = c.usage, state = { running: "请求中", returned: "已返回", failed: "失败", cancelled: "已取消" }[u.state];
 			status.createEl("p", { cls: "rar-topic-muted", text: `本次请求${state} · ${u.provider} · ${u.model} · 输入 ${u.input ?? "未报告"} / 输出 ${u.output ?? "未报告"} token${u.cachedInput === undefined ? "" : `（输入中缓存 ${u.cachedInput}）`}。仅展示本次打开期间的接口报告，用量缺失不代表零消耗。` });
@@ -437,6 +443,11 @@ export class TopicLearningView extends ItemView {
 		this.field(form, "主题", "topic", intent.topic, 160, v => { intent.topic = v; }, false, c.busy);
 		this.field(form, "希望达到的目标", "goal", intent.goal, 2000, v => { intent.goal = v; }, true, c.busy);
 		this.field(form, "已有基础（可选）", "background", intent.background, 2000, v => { intent.background = v; }, true, c.busy);
+		if (!c.draft.id) {
+			topicScopeControl(this.app, form.createDiv("rar-topic-compose-actions"), this.materials, () => this.host.topicPaperChoices(),
+				value => { this.materials = value; this.render(); this.persist(); }, this.busy);
+			form.createEl("p", { cls: "rar-topic-muted", text: "保存目标时记住所选范围。仅在选择「选定文献」后可预览规划资料。" });
+		}
 		const intentActions = form.createDiv("rar-topic-actions");
 		const resets = c.intentDirty && Boolean(c.draft.plan || c.current?.session.plan);
 		this.button(intentActions, resets ? "保存目标并重置路线" : "保存目标", "save-intent", () => { void this.saveRouteIntent(); }, !c.editable || !c.intentDirty || !intent.topic.trim() || !intent.goal.trim());
@@ -458,17 +469,91 @@ export class TopicLearningView extends ItemView {
 		const minimum = c.current?.session.plan?.modules.length === 1 ? 1 : 2;
 		return c.editable && !c.intentDirty && c.dirty && (c.draft.plan?.modules.length || 0) >= minimum;
 	}
+	private canSendPlan(): boolean {
+		const c = this.controller;
+		if (!c.preview || !c.editable || c.dirty || c.current?.session.confirmation || !this.map.modelReady) return false;
+		try { return c.approvedPapers(c.preview).length > 0; } catch { return false; }
+	}
+	private planPaperText(root: HTMLElement, paper: TopicPlanPaper): void {
+		if (paper.abstract) root.createEl("p", { text: "摘要片段　" + paper.abstract });
+		if (paper.sections) root.createEl("p", { text: "章节标题　" + paper.sections.join(" · ") });
+	}
+	private planOrigin(root: HTMLElement, origin?: TopicPlanOrigin): void {
+		if (!origin) return;
+		if (origin.kind === "selected-papers") {
+			const details = root.createEl("details", { cls: "rar-plan-papers" });
+			details.createEl("summary", { text: "已保存路线基于 " + origin.papers.length + " 篇文献 · " + origin.provider + " · " + origin.model });
+			for (const paper of origin.papers) {
+				const row = details.createDiv("rar-plan-paper");
+				row.createEl("strong", { text: (paper.index + 1) + ". " + paper.title });
+				this.planPaperText(row, paper);
+			}
+			return;
+		}
+		root.createEl("p", { cls: "rar-topic-muted", text: origin.kind === "user" ? "路线由用户编写或修改。" : "路线由模型根据一般知识生成 · " + origin.provider + " · " + origin.model });
+	}
+	private renderPlanPreview(section: HTMLElement): void {
+		const c = this.controller, preview = c.preview!;
+		const box = section.createDiv("rar-plan-papers");
+		box.createEl("h3", { text: "核对规划资料" });
+		box.createEl("p", { text: "预览在本地完成。生成时只将勾选的预览内容与已保存的主题、目标、基础发给所选模型。资料快照随路线保存。勾选仅影响本次规划。", cls: "rar-topic-muted" });
+		const only = box.createEl("label");
+		const toggle = only.createEl("input", { type: "checkbox", attr: { "data-topic-action": "plan-titles" } });
+		toggle.checked = preview.titlesOnly; toggle.disabled = c.busy;
+		toggle.onchange = () => { preview.titlesOnly = toggle.checked; this.render(); };
+		only.createSpan({ text: "仅发送文献标题" });
+		const list = box.createDiv("rar-plan-list");
+		for (const [index, { paper, note }] of preview.rows.entries()) {
+			const row = list.createDiv("rar-plan-paper");
+			if (!paper) {
+				row.createEl("p", { cls: "rar-topic-warning", text: (index + 1) + ". " + c.current!.session.materials!.papers[index] + " · " + note });
+				continue;
+			}
+			const label = row.createEl("label");
+			const check = label.createEl("input", { type: "checkbox", attr: { "data-topic-action": "plan-paper" } });
+			check.checked = preview.included.has(index); check.disabled = c.busy;
+			check.onchange = () => {
+				if (check.checked) preview.included.add(index); else preview.included.delete(index);
+				refresh();
+			};
+			label.createEl("strong", { text: (index + 1) + ". " + paper.title });
+			if (note) row.createEl("p", { cls: "rar-topic-muted", text: note });
+			if (!preview.titlesOnly) this.planPaperText(row, paper);
+		}
+		const status = box.createEl("p", { attr: { role: "status" }, cls: "rar-topic-muted" });
+		const actions = box.createDiv("rar-topic-actions");
+		const send = this.button(actions, "发送所选资料并生成路线草稿", "plan-send", () => {
+			void c.generate(() => this.host.createTopicBackend(topicProfileId(this.host)), preview);
+		});
+		send.addClass("mod-cta");
+		const refresh = () => {
+			send.disabled = !this.canSendPlan();
+			try { status.setText("本次规划选中 " + c.approvedPapers(preview).length + " 篇"); }
+			catch (error) { status.setText(error instanceof Error ? error.message : String(error)); }
+		};
+		refresh();
+		this.button(actions, "退出预览", "plan-dismiss", () => { c.preview = undefined; this.render(); }, c.busy);
+	}
 	private renderPlan(editor: HTMLElement): void {
 		const c = this.controller, section = editor.createEl("section"); section.createEl("h2", { text: "学习路线" });
 		const confirmed = c.current?.session.confirmation;
 		section.createEl("p", { text: confirmed ? "已保存路线已确认；修改并保存后需重新确认。" : "待确认 · 填写 2–12 个单元，先修关系只指向前面的单元。", cls: "rar-topic-muted" });
-		const origin = c.current?.session.planOrigin;
-		if (origin) section.createEl("p", { text: origin.kind === "user" ? "已保存路线来源：用户编写或修改。" : `已保存路线来源：模型一般知识 · ${origin.provider} · ${origin.model}；未据此读取库内资料。`, cls: "rar-topic-muted" });
+		this.planOrigin(section, c.current?.session.planOrigin);
 		topicModelControl(section.createDiv("rar-topic-compose-actions"), this.host, this.busy, id => { void this.host.setTopicDefaultProfileId(id).catch(e => this.reportError(e)); });
 		if (!this.map.modelReady) section.createEl("p", { text: "可先手动填写路线。使用模型时，请在插件设置中配置并测试 Direct API。", cls: "rar-topic-muted" });
-		const generate = section.createDiv("rar-topic-actions");
-		this.button(generate, c.current?.session.plan ? "重新生成路线草稿" : "生成路线草稿", "generate", () => { void c.generate(() => this.host.createTopicBackend(topicProfileId(this.host))); }, !c.editable || c.dirty || Boolean(confirmed) || !this.map.modelReady);
-		section.createEl("p", { text: "点击生成会将已保存的主题、目标和基础发送给所选模型。重新生成会替换当前草稿，旧版本可在历史中查看。", cls: "rar-topic-muted" });
+		if (c.preview) this.renderPlanPreview(section);
+		else {
+			const generate = section.createDiv("rar-topic-actions");
+			const blocked = !c.editable || c.dirty || Boolean(confirmed);
+			this.button(generate, c.current?.session.plan ? "重新生成路线草稿" : "生成路线草稿", "generate", () => { void c.generate(() => this.host.createTopicBackend(topicProfileId(this.host))); }, blocked || !this.map.modelReady);
+			const scope = c.current?.session.materials;
+			if (scope?.mode === "selected" && scope.papers.length) {
+				this.button(generate, "根据所选文献规划", "plan-preview", () => {
+					void c.previewPapers((materials, signal) => this.host.previewTopicPapers(materials, signal));
+				}, blocked);
+			}
+			section.createEl("p", { text: "默认只发送主题、目标和基础。根据文献规划需先预览并确认发送。重新生成时旧版本会保留在历史中。", cls: "rar-topic-muted" });
+		}
 		for (const [index, unit] of (c.draft.plan?.modules || []).entries()) {
 			const card = section.createDiv("rar-topic-unit"); card.dataset.unitId = unit.id;
 			card.createEl("h3", { text: `单元 ${index + 1}` });
@@ -491,7 +576,7 @@ export class TopicLearningView extends ItemView {
 		const actions = section.createDiv("rar-topic-actions");
 		this.button(actions, "添加单元", "add-unit", () => c.addModule(), !c.editable || c.intentDirty || (c.draft.plan?.modules.length || 0) >= 12);
 		this.button(actions, "保存路线", "save-plan", () => { void c.savePlan(); }, !this.canSaveRoute());
-		this.button(actions, "确认路线", "confirm", () => { void c.confirm(); }, !c.editable || c.dirty || !c.current?.session.plan || Boolean(confirmed));
+		this.button(actions, "确认路线", "confirm", () => { void c.confirm(); }, !c.editable || c.dirty || !!c.preview || !c.current?.session.plan || Boolean(confirmed));
 		this.button(actions, "打开学习导图", "study", () => {
 			void this.navigate(() => this.openMap(c.draft.id, undefined, c.current!.digest));
 		}, !c.editable || c.dirty || !confirmed || this.studyController.hasDrafts);
@@ -503,6 +588,7 @@ export class TopicLearningView extends ItemView {
 		for (const r of [...c.history.revisions].sort((a, b) => b.session.updatedAt.localeCompare(a.session.updatedAt) || a.id.localeCompare(b.id))) {
 			const entry = history.createEl("details"); entry.createEl("summary", { text: `${r.session.updatedAt.replace("T", " ").replace(".000Z", " UTC")} · ${r.session.intent.topic}${r.digest === c.current?.digest ? " · 当前版本" : ""}` });
 			entry.createEl("p", { text: "目标：" + r.session.intent.goal }); entry.createEl("p", { text: "基础：" + (r.session.intent.background || "未填写") });
+			this.planOrigin(entry, r.session.planOrigin);
 			for (const unit of r.session.plan?.modules || []) entry.createEl("p", { text: `${unit.title}：${unit.question}；目标：${unit.objective}；先修：${unit.prerequisites.map(id => r.session.plan!.modules.find(m => m.id === id)?.title || id).join("、") || "无"}` });
 			entry.createEl("p", { text: "复制将创建新主题，保留原历史，清除副本中的路线确认。", cls: "rar-topic-muted" });
 			this.button(entry, "从此版本创建副本", "copy-revision", () => { void c.copyRevision(r.digest); }, c.busy || c.dirty);

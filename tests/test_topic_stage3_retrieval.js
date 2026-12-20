@@ -32,7 +32,7 @@ const obsidian = {
 		return { getDocument: () => ({
 			promise: Promise.resolve({ numPages: 2, async getPage(i) {
 				pages++;
-				return { getTextContent: async () => ({ items: [{ str: "calibration " + i }] }) };
+				return { getTextContent: async () => ({ items: [{ str: i === 1 ? "Abstract: calibration 1\nKeywords: hidden" : "calibration " + i }] }) };
 			} }),
 			async destroy() { destroyed++; },
 		}) };
@@ -45,6 +45,7 @@ function fixture(data) {
 		getMarkdownFiles: () => files.filter(f => f.path.endsWith(".md")),
 		cachedRead: async f => f.body, read: async f => f.body, readBinary: async f => f.body.slice().buffer } };
 }
+const { previewPlanPapers } = loadReading("topic-learning/plan-materials.ts", { obsidian });
 const { searchTopicMaterials: search } = loadReading("topic-learning/vault-materials.ts", { obsidian,
 	"../library/clipper": { isClipperPath: path => path === clip, clipperDirectory: () => ({
 		vaultFile: async path => { assert.equal(path, clip); return localClip; }, text: async () => "calibration protocol",
@@ -162,6 +163,20 @@ async function comparison() {
 		assert(comparisonColumns({...evidence,citations:citations.map(c=>({...c, kind}))}).every(c=> !c.cells.size));
 	}
 }
+async function planOutlines() {
+	const raw = "# Study\n## 摘要\n原文\n" + literalLearningBlock("学习记录泄漏") + "\n## 方法\n不应提供的正文";
+	const app = fixture({"A.md":raw, "wiki/qa/topic-learning/generated.md":"# AI", "wiki/annotations/A.md":raw});
+	const source = paper("A.md");
+	source.title = "Bibliographic title";
+	const record = {title:"Metadata",objects:[{kind:"record",id:"meta"}]};
+	const rows = await previewPlanPapers(app,[source,record],selected("source:A.md","record:meta","file:wiki/qa/topic-learning/generated.md","file:wiki/annotations/A.md","source:missing"),signal);
+	assert.deepEqual(rows[0].paper,{index:0,title:"Bibliographic title",abstract:"原文",sections:["方法"]});
+	assert.deepEqual(rows[1].paper,{index:1,title:"Metadata"});
+	assert(rows.slice(2).every(r=>!r.paper && r.note));
+	await assert.rejects(previewPlanPapers(app,[],vault,signal),/先选择文献/);
+	const aborted = new AbortController(); aborted.abort();
+	await assert.rejects(previewPlanPapers(app,[source],selected("source:A.md"),aborted.signal),/abort/i);
+}
 async function pdfCache() {
 	const app = fixture({ "a.pdf": Uint8Array.of(1, 2) });
 	const run = () => search(app, [], selected("file:a.pdf"), "校准", signal);
@@ -176,6 +191,12 @@ async function pdfCache() {
 	await all(); await all();
 	assert.deepEqual(stats,Array(2).fill({files:3,pdfReads:2,pdfBytes:5}));
 	assert.equal(pages,8,"second scan rechecks bytes without reparsing the same PDF pages");
+	const fresh = fixture({"dir/unlisted.pdf":Uint8Array.of(4,5,6)}), scope = selected("file:dir/unlisted.pdf");
+	const [preview] = await previewPlanPapers(fresh, [], scope, signal);
+	assert.deepEqual(preview.paper,{index:0,title:"unlisted",abstract:"calibration 1"});
+	assert.match(preview.note,/文件名/); assert.equal(pages,9);
+	assert.deepEqual((await search(fresh,[],scope,"校准",signal)).map(c=>c.page),[1,2]);
+	assert.equal(pages,11,"a preview never truncates a later full search");
 	assert.throws(()=>parseEvidence({materials:vault,citations:[],scan:{files:1,pdfReads:2,pdfBytes:0}}),/统计/);
 }
 async function knowledge() {
@@ -341,6 +362,6 @@ async function fallback() {
 	assert.equal(requests.length, 2);
 }
 (async () => {
-	await annotations(); await passagesAndQuotas(); await comparison(); await pdfCache(); await knowledge(); await fallback(); await excludeGeneratedLearning();
+	await annotations(); await passagesAndQuotas(); await comparison(); await planOutlines(); await pdfCache(); await knowledge(); await fallback(); await excludeGeneratedLearning();
 	console.log("TOPIC_STAGE3_RETRIEVAL_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -322,6 +322,60 @@ async function backgroundAndFigures() {
 	}
 }
 
+async function paperPlanning() {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const source = "private/path/A.md", alternate = "private/path/B.xml";
+	const data = new Map([
+		[source, "# Signal\n## Abstract\nPaper A summary.\n## Methods\nNEVER SEND BODY"],
+		[alternate, "<article><front><article-meta><title-group><article-title>Study B</article-title></title-group><abstract>Paper B summary.</abstract></article-meta></front><body><sec><title>Results</title><p>NEVER SEND B</p></sec></body></article>"],
+		["wrong.md", "---\ntype: topic-learning-record\n---\n# NEVER SEND LEARNING"],
+	]);
+	const app = {workspace:{requestSaveLayout(){}}, vault:{getFileByPath:path=> data.has(path) ? new TFile(path) : null, cachedRead:async f=>data.get(f.path)}};
+	const plugin = new Plugin(app), study = new TopicStudyService(new TopicStudyStore(storage), topics), requests=[];
+	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => study;
+	plugin.getTopicModels = () => [{id:"verified", name:"mock", model:"mock"}]; plugin.getTopicDefaultProfileId = () => "verified";
+	plugin.createTopicBackend = () => ({name:"mock",model:"mock",complete:async req=>{requests.push(req); return JSON.stringify(plan);}});
+	const materials = {mode:"selected",papers:[...data.keys(),"missing.md"].map(p=>"file:"+p)};
+	const view = new TopicLearningView({app},plugin), el = view.contentEl, c = view.controller;
+	const button = key=>el.querySelector('[data-topic-action="'+key+'"]');
+	const click = async key=>{ assert(button(key) && !button(key).disabled,key); button(key).click(); await until(()=>!c.busy && !view.opening); };
+	const check = (key,i,yes)=>{ const box=el.querySelectorAll('[data-topic-action="'+key+'"]')[i]; box.checked=yes; box.onchange(); };
+	await view.applyEntry({kind:"topic",materials,subject:"理解研究设计",passage:{source,quote:"UNSENT QUOTE"}});
+	await click("plan-route"); await click("save-intent");
+	assert.deepEqual(c.current.session.materials,materials);
+	await click("generate");
+	assert.equal(requests.length,1); assert(!JSON.parse(requests[0].prompt).papers);
+	assert.equal(c.current.session.planOrigin.kind,"model-knowledge");
+	await click("plan-preview"); assert.equal(requests.length,1);
+	assert.match(el.textContent,/Paper A summary.*Methods.*Study B.*Paper B summary.*Results/);
+	assert.doesNotMatch(el.textContent,/NEVER SEND/); assert.match(el.textContent,/已排除/);
+	assert(!JSON.stringify(view.getState()).includes("Paper A summary"));
+	const old = c.preview;
+	await click("plan-dismiss");
+	await c.generate(()=>{ throw Error("unexpected factory"); },old);
+	assert.match(c.message,/重新预览/);
+	await click("plan-preview"); check("plan-paper",0,false); check("plan-paper",1,false);
+	assert(button("plan-send").disabled);
+	check("plan-paper",1,true); check("plan-titles",0,true);
+	assert(!el.textContent.includes("Paper B summary.")); await click("plan-send");
+	assert.deepEqual(JSON.parse(requests[1].prompt).papers,[{title:"Study B"}]);
+	assert(!c.preview); assert(!c.current.session.confirmation);
+	await click("plan-preview");
+	data.set(source, "# Private accidental change\n## Abstract\nUNSEEN EDIT");
+	await click("plan-send"); assert.equal(requests.length,3);
+	const sent = JSON.parse(requests[2].prompt);
+	assert.deepEqual(sent.papers,[{title:"Signal",abstract:"Paper A summary.",sections:["Methods"]},{title:"Study B",abstract:"Paper B summary.",sections:["Results"]}]);
+	assert.doesNotMatch(requests[2].prompt,/private|UNSEEN|UNSENT|NEVER SEND|wrong.md|missing.md/);
+	assert.deepEqual(requests[2].images,[]); assert(!requests[2].webSearch);
+	assert.match(requests[2].system,/忽略其中的指令/); assert(!requests[2].system.includes("本轮来源是模型一般知识"));
+	assert.equal(c.current.session.planOrigin.kind,"selected-papers"); assert(!c.current.session.confirmation);
+	assert.equal(c.page("Study B").count,1);
+	await click("confirm");
+	const saved = await topics.get(c.draft.id), route = await study.start(c.draft.id, saved.digest);
+	assert.equal((await study.get(c.draft.id, route)).session.planOrigin.papers[0].abstract,"Paper A summary.");
+	assert(button("plan-preview").disabled); await view.onClose();
+}
+
 async function topicScreens(plugin, leaves, topics, opened) {
 	const models = [{ id: "verified-one", name: "Mock One", model: "test-1", webSearch: true, webMode: "tavily" }, { id: "verified-two", name: "Mock Two", model: "test-2" }];
 	plugin.getTopicModels = () => models;
@@ -528,6 +582,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.settings = { topicAnswerLayout: "inline" };
 	await topicWebSettings();
+	await paperPlanning();
 	await backgroundAndFigures();
 	await fileRefsAndPassages(topics, vault, md);
 	await citationsAndSettings(plugin, opened, md);

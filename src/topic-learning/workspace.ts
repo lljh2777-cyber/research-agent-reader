@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { ReadingBackend } from "../reading/types";
-import { TOPIC_HASH, TOPIC_ID, topicDigest } from "./contracts";
+import { TOPIC_HASH, TOPIC_ID, topicDigest, validatePlanPapers } from "./contracts";
 import type { TopicLearningService } from "./service";
 import type { TopicHistory, TopicRevision } from "./store";
-import type { TopicIntent, TopicModule, TopicPlan } from "./types";
+import type { TopicIntent, TopicModule, TopicPlan, TopicPlanPaper, TopicPlanPreview } from "./types";
 import type { TopicMaterials } from "./materials";
 import { TopicStudyStore } from "./study-store";
 import type { TopicStudy } from "./study";
 
 export interface TopicDraft { id: string; base: string; intent: TopicIntent; plan?: TopicPlan; }
+export interface PlanPreview { base: string; rows: TopicPlanPreview[]; included: Set<number>; titlesOnly: boolean }
 export type TopicFilter = "all" | "draft" | "question" | "revisit";
 interface Activity { route: string; date: string; stamp?: string; search: string; draft: boolean; question: boolean; revisit: boolean; }
 export interface TopicListItem {
@@ -53,7 +54,8 @@ export class TopicWorkspaceController {
 	get items(): TopicListItem[] { return this.catalog.slice(0, this.limit); }
 	get total(): number { return this.catalog.length; }
 	limit = 40;
-	phase: "idle" | "loading" | "saving" | "generating" = "idle";
+	phase: "idle" | "loading" | "saving" | "previewing" | "generating" = "idle";
+	preview?: PlanPreview;
 	message = "";
 	usage?: TopicUsage;
 	private closed = false;
@@ -86,7 +88,7 @@ export class TopicWorkspaceController {
 	get stale(): boolean { return Boolean(this.draft.id && (!this.current || this.history?.errors.length || this.current.digest !== this.draft.base)); }
 	get editable(): boolean { return !this.busy && !this.stale; }
 	private notify(): void { if (!this.closed) this.changed(); }
-	setDraft(raw: unknown): void { if (!this.busy && !this.closed) { this.draft = restoreTopicDraft(raw); this.notify(); } }
+	setDraft(raw: unknown): void { if (!this.busy && !this.closed) { this.preview = undefined; this.draft = restoreTopicDraft(raw); this.notify(); } }
 	private async operation(phase: typeof this.phase, run: () => Promise<void>): Promise<void> {
 		if (this.busy || this.closed) return;
 		this.phase = phase; this.message = ""; this.notify();
@@ -97,6 +99,7 @@ export class TopicWorkspaceController {
 		const history = this.draft.id ? await this.service.store.read(this.draft.id) : undefined;
 		if (this.closed) return;
 		this.history = history; this.current = history?.current;
+		this.preview = undefined;
 	}
 	async refresh(): Promise<void> { await this.operation("loading", async () => { await this.readSelected(); await this.readList(); }); }
 	private async readList(): Promise<void> {
@@ -123,7 +126,8 @@ export class TopicWorkspaceController {
 				}
 			} catch { status = "问答历史需处理"; }
 			activity.sort((a,b) => b.date.localeCompare(a.date));
-			const search = [title, goal, id, ...(session?.materials?.papers || []), ...(session?.plan?.modules.map(m => m.question) || [])].join("\n").toLowerCase();
+			const planTitles = session?.planOrigin?.kind === "selected-papers" ? session.planOrigin.papers.map(p => p.title) : [];
+			const search = [title, goal, id, ...planTitles, ...(session?.materials?.papers || []), ...(session?.plan?.modules.map(m => m.question) || [])].join("\n").toLowerCase();
 			items.push({ id, title, goal, updatedAt, status, search, activity, draft: !!session && !session.confirmation,
 				scope: !h.errors.length && session?.confirmation ? session.materials?.mode : undefined });
 		};
@@ -139,7 +143,7 @@ export class TopicWorkspaceController {
 		await this.operation("loading", async () => {
 			const h = id ? await this.service.store.read(id) : undefined;
 			if (this.closed) return;
-			this.history = h; this.current = h?.current; this.draft = this.current ? fromRevision(this.current) : { ...blank(), id }; this.usage = undefined;
+			this.history = h; this.current = h?.current; this.draft = this.current ? fromRevision(this.current) : { ...blank(), id }; this.usage = undefined; this.preview = undefined;
 			if (id && !this.current) this.message = "没有可直接编辑的当前版本，请查看历史提示。";
 		});
 	}
@@ -175,12 +179,35 @@ export class TopicWorkspaceController {
 			this.message = "路线已确认，可打开学习开发预览；确认表示接受学习安排，不表示已掌握。"; await this.accept(saved);
 		});
 	}
-	async generate(makeBackend: () => ReadingBackend): Promise<void> {
+	async previewPapers(read: (scope: TopicMaterials, signal: AbortSignal) => Promise<TopicPlanPreview[]>): Promise<void> {
+		await this.operation("previewing", async () => {
+			const r = this.requireCurrent(), scope = r.session.materials;
+			if (this.dirty || r.session.confirmation || scope?.mode !== "selected" || !scope.papers.length) throw new Error("请保存选定文献的目标后再预览。");
+			const controller = this.abort = new AbortController();
+			this.preview = undefined;
+			try {
+				const rows = await read(structuredClone(scope), controller.signal);
+				controller.signal.throwIfAborted();
+				if (rows.length !== scope.papers.length || rows.some((r,i) => r.paper && r.paper.index !== i)) throw new Error("文献预览与已选范围不符");
+				const included = new Set(rows.flatMap(row => row.paper ? [row.paper.index] : []));
+				this.preview = { base: r.digest, rows, included, titlesOnly: false };
+			} finally { this.abort = undefined; }
+		});
+	}
+	approvedPapers(preview: PlanPreview): TopicPlanPaper[] {
+		if (preview !== this.preview || preview.base !== this.current?.digest) throw new Error("请重新预览当前路线的文献。");
+		return validatePlanPapers(preview.rows.flatMap(({ paper }) => {
+			if (!paper || !preview.included.has(paper.index)) return [];
+			return [preview.titlesOnly ? { index: paper.index, title: paper.title } : paper];
+		}), this.current.session.materials);
+	}
+	async generate(makeBackend: () => ReadingBackend, preview?: PlanPreview): Promise<void> {
 		await this.operation("generating", async () => {
 			this.usage = undefined;
 			const r = this.requireCurrent();
 			if (this.dirty) throw new Error("请先保存或恢复当前修改，再生成路线。");
 			if (r.session.confirmation) throw new Error("路线已确认，请先修改并保存路线后再生成。");
+			const papers = preview && this.approvedPapers(preview);
 			const backend = makeBackend(), controller = new AbortController(); this.abort = controller;
 			const usage: TopicUsage = { state: "running", provider: backend.name, model: backend.model }; this.usage = usage; this.notify();
 			try {
@@ -188,13 +215,16 @@ export class TopicWorkspaceController {
 					if (controller.signal.aborted || this.closed) return;
 					for (const key of ["input", "output", "cachedInput"] as const) if (Number.isFinite(report[key]) && report[key]! >= 0) usage[key] = report[key];
 					this.notify();
-				});
+				}, papers);
 				usage.state = "returned"; this.message = controller.signal.aborted ? "取消到达前路线已提交，请查看已保存结果。" : "路线草稿已保存，请检查并调整。"; await this.accept(saved);
 			} catch (error) { usage.state = controller.signal.aborted ? "cancelled" : "failed"; throw error; }
 			finally { this.abort = undefined; }
 		});
 	}
-	cancel(): void { this.abort?.abort(new Error("已请求取消路线生成")); this.message = "已请求取消，正在确认保存状态…"; this.notify(); }
+	cancel(): void {
+		this.message = this.phase === "previewing" ? "已取消文献预览。" : "已请求取消，正在确认保存状态…";
+		this.abort?.abort(new Error(this.message)); this.notify();
+	}
 	async copyRevision(digest: string): Promise<void> {
 		if (this.dirty) { this.message = "请先保存或恢复当前修改，再复制历史版本。"; this.notify(); return; }
 		await this.operation("saving", async () => { const r = await this.service.copyRevision(this.draft.id, digest); this.message = "已创建独立副本，原历史完整保留；路线需重新确认。"; await this.accept(r); });

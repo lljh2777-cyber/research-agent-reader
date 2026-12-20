@@ -9,7 +9,7 @@ interface PdfText { digest: string; pages: string[]; length: number }
 const caches = new WeakMap<App, Map<string, PdfText>>();
 const CACHE_CHARACTERS = 8_000_000;
 
-export async function topicPdfText(app: App, path: string, signal: AbortSignal, onRead?: (size: number) => void): Promise<PdfText> {
+export async function topicPdfText(app: App, path: string, signal: AbortSignal, onRead?: (size: number) => void, range: "all" | "first" = "all"): Promise<PdfText> {
 	const cache = caches.get(app) || new Map<string, PdfText>();
 	caches.set(app, cache);
 	const bytes = await readPdfBytes(app, path, signal), digest = bytesDigest(bytes);
@@ -28,7 +28,8 @@ export async function topicPdfText(app: App, path: string, signal: AbortSignal, 
 	try {
 		const pdf = await task.promise;
 		if (pdf.numPages > PDF_EXCERPT_MAX_PAGES) throw new Error("PDF 页数超过上限");
-		for (let page = 1; page <= pdf.numPages; page++) {
+		const last = range === "first" ? 1 : pdf.numPages;
+		for (let page = 1; page <= last; page++) {
 			signal.throwIfAborted();
 			const content = await (await pdf.getPage(page)).getTextContent();
 			const text = content.items.map((item: { str?: string; hasEOL?: boolean }) => (item.str || "") + (item.hasEOL ? "\n" : " ")).join("");
@@ -38,7 +39,8 @@ export async function topicPdfText(app: App, path: string, signal: AbortSignal, 
 	} finally { await task.destroy(); }
 	signal.throwIfAborted();
 	const result = { digest, pages, length };
-	if (length <= CACHE_CHARACTERS) {
+	// A preview must never seed the full-text cache with just page one.
+	if (range === "all" && length <= CACHE_CHARACTERS) {
 		cache.set(path, result);
 		let total = [...cache.values()].reduce((sum, item) => sum + item.length, 0);
 		for (const [key, item] of cache) {

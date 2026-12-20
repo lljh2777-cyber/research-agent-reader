@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { parseMaterials } from "./materials";
-import type { TopicIntent, TopicPlan, TopicSession } from "./types";
+import type { TopicIntent, TopicPlan, TopicPlanPaper, TopicSession } from "./types";
 
 export const TOPIC_ID = /^t-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 export const TOPIC_HASH = /^[a-f0-9]{64}$/;
@@ -42,8 +42,28 @@ export function validateTopicPlan(raw: unknown, singleQuestion = false): TopicPl
 	});
 	return { version: 1, modules };
 }
-export function topicPlanDigest(session: Pick<TopicSession, "intent" | "plan">): string {
-	return topicDigest({ intent: session.intent, plan: session.plan });
+export function validatePlanPapers(raw: unknown, materials: TopicSession["materials"]): TopicPlanPaper[] {
+	if (materials?.mode !== "selected" || !Array.isArray(raw) || !raw.length || raw.length > materials.papers.length) throw new Error("请先选择用于路线规划的文献");
+	let last = -1;
+	const papers = raw.map(item => {
+		const data = topicObject(item, ["index", "title", "abstract", "sections"]);
+		const index = data.index;
+		if (typeof index !== "number" || !Number.isSafeInteger(index) || index <= last || index >= materials.papers.length) throw new Error("路线规划文献与已选范围不符");
+		last = index;
+		const paper: TopicPlanPaper = { index, title: text(data.title, 300) };
+		if (data.abstract !== undefined) paper.abstract = text(data.abstract, 800);
+		if (data.sections !== undefined) {
+			if (!Array.isArray(data.sections) || !data.sections.length || data.sections.length > 8) throw new Error("路线规划章节无效");
+			paper.sections = data.sections.map(s => text(s, 100));
+		}
+		return paper;
+	});
+	if (Buffer.byteLength(JSON.stringify(papers)) > 24000) throw new Error("规划资料超过 24 KB，请减少勾选的文献或改用标题。");
+	return papers;
+}
+export function topicPlanDigest(session: Pick<TopicSession, "intent" | "plan" | "planOrigin">): string {
+	const papers = session.planOrigin?.kind === "selected-papers" ? session.planOrigin.papers : undefined;
+	return topicDigest({ intent: session.intent, plan: session.plan, ...(papers ? { papers } : {}) });
 }
 export function validateTopicSession(raw: unknown): TopicSession {
 	const value = topicObject(raw, ["version", "kind", "id", "intent", "evidencePolicy", "createdAt", "updatedAt", "plan", "planOrigin", "confirmation", "materials"]);
@@ -55,8 +75,9 @@ export function validateTopicSession(raw: unknown): TopicSession {
 	if (session.updatedAt < session.createdAt) throw new Error("主题学习更新时间早于创建时间");
 	if (value.plan !== undefined) {
 		session.plan = validateTopicPlan(value.plan, session.materials !== undefined);
-		const origin = topicObject(value.planOrigin, ["kind", "provider", "model"]);
-		if (origin.kind === "model-knowledge") session.planOrigin = { kind: origin.kind, provider: text(origin.provider, 160), model: text(origin.model, 200) };
+		const origin = topicObject(value.planOrigin, ["kind", "provider", "model", "papers"]);
+		if (origin.kind === "selected-papers") session.planOrigin = { kind: origin.kind, provider: text(origin.provider, 160), model: text(origin.model, 200), papers: validatePlanPapers(origin.papers, session.materials) };
+		else if (origin.kind === "model-knowledge" && !("papers" in origin)) session.planOrigin = { kind: origin.kind, provider: text(origin.provider, 160), model: text(origin.model, 200) };
 		else if (origin.kind === "user" && Object.keys(origin).length === 1) session.planOrigin = { kind: "user" };
 		else throw new Error("主题路线来源无效");
 	} else if (value.planOrigin !== undefined || value.confirmation !== undefined) throw new Error("尚无主题路线，不能记录路线来源或确认状态");

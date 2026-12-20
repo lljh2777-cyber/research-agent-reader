@@ -158,6 +158,7 @@ import { CodePracticeView } from "./views/code-practice";
 import { subscribeLibraryChanges } from "./library/clipper-changes";
 import { clipperDirectory, hasCurrentReadingFile, isClipperPath, useVaultClippings } from "./library/clipper";
 import { searchTopicMaterials } from "./topic-learning/vault-materials";
+import { previewPlanPapers } from "./topic-learning/plan-materials";
 import { paperRefs, parseTopicFileRef, type TopicCitation, type TopicMaterials } from "./topic-learning/materials";
 import { readPdfBytes } from "./annotations/native-pdf-excerpt";
 import { libraryDirectories, setLibraryDirectories, isAnnotationFile, isArticleAnnotationPath, noteDirectory, type LibraryDirectories } from "./runtime/library-directories";
@@ -3080,6 +3081,10 @@ export default class AgentDashboardPlugin extends Plugin {
 		const refs = papers.flatMap(p => paperRefs(p).slice(0,1));
 		const paper = papers.length === 1 ? papers[0] : undefined;
 		await this.activateLearningSpace({ kind: "topic", contextTitle: paper?.title ?? `已选 ${papers.length} 篇文献`, origin: paper && paperReadingFiles(paper)[0]?.path, materials: { mode: "selected", papers: refs } });
+	}
+	async previewTopicPapers(materials: TopicMaterials, signal: AbortSignal) {
+		const papers = materials.papers.some(id => !id.startsWith("file:")) ? (await this.inspectPaperLibrary(signal)).papers : [];
+		return previewPlanPapers(this.app, papers, materials, signal);
 	}
 	async topicPaperChoices() {
 		const { papers } = await this.inspectPaperLibrary();

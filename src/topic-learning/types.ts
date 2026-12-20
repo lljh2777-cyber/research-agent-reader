@@ -12,7 +12,11 @@ export interface TopicModule {
 	prerequisites: string[];
 }
 export interface TopicPlan { version: 1; modules: TopicModule[]; }
-export type TopicPlanOrigin = { kind: "user" } | { kind: "model-knowledge"; provider: string; model: string };
+/** index refers to the saved materials list and stays local. */
+export interface TopicPlanPaper { index: number; title: string; abstract?: string; sections?: string[] }
+export interface TopicPlanPreview { paper?: TopicPlanPaper; note: string }
+export type TopicPlanOrigin = { kind: "user" } | { kind: "model-knowledge"; provider: string; model: string }
+	| { kind: "selected-papers"; provider: string; model: string; papers: TopicPlanPaper[] };
 export interface TopicSession {
 	materials?: import("./materials").TopicMaterials;
 	version: 1;

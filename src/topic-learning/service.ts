@@ -1,10 +1,10 @@
 import type { ReadingBackend, ReadingBackendRequest } from "../reading/types";
-import { createTopicSession, topicDigest, topicPlanDigest, validateTopicIntent, validateTopicPlan } from "./contracts";
+import { createTopicSession, topicDigest, topicPlanDigest, validatePlanPapers, validateTopicIntent, validateTopicPlan } from "./contracts";
 import { generateTopicPlan } from "./planning";
 import { parseMaterials, type TopicMaterials } from "./materials";
 import { TopicSessionStore } from "./store";
 import type { TopicRevision } from "./store";
-import type { TopicIntent, TopicPlan, TopicSession } from "./types";
+import type { TopicIntent, TopicPlan, TopicPlanPaper, TopicSession } from "./types";
 
 /** T0: durable intent and user-confirmed route. Dialogue/UI integration belongs to T1. */
 export class TopicLearningService {
@@ -70,7 +70,7 @@ export class TopicLearningService {
 		if (revision.session.plan) { session.plan = structuredClone(revision.session.plan); session.planOrigin = structuredClone(revision.session.planOrigin!); }
 		return this.store.append(session, null);
 	}
-	async plan(id: string, expected: string, backend: ReadingBackend, signal?: AbortSignal, onUsage?: ReadingBackendRequest["onUsage"]): Promise<TopicRevision> {
+	async plan(id: string, expected: string, backend: ReadingBackend, signal?: AbortSignal, onUsage?: ReadingBackendRequest["onUsage"], approved?: TopicPlanPaper[]): Promise<TopicRevision> {
 		if (this.active.has(id)) throw new Error("主题路线正在生成，请等待或取消");
 		const controller = new AbortController(); this.active.set(id, controller);
 		const abort = () => controller.abort(new Error("主题路线生成已取消"));
@@ -82,13 +82,15 @@ export class TopicLearningService {
 			controller.signal.throwIfAborted();
 			const current = await this.get(id, expected);
 			if (current.session.confirmation) throw new Error("路线已经确认，请先明确修改路线再重新生成");
+			const papers = approved === undefined ? undefined : validatePlanPapers(approved, current.session.materials);
 			const provider = backend.name, model = backend.model;
 			if (!provider?.trim() || !model?.trim() || provider.length > 160 || model.length > 200) throw new Error("主题路线需要有效的模型与供应商名称");
 			const cancelled = new Promise<never>((_, reject) => { rejectAbort = () => reject(controller.signal.reason); controller.signal.addEventListener("abort", rejectAbort, { once: true }); });
 			controller.signal.throwIfAborted();
-			const plan = await Promise.race([generateTopicPlan(current.session.intent, backend, controller.signal, onUsage), cancelled]);
+			const plan = await Promise.race([generateTopicPlan(current.session.intent, backend, controller.signal, onUsage, papers), cancelled]);
 			controller.signal.throwIfAborted();
-			const session = this.touch(current.session); session.plan = plan; session.planOrigin = { kind: "model-knowledge", provider, model };
+			const session = this.touch(current.session); session.plan = plan;
+			session.planOrigin = papers ? { kind: "selected-papers", provider, model, papers } : { kind: "model-knowledge", provider, model };
 			delete session.confirmation;
 			// The edit receipt prevents a late response from replacing newer user changes.
 			return await this.store.append(session, expected, controller.signal);

@@ -95,6 +95,16 @@ async function initial(f) { f.c.draft.intent = structuredClone(intent); await f.
     await f.c.generate(() => backend()); assert.equal(f.c.usage.input, undefined); assert.equal(f.c.usage.output, undefined);
     await f.c.confirm(); await f.c.generate(() => { calls++; return backend(); }); assert.equal(calls, 1);
   }
+  {
+    const f = fixture(), gate = deferred();
+    f.c.draft.intent = structuredClone(intent);
+    await f.c.saveIntent({mode:"selected",papers:["record:one"]});
+    const pending = f.c.previewPapers(async () => gate.promise);
+    assert.equal(f.c.phase,"previewing"); f.c.cancel();
+    gate.resolve([{paper:{index:0,title:"Late"},note:""}]); await pending;
+    assert.equal(f.c.preview,undefined); assert.match(f.c.message,/取消/);
+    assert.equal(f.c.history.revisions.length,1);
+  }
   // Cancellation and disposal revoke late writes/callbacks, even with an uncooperative backend.
   for (const close of [false, true]) {
     const f = fixture(), r = await initial(f), gate = deferred(), entered = deferred(); let calls = 0, callback;

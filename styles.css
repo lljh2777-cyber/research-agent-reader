@@ -6727,6 +6727,13 @@ body.agent-dashboard-mineru-resizing {
 .rar-topic-field :is(input, textarea, select) { width: 100%; min-width: 0; max-width: 100%; }
 .rar-topic-field textarea { resize: vertical; min-height: 72px; }
 .rar-topic-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.rar-plan-papers { margin-block: 14px; border: 1px solid var(--rar-border); padding: 14px; border-radius: var(--rar-radius-md); font-size: var(--font-ui-small); }
+.rar-plan-papers summary { cursor: pointer; }
+.rar-plan-papers label { display: flex; gap: 8px; align-items: start; cursor: pointer; }
+.rar-plan-list { max-height: 48vh; overflow: auto; padding-inline: 2px 10px; }
+.rar-plan-paper { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rar-border-subtle); }
+.rar-plan-paper p { margin: 6px 0 0; line-height: 1.6; }
+.rar-plan-paper:has(input:not(:checked)) { color: var(--text-muted); }
 .rar-topic button { white-space: normal; height: auto; min-height: 32px; }
 .rar-topic-history { display: flex; flex-direction: column; gap: 8px; max-height: 65vh; overflow: auto; padding: 2px; }
 .rar-topic-history button { flex: 0 0 auto; display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 12px; text-align: left; overflow-wrap: anywhere; box-shadow: none; border: 1px solid var(--background-modifier-border); }
