@@ -1,17 +1,18 @@
 import type { ReadingBackend, ReadingImage } from "../reading/types";
+import { bytesDigest } from "../papers/identity";
 import { finishReadingWeb, prepareReadingWeb } from "../reading/web";
 import { topicPlanDigest } from "./contracts";
 import type { TopicLearningService } from "./service";
-import { nextTopicNode, STUDY_PROMPT_VERSION, studyContext, topicQuestion, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
+import { nextTopicNode, STUDY_PROMPT_VERSION, studyContext, TOPIC_ASSESSMENT_PROMPT, topicQuestion, topicWebInput, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
 import { TopicStudyStore } from "./study-store";
-import { parseStreamingTopicTeaching, parseTopicTeaching, topicTeachingRequest } from "./teaching";
+import { parseStreamingTopicTeaching, parseTopicTeaching, topicPartialDraft, topicTeachingRequest } from "./teaching";
 import { topicRetrievalQuery } from "./retrieval-query";
-import type { TopicEvidence, TopicImageReceipt, TopicMaterials, TopicWebEvidence } from "./materials";
+import { continuationIssue, type TopicEvidence, type TopicMaterials } from "./materials";
 import type { TopicSearchHit } from "./vault-materials";
 
 type Lookup = (scope: TopicMaterials, question: string, signal: AbortSignal, query: string) => Promise<TopicSearchHit[]>;
 export type TopicGenerationPhase = "retrieving" | "web" | "thinking" | "streaming";
-export interface TopicLiveNodeState {
+export interface TopicLiveNodeState extends TopicEvidence {
 	topicId: string;
 	route: string;
 	node: TopicNodeSpec;
@@ -19,20 +20,20 @@ export interface TopicLiveNodeState {
 	title: string;
 	content: string;
 	raw: string;
-	materials: TopicMaterials;
-	images?: TopicImageReceipt[];
-	web?: TopicWebEvidence;
 }
 export interface TopicGenerateOptions {
 	scope?: TopicMaterials;
 	images?: ReadingImage[];
 	imageLabels?: string[];
 	requestWeb?: boolean;
+	/** A one-time opt-in on the new-topic composer. Never inferred from the saved prompt. */
+	webQuote?: string;
 	onProgress?: (live: TopicLiveNodeState) => void;
 }
 export type TopicGenerateAction =
 	| { kind: "next" }
 	| { kind: "ask"; parentId: string; question: string; newBranch: boolean }
+	| { kind: "assessment"; parentId: string; quote: string }
 	| { kind: "retry"; nodeId: string; continueFrom?: string };
 
 export class TopicStudyService {
@@ -75,37 +76,58 @@ export class TopicStudyService {
 			const capacity = await this.store.read(topicId, route);
 			if (capacity.commits.length + capacity.pending.length > 509) throw new Error("学习记录剩余空间不足以保存请求与返回，请保留历史并开启新的路线记录");
 			let spec: TopicNodeSpec;
+			let saved: TopicEvidence | undefined;
 			if (action.kind === "next") spec = nextTopicNode(study);
 			else if (action.kind === "ask") spec = topicQuestion(study, action.parentId, action.question, action.newBranch);
-			else {
+			else if (action.kind === "assessment") {
+				if (opts.images?.length || opts.requestWeb) throw new Error("自测仅使用选段与当前资料范围，不发送追问附件或联网。");
+				spec = topicQuestion(study, action.parentId, TOPIC_ASSESSMENT_PROMPT + "\n" + action.quote, true);
+			} else {
 				const n = study.nodes.find(n => n.id === action.nodeId); if (!n || n.status === "done") throw new Error("此节点没有可重试的失败请求");
 				spec = { id: n.id, parentId: n.parentId, branchId: n.branchId, moduleId: n.moduleId, question: n.question };
+				if (action.continueFrom !== undefined) {
+					// A draft's [n] and Wn are meaningful only within the same committed attempt.
+					const previous = n.attempts.slice(-1)[0];
+					if (action.continueFrom !== topicPartialDraft(n)?.text) {
+						throw new Error("续写草稿与上次请求不一致，请重新打开该节点。");
+					}
+					const issue = continuationIssue(previous.evidence, opts.scope, opts.images?.length || 0, opts.requestWeb);
+					if (issue) throw new Error(issue);
+					saved = previous.evidence;
+				}
 			}
 			const defaultTitle = (spec.moduleId ? study.session.plan!.modules.find(m => m.id === spec.moduleId)?.title : "") || spec.question.split("\n\n参考选段", 1)[0].trim().slice(0, 160);
-			const materials = opts.scope || study.session.materials || { mode: "free" as const, papers: [] };
-			const imageReceipts: TopicImageReceipt[] | undefined = opts.images?.length
-				? opts.images.map((_, index) => ({ label: (opts.imageLabels?.[index] || `附图 ${index + 1}`).trim().slice(0, 200) || `附图 ${index + 1}` }))
-				: undefined;
-			const emit = (phase: TopicGenerationPhase, content = "", raw = "", web?: TopicWebEvidence) => {
+			const materials = saved?.materials || opts.scope || study.session.materials || { mode: "free" as const, papers: [] };
+			const imageReceipts = opts.images?.length ? opts.images.map((image, index) => {
+				const label = opts.imageLabels?.[index]?.trim().slice(0, 200) || "附图 " + (index + 1);
+				const digest = bytesDigest(Buffer.from(image.dataUrl.slice(image.dataUrl.indexOf(",") + 1), "base64"));
+				if (saved && digest !== saved.images?.[index]?.digest) throw new Error("附图内容或顺序已变化，请按原顺序重新附图，或重新生成。");
+				return { label, digest };
+			}) : undefined;
+			const evidence: TopicEvidence = saved ?? { materials, citations: [], ...(imageReceipts ? { images: imageReceipts } : {}) };
+			const emit = (phase: TopicGenerationPhase, raw = "") => {
 				if (controller.signal.aborted) return;
-				const preview = raw ? parseStreamingTopicTeaching(raw, defaultTitle) : { title: defaultTitle, content };
-				opts.onProgress?.({ topicId, route, node: spec, phase, title: preview.title || defaultTitle, content: preview.content, raw, materials, ...(imageReceipts ? { images: imageReceipts } : {}), ...(web ? { web } : {}) });
+				const preview = raw ? parseStreamingTopicTeaching(raw, defaultTitle) : { title: defaultTitle, content: "" };
+				opts.onProgress?.({ topicId, route, node: spec, phase, title: preview.title || defaultTitle, content: preview.content, raw, ...evidence });
 			};
-			if (materials.mode !== "free" && this.lookup) emit("retrieving");
-			const hits = materials.mode === "free" ? [] : await this.lookup?.(materials, spec.question, controller.signal, topicRetrievalQuery(study, spec));
+			if (!saved && materials.mode !== "free" && this.lookup) {
+				emit("retrieving");
+				const hits = await this.lookup(materials, spec.question, controller.signal, topicRetrievalQuery(study, spec));
+				evidence.citations = hits.filter(hit => !hit.previewOnly);
+			}
 			controller.signal.throwIfAborted();
-			const citations = (hits || []).filter(hit => !hit.previewOnly);
 			const backend = makeBackend();
-			let web: TopicWebEvidence | undefined;
 			let webProtocol: import("../types/contracts").NativeWebSearchProtocol | undefined;
-			if (opts.requestWeb) {
+			if (!saved && opts.requestWeb) {
 				const resolution = backend.webSearch?.() || { kind: "unavailable" as const, reason: "当前模型未启用联网搜索" };
 				if (resolution.kind === "native") webProtocol = resolution.protocol;
 				emit("web");
-				web = await prepareReadingWeb(resolution, spec.question, study.session.intent.topic, controller.signal);
+				const input = topicWebInput(study.session, spec.question, spec.moduleId);
+				const quote = action.kind === "next" && resolution.kind === "tavily" && opts.webQuote;
+				evidence.web = await prepareReadingWeb(resolution, quote ? input.question + " " + quote : input.question, input.title, controller.signal);
 				controller.signal.throwIfAborted();
 			}
-			const evidence: TopicEvidence = { materials, citations, ...(imageReceipts ? { images: imageReceipts } : {}), ...(web ? { web } : {}) };
+			const { citations, web } = evidence;
 			const continueFrom = action.kind === "retry" ? action.continueFrom : undefined;
 			const useOptions = Boolean(backend.topicStreaming || opts.images?.length || web || continueFrom);
 			const request = topicTeachingRequest(study, spec, controller.signal, STUDY_PROMPT_VERSION, evidence, useOptions ? {
@@ -121,14 +143,14 @@ export class TopicStudyService {
 			let result: Extract<TopicStudyEvent, { type: "result" }>;
 			try {
 				controller.signal.throwIfAborted();
-				emit("thinking", "", "", web);
+				emit("thinking");
 				const cancelled = new Promise<never>((_, reject) => { const rejectAbort = () => reject(controller.signal.reason); controller.signal.addEventListener("abort", rejectAbort, { once: true }); detach = () => controller.signal.removeEventListener("abort", rejectAbort); });
 				response = await Promise.race([backend.complete({
 					...request,
 					onDelta: delta => {
 						if (!reporting || controller.signal.aborted || !delta) return;
 						streamed += delta;
-						emit("streaming", "", streamed, web);
+						emit("streaming", streamed);
 					},
 					onUsage: report => { if (reporting && !controller.signal.aborted) for (const key of ["input", "output", "cachedInput"] as const) if (Number.isFinite(report[key]) && report[key]! >= 0) usage[key] = report[key]; },
 				}), cancelled]);

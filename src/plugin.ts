@@ -256,7 +256,7 @@ import {
 	ProviderConnectionError,
 } from "./providers/shared";
 import type { ProviderModel } from "./providers/shared";
-import type { ProviderProfile } from "./providers/profile";
+import type { NativeWebSearchProtocol, ProviderProfile } from "./providers/profile";
 import {
 	ProviderHttpTransport,
 	normalizeProviderError as normalizeHttpProviderError,
@@ -3197,14 +3197,14 @@ export default class AgentDashboardPlugin extends Plugin {
 			let vision = Boolean(profile.capabilities?.vision);
 			if (!vision) try { vision = this.createLLMProvider(profile).capabilities.vision; } catch { vision = false; }
 			const isGpt = profile.type === "openai" && supportsGptAnnotations(profile.model);
-			const web = isGpt ? { kind: "native" as const } : this.resolveWebSearchBackend(profile);
+			const web = this.resolveWebSearchBackend(profile, isGpt ? "openai" : undefined);
 			return {
 				id: profile.id,
 				name: profile.name,
 				model: profile.model,
 				vision,
 				webSearch: web.kind !== "unavailable",
-				...(web.kind === "unavailable" ? { webReason: web.reason } : {}),
+				...(web.kind === "unavailable" ? { webReason: web.reason } : { webMode: web.kind }),
 				...(isGpt ? { reasoningEfforts: [...gptOptions(profile.model).efforts] } : {}),
 			};
 		});
@@ -3237,15 +3237,16 @@ export default class AgentDashboardPlugin extends Plugin {
 		const profile = this.getVerifiedProviderProfiles().find(p => p.id === profileId);
 		if (!profile) throw new Error("请选择已通过连接测试的 Direct API 或已配置的 CLI 模型");
 		const isGpt = profile.type === "openai" && supportsGptAnnotations(profile.model);
+		const web = this.resolveWebSearchBackend(profile, isGpt ? "openai" : undefined);
+		if (options?.requestWeb && web.kind === "unavailable") throw new Error("联网补充不可用。" + web.reason);
 		const allowedEfforts = isGpt ? gptOptions(profile.model).efforts : [];
 		const chosenEffort = options?.reasoningEffort && allowedEfforts.includes(options.reasoningEffort) ? options.reasoningEffort : undefined;
-		const gpt = isGpt ? gptAnnotationRequest(profile.model, "context", { ...(chosenEffort ? { effort: chosenEffort } : {}), ...(options?.requestWeb ? { search: true } : {}) }) : undefined;
+		const gpt = isGpt ? gptAnnotationRequest(profile.model, "context", {
+			effort: chosenEffort, search: Boolean(options?.requestWeb && web.kind === "native"),
+		}) : undefined;
 		const streaming = Boolean(options?.streaming) && profile.lastTest?.streamingVerified === true;
 		const structured = !options?.streaming && supportsReadingSchema(profile);
-		const webResolver = isGpt
-			? (() => ({ kind: "native" as const, protocol: "openrouter" as import("./types/contracts").NativeWebSearchProtocol }))
-			: (() => this.resolveWebSearchBackend(profile));
-		return new DirectReadingBackend(this.createLLMProvider({ ...profile, timeoutSeconds: 120 }), profile.name, profile.model, streaming, structured, webResolver, profile.id, gpt, Boolean(options?.streaming));
+		return new DirectReadingBackend(this.createLLMProvider({ ...profile, timeoutSeconds: 120 }), profile.name, profile.model, streaming, structured, () => web, profile.id, gpt, Boolean(options?.streaming));
 	}
 	private stopReadingClock?: () => void;
 	private isTimedReadingLeaf(leaf: WorkspaceLeaf): boolean {
@@ -3630,13 +3631,13 @@ export default class AgentDashboardPlugin extends Plugin {
 	 * server search, plugin-side Tavily searches, or nothing (with an
 	 * actionable reason the query view can surface).
 	 */
-	resolveWebSearchBackend(profile: ProviderProfile): WebSearchBackendResolution {
+	resolveWebSearchBackend(profile: ProviderProfile, nativeProtocol?: NativeWebSearchProtocol): WebSearchBackendResolution {
 		const normalized = normalizeProviderProfile(profile);
 		const mode = normalized.webSearch || "auto";
 		if (mode === "off") {
 			return { kind: "unavailable", reason: "该供应商未启用联网搜索（设置 → Direct API → 联网搜索）" };
 		}
-		const protocol = detectNativeWebSearchProtocol(normalized.baseUrl);
+		const protocol = nativeProtocol ?? detectNativeWebSearchProtocol(normalized.baseUrl);
 		if (mode === "native") {
 			return protocol
 				? { kind: "native", protocol }

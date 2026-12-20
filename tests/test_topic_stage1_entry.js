@@ -117,6 +117,61 @@ async function until(predicate) {
 	assert.fail("The expected topic screen or operation did not finish");
 }
 
+async function topicWebSettings() {
+	const plugin = new Plugin({}), calls = [], searches = [];
+	const profile = { id: "mock", type: "openai", name: "GPT", model: "gpt-6.2-sol", baseUrl: "https://api.openai.com",
+		lastTest: { ok: true, streamingVerified: true }, capabilities: { vision: true }, webSearch: "off" };
+	plugin.settings = {};
+	plugin.getVerifiedProviderProfiles = () => [profile];
+	plugin.isCliBackendAvailable = () => false;
+	plugin.getTavilySecretValue = () => "";
+	plugin.createLLMProvider = () => ({ capabilities: { vision: true }, async stream(payload) {
+		calls.push(payload);
+		return { text: "# 回答\n\n" + (payload.messages[1].content.includes("webEvidence") ? "补充 [网络 W1]" : "讲解") };
+	} });
+	plugin.providerHttpRequest = async request => {
+		searches.push(request.body.query);
+		return { status: 200, json: { results: [{ title: "公开资料", url: "https://example.org/paper", content: "公开内容" }] } };
+	};
+	const make = requestWeb => plugin.createTopicBackend(profile.id, { streaming: true, requestWeb });
+	const generate = async requestWeb => {
+		const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+		const service = new TopicStudyService(new TopicStudyStore(storage), topics, async () => []);
+		const created = await topics.createMap("解释校准方法", scope, { quote: "PRIVATE QUOTE", label: "PRIVATE FILE.md" });
+		const id = created.session.id, route = await service.start(id, created.digest);
+		await service.generate(id, route, (await service.get(id, route)).head, { kind: "next" }, () => make(requestWeb), undefined, { requestWeb });
+		const state = await service.get(id, route);
+		assert.equal(state.nodes[0].status, "done");
+		return state.nodes[0].attempts[0].evidence;
+	};
+	assert.equal(plugin.getTopicModels()[0].webSearch, false);
+	assert.throws(() => make(true), /联网/);
+	assert.equal((await generate(false)).web, undefined);
+	assert(!calls.at(-1).gptAnnotation.tools && !calls.at(-1).webSearch);
+	profile.webSearch = "tavily";
+	assert.equal(plugin.getTopicModels()[0].webSearch, false);
+	assert.throws(() => make(true), /Tavily/);
+	plugin.getTavilySecretValue = () => "mock";
+	assert.equal(plugin.getTopicModels()[0].webSearch, true);
+	const saved = await generate(true);
+	assert.equal(saved.web.mode, "tavily"); assert.equal(saved.web.sources.length, 1);
+	assert.equal(searches.length, 1); assert.match(searches[0], /解释校准方法/);
+	assert.doesNotMatch(searches[0], /PRIVATE|参考选段/);
+	assert.match(calls.at(-1).messages[1].content, /PRIVATE QUOTE/);
+	assert(!calls.at(-1).gptAnnotation.tools && !calls.at(-1).webSearch);
+	for (const mode of ["native", "auto"]) {
+		profile.webSearch = mode;
+		assert.equal(plugin.getTopicModels()[0].webSearch, true);
+		assert.equal((await generate(true)).web.mode, "native");
+		assert.deepEqual(calls.at(-1).gptAnnotation.tools, [{ type: "web_search" }]);
+		assert.equal(calls.at(-1).webSearch.protocol, "openai");
+		assert.doesNotMatch(calls.at(-1).messages[0].content, /不得调用工具、联网/);
+		assert.equal((await generate(false)).web, undefined);
+		assert(!calls.at(-1).gptAnnotation.tools && !calls.at(-1).webSearch);
+	}
+	assert.equal(searches.length, 1);
+}
+
 async function fileRefsAndPassages(topics, vault, md) {
 	const legacy = ["record:existing", "source:old/path.md", "note:note.md"];
 	const valid = [...legacy, ...scope.papers, "file:" + pdfPath, "file:题名.md"];
@@ -203,13 +258,15 @@ async function citationsAndSettings(plugin, opened, md) {
 }
 
 async function topicScreens(plugin, leaves, topics, opened) {
-	const models = [{ id: "verified-one", name: "Mock One", model: "test-1" }, { id: "verified-two", name: "Mock Two", model: "test-2" }];
+	const models = [{ id: "verified-one", name: "Mock One", model: "test-1", webSearch: true, webMode: "tavily" }, { id: "verified-two", name: "Mock Two", model: "test-2" }];
 	plugin.getTopicModels = () => models;
-	let backendCalls = 0, releaseAnswer;
+	let backendCalls = 0, releaseAnswer, sentQuery;
 	const answer = new Promise(resolve => { releaseAnswer = resolve; });
 	plugin.createTopicBackend = profileId => {
 		assert.equal(profileId, "verified-one");
-		return { name: "Mock One", model: "test-1", images: false, async complete(request) {
+		return { name: "Mock One", model: "test-1", images: false,
+			webSearch: () => ({ kind: "tavily", search: async queries => { sentQuery = queries[0]; return []; } }),
+			async complete(request) {
 			backendCalls++;
 			const prompt = JSON.parse(request.prompt);
 			assert.match(prompt.question, /参考选段.*\nThis experiment/);
@@ -266,9 +323,23 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	topicAction("return-source").click();
 	await until(() => opened.length === 7);
 	assert.equal(topicAction("start-map").disabled, true);
+	topicAction("toggle-web").click();
+	const preview = () => el.querySelector('[data-web-preview="tavily"]').textContent;
+	assert.equal(topicAction("include-web-quote").checked, false);
 	topicAction("suggest-question").click();
 	const question = composer().value;
 	assert.equal(question, "结合上下文解释这段话的核心含义");
+	assert.equal(preview(), "Tavily 检索词预览 · " + question);
+	const include = topicAction("include-web-quote");
+	include.checked = true; include.onchange();
+	assert.equal(preview(), "Tavily 检索词预览 · " + question + " " + quote);
+	topicAction("toggle-web").click();
+	assert(!topicAction("include-web-quote"));
+	topicAction("toggle-web").click();
+	assert.equal(topicAction("include-web-quote").checked, false);
+	const optedIn = topicAction("include-web-quote");
+	optedIn.checked = true; optedIn.onchange();
+	const expectedPreview = preview();
 	assert.equal(topicAction("start-map").disabled, false);
 	let prevented = false;
 	composer().onkeydown({ key: "Enter", isComposing: true, preventDefault: () => { prevented = true; } });
@@ -276,6 +347,8 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	composer().onkeydown({ key: "Enter", preventDefault: () => { prevented = true; } });
 	assert.equal(prevented, true);
 	await until(() => backendCalls === 1);
+	assert.equal(sentQuery, question + " " + quote);
+	assert.equal(expectedPreview, "Tavily 检索词预览 · " + sentQuery);
 	assert.equal(view.getState().screen, "map");
 	assert.equal(model().value, "verified-one");
 	assert(studyAction("return-passage")); assert.equal(studyAction("edit-route"), null);
@@ -381,6 +454,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => study;
 	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.settings = { topicAnswerLayout: "inline" };
+	await topicWebSettings();
 	await fileRefsAndPassages(topics, vault, md);
 	await citationsAndSettings(plugin, opened, md);
 	assert.deepEqual((await plugin.topicPaperChoices()).map(item => item.id), ["file:" + mdPath, "file:" + pdfPath]);

@@ -12,6 +12,8 @@ const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
 const { TopicStudyService } = loadReading("topic-learning/study-service.ts");
 const { KnowledgeRetrievalService } = loadReading("retrieval/service.ts");
 const { chunkDocument } = loadReading("retrieval/chunks.ts");
+const { literalLearningBlock } = loadReading("learning/curated-block.ts");
+const { topicExportContent } = loadReading("topic-learning/export.ts");
 const hash = raw => createHash("sha256").update(raw).digest("hex");
 const signal = new AbortController().signal;
 const selected = (...papers) => ({ mode: "selected", papers });
@@ -208,6 +210,50 @@ function verifyFallbackPanel(study) {
 	assert.equal(notice.parentElement.tag, "article");
 	assert.match(notice.text, /未检出直接证据.*一般知识/);
 }
+async function excludeGeneratedLearning() {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const store = new TopicStudyStore(storage), marker = "priorlearningonly";
+	const service = new TopicStudyService(store, topics);
+	const initial = await topics.createMap("主题", { mode: "free", papers: [] });
+	const id = initial.session.id, route = await service.start(id, initial.digest);
+	await service.generate(id, route, (await service.get(id, route)).head, { kind: "next" }, () => ({
+		name: "memory", model: "mock", complete: async () => JSON.stringify({ title: "旧回答", content: marker }),
+	}));
+	const saved = topicExportContent(await service.get(id, route), "session", "").text;
+	const path = "wiki/methods/actual.md";
+	const body = ["Real finding before.", literalLearningBlock(marker + " 📝"), "Real finding after."].join("\r\n\r\n");
+	const app = fixture({
+		"wiki/qa/topic-learning/old.md": marker, "wiki/qa/answer-excerpts/old.md": marker,
+		"wiki/methods/moved.md": saved, "wiki/methods/cache.md": marker,
+		"wiki/methods/large.md": "---\r\ntype: 'topic-learning-record'\r\n---\r\n" + marker + " ".repeat(250000),
+		"wiki/methods/clip.md": "---\ntype: learning-answer-excerpt\n---\n" + marker,
+		"wiki/qa/reading.md": "---\ntype: qa\n---\n" + marker,
+		[path]: body,
+	});
+	app.metadataCache = { getFileCache: file => file.path.endsWith("/cache.md") ? { frontmatter: { type: "topic-learning-record" } } : undefined };
+	const papers = [{ title: "linked note", objects: [{ kind: "note", id: "wiki/methods/moved.md", title: "moved" }] }];
+	assert.deepEqual(await search(app, papers, vault, marker, signal), []);
+	await assert.rejects(search(app, papers, selected("file:wiki/methods/moved.md"), marker, signal), /学习问答记录/);
+	const { readKnowledgeDocuments } = loadReading("retrieval/vault.ts", { obsidian });
+	assert.deepEqual((await readKnowledgeDocuments(app)).map(d => d.path), [path]);
+	const real = await search(app, papers, vault, "Real finding", signal);
+	assert.deepEqual(real.map(c => c.at), [0, body.indexOf("Real finding after.")]);
+	assert(real.every(c => c.digest === hash(body) && body.startsWith(c.text, c.at) && !c.text.includes(marker)));
+	const ranked = await search(app, papers, vault, marker, signal, async () => ({ mode: "hybrid", hits: [
+		{ path: "wiki/methods/moved.md", hash: hash(saved), start: 0, end: saved.length },
+		{ path, hash: hash(body), start: body.indexOf(marker), end: body.indexOf(marker) + marker.length },
+	] }));
+	assert.deepEqual(ranked, []);
+	const again = await topics.createMap(marker, vault);
+	const fresh = new TopicStudyService(store, topics, (scope, question, abort) => search(app, papers, scope, question, abort));
+	const nextId = again.session.id, nextRoute = await fresh.start(nextId, again.digest);
+	let sent;
+	await fresh.generate(nextId, nextRoute, (await fresh.get(nextId, nextRoute)).head, { kind: "next" }, () => ({
+		name: "memory", model: "mock", complete: async req => { sent = JSON.parse(req.prompt); return "# 说明\n\n无直接证据"; },
+	}));
+	assert.equal(sent.excerpts, undefined);
+	verifyFallbackPanel(await fresh.get(nextId, nextRoute));
+}
 async function fallback() {
 	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
 	const store = new TopicStudyStore(storage);
@@ -245,6 +291,6 @@ async function fallback() {
 	assert.equal(requests.length, 2);
 }
 (async () => {
-	await annotations(); await passagesAndQuotas(); await pdfCache(); await knowledge(); await fallback();
+	await annotations(); await passagesAndQuotas(); await pdfCache(); await knowledge(); await fallback(); await excludeGeneratedLearning();
 	console.log("TOPIC_STAGE3_RETRIEVAL_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

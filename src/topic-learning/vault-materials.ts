@@ -2,6 +2,8 @@ import type { App } from "obsidian";
 import { readAnnotationRecords } from "../annotations/annotation-service";
 import { readAnnotationDocument } from "../annotations/document-store";
 import { listedExcerpt } from "../annotations/excerpt";
+import { maskLearningBlocks } from "../learning/curated-block";
+import { isLearningRecord } from "../learning/record-source";
 import { clipperDirectory, isClipperPath } from "../library/clipper";
 import type { LibraryPaper } from "../library/types";
 import { MineruPackageLoader } from "../mineru/package-loader";
@@ -41,6 +43,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const query = topicQueryTerms(question);
 	const documents = new Map<string, Document>(), mineru = new Set<string>();
 	const annotations = new Set<string>(), owners = new Map<string, string>();
+	const learningRecords = new Set<string>();
 	const markdownFiles = () => app.vault.getMarkdownFiles?.() || [];
 	const fileByPath = (path: string) => app.vault.getFileByPath ? app.vault.getFileByPath(path) : markdownFiles().find(file => file.path === path);
 	const best = new Map<string, Candidate[]>();
@@ -58,6 +61,13 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	}
 	function register(path: string, group: string, title: string, kind: Document["kind"]) {
 		if (isAnnotationFile(app, path)) { annotations.add(path); return; }
+		if (/\.md$/i.test(path)) {
+			const file = fileByPath(path);
+			if (isLearningRecord(path, file && app.metadataCache?.getFileCache?.(file)?.frontmatter?.type)) {
+				learningRecords.add(path);
+				return;
+			}
+		}
 		documents.set(path, { group, title: title.slice(0, 500), kind });
 		owners.set(path, group);
 	}
@@ -145,9 +155,17 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			} else if (/\.(md|xml)$/i.test(source)) {
 				const file = fileByPath(source);
 				const raw = file ? await app.vault.cachedRead(file) : isClipperPath(source) ? await dir?.text(source) : undefined;
-				if (raw) scan(/\.xml$/i.test(source) ? jatsPassages(raw) : textPassages(raw, true), contentHash(raw));
+				if (!raw) continue;
+				if (/\.xml$/i.test(source)) scan(jatsPassages(raw), contentHash(raw));
+				else if (isLearningRecord(source, undefined, raw)) learningRecords.add(source);
+				// Mask before scoring and hybrid merging. Anchors and digests still refer to the original file.
+				else scan(textPassages(maskLearningBlocks(raw), true), contentHash(raw));
 			}
 		} catch { signal.throwIfAborted(); }
+	}
+	if (selected) for (const ref of refs) {
+		const path = parseTopicFileRef(ref);
+		if (path && learningRecords.has(path)) throw new Error("所选文件是学习问答记录，不能作为原文证据。请改选原文或知识笔记。");
 	}
 	// A readable comparison file can have zero hits. An unreadable file invalidates the comparison.
 	if (selected && refs.size > 1) for (const id of refs) {
@@ -162,6 +180,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			if (!raw) continue;
 			const digest = contentHash(raw);
 			for (const r of readAnnotationRecords(raw, path).records) {
+				if (learningRecords.has(r.sourcePath) || isLearningRecord(r.sourcePath)) continue;
 				const owner = owners.get(r.sourcePath);
 				if (selected && !owner) continue;
 				const at = raw.indexOf("<!-- agent-dashboard:annotation-start " + r.id + " -->");

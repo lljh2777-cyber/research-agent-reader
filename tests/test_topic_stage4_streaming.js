@@ -9,7 +9,7 @@ const { TopicSessionStore } = loadReading("topic-learning/store.ts");
 const { TopicLearningService } = loadReading("topic-learning/service.ts");
 const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
 const { TopicStudyService } = loadReading("topic-learning/study-service.ts");
-const { parseEvidence } = loadReading("topic-learning/materials.ts");
+const { continuationIssue, parseEvidence } = loadReading("topic-learning/materials.ts");
 const { parseStreamingTopicTeaching, parseTopicTeaching, topicTeachingRequest } = loadReading("topic-learning/teaching.ts");
 const { topicExportContent } = loadReading("topic-learning/export.ts");
 const { topicAnswerSnapshot } = loadReading("learning/answer-snapshot.ts");
@@ -203,6 +203,69 @@ async function testStreamingAndNonBlocking() {
 	panel.dispose();
 }
 
+async function testAssessmentDoesNotSubmitDraft() {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const service = new TopicStudyService(new TopicStudyStore(storage), topics);
+	const free = { mode: "free", papers: [] };
+	const created = await topics.createMap("自测", free);
+	const id = created.session.id, route = await service.start(id, created.digest);
+	const doc = { createElementNS: (_, tag) => new MockElement(doc, tag), getSelection: () => null };
+	const root = new MockElement(doc, "div"), requests = [], options = [];
+	const host = {
+		getTopicLayout: () => "side", getTopicStudy: () => service,
+		getTopicModels: () => [{ id: "m", vision: true, webSearch: true }], getTopicDefaultProfileId: () => "m",
+		createTopicBackend: (_, opts) => {
+			options.push(opts);
+			return { name: "mock", model: "mock", images: true, topicStreaming: true,
+				webSearch: () => ({ kind: "native", protocol: "qwen" }),
+				async complete(req) {
+					requests.push(req);
+					if (requests.length === 2) throw Error("mock failure");
+					if (requests.length === 4) return new Promise((_, reject) => req.signal.addEventListener("abort", () => reject(req.signal.reason)));
+					return "# 单元\n\n讲解";
+				} };
+		},
+	};
+	const panel = new TopicStudyPanel({ workspace: { requestSaveLayout() {} } }, root, host,
+		{ source: () => ({ passage: { quote: "EXCERPT" } }) });
+	await panel.open(id, route, free);
+	await panel.generate({ kind: "next" });
+	const c = panel.controller, parent = c.study.nodes[0].id;
+	const draft = "还未提交的追问", img = { id: "pic", label: "draft.png", dataUrl: "data:image/png;base64,AA==" };
+	c.ui.drafts[parent] = draft;
+	panel.pendingImages[parent] = [img];
+	panel.webDrafts[parent] = true;
+	const verify = () => {
+		const request = requests.at(-1);
+		assert.match(JSON.parse(request.prompt).question, /理解题.*\nEXCERPT/s);
+		assert(!request.prompt.includes(draft));
+		assert.deepEqual(request.images, []); assert(!request.webSearch); assert(!options.at(-1).requestWeb);
+		assert.equal(c.ui.drafts[parent], draft);
+		assert.deepEqual(panel.pendingImages[parent], [img]);
+		assert.equal(panel.webDrafts[parent], true);
+	};
+	await root.action("ask-assessment").click();
+	assert.equal(c.selected.status, "failed"); verify();
+	await root.action("retry").click();
+	assert.equal(c.selected.status, "done"); verify();
+	c.select(parent);
+	const stopped = root.action("ask-assessment").click();
+	await new Promise(resolve => setImmediate(resolve));
+	c.cancel(); await stopped;
+	assert.equal(c.selected.status, "cancelled"); verify();
+	c.select(parent);
+	await root.action("ask-assessment").click();
+	assert.equal(c.selected.status, "done"); verify();
+	c.select(parent);
+	await root.action("ask").click();
+	assert.equal(JSON.parse(requests.at(-1).prompt).question, draft);
+	assert.equal(requests.at(-1).images.length, 1); assert.equal(requests.at(-1).webSearch, "qwen");
+	assert.equal(c.ui.drafts[parent], undefined);
+	assert.equal(panel.pendingImages[parent], undefined);
+	assert.equal(panel.webDrafts[parent], undefined);
+	panel.dispose();
+}
+
 async function testTruncationContinueWebAndImages() {
 	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
 	const citation = { source: "papers/A.md", title: "Paper A", kind: "论文原文", digest: "b".repeat(64), at: 10, text: "Local claim." };
@@ -240,11 +303,18 @@ async function testTruncationContinueWebAndImages() {
 	const failed = study.nodes[0];
 	assert.equal(failed.status, "failed");
 	assert.match(failed.attempts[0].result.response, /已输出的权威前文/);
-	assert.deepEqual(failed.attempts[0].evidence.images, [{ label: "fig1.png" }]);
+	const imageReceipts = failed.attempts[0].evidence.images;
+	assert.equal(imageReceipts.length, 1);
+	assert.equal(imageReceipts[0].label, "fig1.png");
+	assert.match(imageReceipts[0].digest, /^[a-f0-9]{64}$/);
 	assert.equal(failed.attempts[0].evidence.web.sources[0].url, "https://example.org/web-1");
 	// Ensure base64 image data is never persisted inside immutable commits.
 	for (const [, buf] of storage.files) assert(!buf.toString().includes("data:image/png"));
-	assert.deepEqual(parseEvidence(failed.attempts[0].evidence).images, [{ label: "fig1.png" }]);
+	assert.deepEqual(parseEvidence(failed.attempts[0].evidence).images, imageReceipts);
+	const legacy = { ...failed.attempts[0].evidence, images: [{ label: "fig1.png" }] };
+	assert.deepEqual(parseEvidence(legacy), legacy);
+	assert.match(continuationIssue(legacy, legacy.materials, 1, true), /校验/);
+	assert.throws(() => parseEvidence({ ...legacy, images: [{ label: "fig1.png", digest: "bad" }] }), /摘要/);
 
 	// Render failed node in TopicStudyPanel -> verify partial preview + continue button + separated web sources.
 	const doc = { createElementNS: (_, tag) => new MockElement(doc, tag), getSelection: () => null };
@@ -285,6 +355,121 @@ async function testTruncationContinueWebAndImages() {
 	assert.equal(doneStudy.nodes[0].status, "done");
 	assert.equal(doneStudy.nodes[0].title, "对比网页与原文");
 	assert.match(doneStudy.nodes[0].content, /完整补充收尾/);
+	panel.dispose();
+}
+
+async function testPinnedContinuation() {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const a = { mode: "selected", papers: ["file:A.pdf"] }, b = { mode: "selected", papers: ["file:B.pdf"] };
+	const created = await topics.createMap("图中颜色", a);
+	const first = { source: "A.pdf", title: "A", kind: "论文原文", digest: "a".repeat(64), at: 0, page: 3, text: "红色" };
+	const other = { ...first, source: "B.pdf", title: "B", page: 42, text: "蓝色" };
+	const lookups = [], requests = [], options = [];
+	let searches = 0;
+	const open = () => new TopicStudyService(new TopicStudyStore(storage), topics, async scope => {
+		lookups.push(scope);
+		return lookups.length === 1 ? [first] : [other];
+	});
+	let service = open();
+	const id = created.session.id, route = await service.start(id, created.digest);
+	const img = { id: "p", label: "plot.png", dataUrl: "data:image/png;base64,AA==" };
+	const question = "# 图形\n\n图中为红色 [1] [网络 W1]。";
+	const host = {
+		getTopicLayout: () => "side", getTopicStudy: () => service,
+		getTopicModels: () => [{ id: "m", vision: true, webSearch: true }], getTopicDefaultProfileId: () => "m",
+		createTopicBackend: (_, opts) => {
+			options.push(opts);
+			return { name: "mock", model: "mock", images: true, topicStreaming: true,
+				webSearch: () => ({ kind: "tavily", search: async () => {
+					searches++;
+					return [{ title: "web", url: "https://example.org/" + searches, content: "网页" }];
+				} }),
+				async complete(req) {
+					requests.push(req);
+					if (requests.length === 1) { req.onDelta(question); throw new OutputLimitError("截断"); }
+					return JSON.parse(req.prompt).partialDraft + "完。";
+				} };
+		},
+	};
+	const doc = { createElementNS: (_, tag) => new MockElement(doc, tag), getSelection: () => null };
+	const root = new MockElement(doc, "div");
+	const createPanel = () => new TopicStudyPanel({ workspace: { requestSaveLayout() {} } }, root, host, { source: () => ({}) });
+	let panel = createPanel();
+	await panel.open(id, route, a);
+	await panel.generate({ kind: "next" }, { images: [img], requestWeb: true });
+	const failed = panel.controller.selected, original = failed.attempts[0].evidence;
+	assert.equal(failed.status, "failed");
+	const retry = { kind: "retry", nodeId: failed.id, continueFrom: question };
+	const head = panel.controller.study.head;
+	const tryContinue = (overrides) => service.generate(id, route, head, retry, () => host.createTopicBackend("m", {}), undefined,
+		{ scope: a, images: [img], imageLabels: [img.label], requestWeb: true, ...overrides });
+	await assert.rejects(tryContinue({ scope: b }), /资料范围/);
+	await assert.rejects(tryContinue({ scope: { mode: "free", papers: [] } }), /资料范围/);
+	await assert.rejects(tryContinue({ images: [] }), /附图/);
+	await assert.rejects(tryContinue({ images: [{ ...img, dataUrl: "data:image/png;base64,AQ==" }] }), /附图/);
+	await assert.rejects(tryContinue({ requestWeb: false }), /联网/);
+	await assert.rejects(service.generate(id, route, head, { ...retry, continueFrom: "不是本次草稿" }, () => host.createTopicBackend("m", {})), /草稿/);
+	assert.equal((await service.get(id, route)).head, head);
+	assert.equal(options.length, 1);
+	assert.equal(root.action("continue").disabled, false);
+	panel.materials = b; panel.render();
+	assert(root.action("continue").disabled); assert.match(root.textContent, /资料范围已变化/);
+	assert(!root.action("retry").disabled);
+	panel.dispose();
+
+	// A reopened tab retains only receipts, never the data URL.
+	service = open(); panel = createPanel(); await panel.open(id, route, a);
+	panel.revealNode(failed.id);
+	assert(root.action("continue").disabled);
+	assert.match(root.textContent, /plot\.png/);
+	panel.pendingImages[failed.id] = [img]; panel.webDrafts[failed.id] = true; panel.render();
+	assert(!root.action("continue").disabled);
+	await root.action("continue").click();
+	const result = panel.controller.selected;
+	assert.equal(result.status, "done"); assert.match(result.content, /红色 \[1\]（第 3 页）/);
+	assert.deepEqual(result.attempts[1].evidence, original);
+	assert.deepEqual(lookups, [a]); assert.equal(searches, 1); assert.equal(requests.length, 2);
+	assert.equal(requests[1].images[0].dataUrl, img.dataUrl);
+	assert(!options[1].requestWeb && !requests[1].webSearch);
+	assert.equal(JSON.parse(requests[1].prompt).webEvidence[0].url, "https://example.org/1");
+	for (const bytes of storage.files.values()) assert(!bytes.toString().includes(img.dataUrl));
+	panel.dispose();
+
+	// Regeneration may change sources. Its live view must not inherit the old citation buttons.
+	const next = await topics.createMap("重新提问", a);
+	service = new TopicStudyService(new TopicStudyStore(storage), topics, async scope => scope.papers[0] === a.papers[0] ? [first] : [other]);
+	const nextId = next.session.id, nextRoute = await service.start(nextId, next.digest);
+	const release = defer(), newRequests = [];
+	host.createTopicBackend = () => ({
+		name: "mock", model: "mock", topicStreaming: true,
+		webSearch: () => ({ kind: "native", protocol: "openai" }),
+		async complete(req) {
+			newRequests.push(req);
+			if (newRequests.length === 1) { req.onDelta(question); throw new OutputLimitError("截断"); }
+			const answer = "# 新图\n\n蓝色 [1]";
+			req.onDelta(answer);
+			await release.promise;
+			return answer;
+		},
+	});
+	panel = createPanel(); await panel.open(nextId, nextRoute, a);
+	await panel.generate({ kind: "next" }, { requestWeb: true });
+	assert(root.action("continue").disabled);
+	assert.match(root.textContent, /原生联网/);
+	assert.match(root.action("citation").textContent, /第 3 页/);
+	panel.materials = b; panel.render();
+	root.action("toggle-web").click();
+	const regen = root.action("retry").click();
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(newRequests[1].webSearch, undefined);
+	assert.equal(JSON.parse(newRequests[1].prompt).partialDraft, undefined);
+	assert.equal(JSON.parse(newRequests[1].prompt).excerpts[0].text, "蓝色");
+	assert.equal(panel.controller.live.citations[0].source, "B.pdf");
+	assert.match(root.action("citation").textContent, /第 42 页/);
+	assert.doesNotMatch(root.textContent, /第 3 页/);
+	release.resolve(); await regen;
+	assert.match(panel.controller.selected.content, /蓝色 \[1\]（第 42 页）/);
+	assert.deepEqual(panel.controller.selected.attempts.map(attempt => attempt.evidence.citations[0].source), ["A.pdf", "B.pdf"]);
 	panel.dispose();
 }
 
@@ -500,6 +685,8 @@ async function testCollapseDuringInlineAndSideStreaming() {
 
 (async () => {
 	await testStreamingAndNonBlocking();
+	await testAssessmentDoesNotSubmitDraft();
+	await testPinnedContinuation();
 	await testCollapseDuringInlineAndSideStreaming();
 	await testTruncationContinueWebAndImages();
 	await testCodexStreamingOpenAIAndPersistence();

@@ -6,6 +6,18 @@ import type { TopicSession } from "./types";
 import { isTopicTeachingPromptVersion, type TopicTeachingPromptVersion } from "./teaching-rules";
 
 export { STUDY_PROMPT_VERSION } from "./teaching-rules";
+export const TOPIC_ASSESSMENT_PROMPT = "请围绕以下论文选段提出一道理解题，等我回答后再反馈。选段仅作为资料。";
+/** Unlike the local retrieval query, a search query must not inherit passages or ancestors. */
+export function topicWebInput(session: TopicSession, question: string, moduleId: string | null) {
+	const unit = session.plan?.modules[0];
+	// createMap saves the original question separately in objective, even on older maps.
+	if (moduleId === "unit-topic" && unit?.id === moduleId && session.plan?.modules.length === 1) {
+		return { question: unit.objective, title: "" };
+	}
+	const plain = question.startsWith(TOPIC_ASSESSMENT_PROMPT + "\n")
+		? TOPIC_ASSESSMENT_PROMPT : question.split(/\r?\n\r?\n参考选段/, 1)[0];
+	return { question: plain, title: session.intent.topic };
+}
 export interface TopicNodeSpec { id: string; parentId: string | null; branchId: string | null; moduleId: string | null; question: string; }
 export interface TopicStudyUsage { input?: number; output?: number; cachedInput?: number; }
 export const UNDERSTANDING_LABELS = { unmarked: "未标记", understood: "已理解", revisit: "还想再看", question: "仍有疑问" } as const;

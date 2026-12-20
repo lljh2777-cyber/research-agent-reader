@@ -277,9 +277,10 @@ export class TopicLearningView extends ItemView {
 			this.materials = value; this.render(); this.persist();
 		}, this.opening);
 		topicModelControl(actions, this.host, this.opening, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.reportError(e)); });
-		attachTopicComposerExtras({
+		const controls = attachTopicComposerExtras({
 			app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot: extras,
 			materials: this.materials, images: this.pendingImages, requestWeb: this.requestWeb, disabled: this.opening, textarea: input, studyAttr: false,
+			webInput: () => ({ question: input.value.trim(), title: "" }), passageQuote: this.passage?.quote,
 			onImagesChange: next => { this.pendingImages = next; this.render(); },
 			onWebChange: next => { this.requestWeb = next; this.render(); },
 			onError: msg => this.reportError(msg),
@@ -292,6 +293,7 @@ export class TopicLearningView extends ItemView {
 			if (!question) return;
 			const images = [...this.pendingImages];
 			const requestWeb = this.requestWeb && topicCurrentModel(this.host)?.webSearch !== false;
+			const webQuote = controls.webQuote();
 			this.pendingImages = [];
 			this.requestWeb = false;
 			void this.navigate(async () => {
@@ -299,7 +301,7 @@ export class TopicLearningView extends ItemView {
 				const rev = await this.host.getTopicLearning().createMap(question, this.materials, passage);
 				await this.openMap(rev.session.id, undefined, rev.digest, { kind: "topic", contextTitle: this.contextTitle, origin: this.origin, passage: this.passage, materials: this.materials });
 				if (!this.closed && this.map.modelReady && this.studyController.study?.nodes.length === 0) {
-					void this.map.generate({ kind: "next" }, { ...(images.length ? { images } : {}), ...(requestWeb ? { requestWeb } : {}) });
+					void this.map.generate({ kind: "next" }, { images, requestWeb, webQuote });
 				}
 			});
 		}, !input.value.trim() || blocked || visionBlocked);
@@ -307,6 +309,7 @@ export class TopicLearningView extends ItemView {
 		setIcon(start.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-right");
 		const updateQuestion = () => {
 			this.question = input.value;
+			controls.updatePreview();
 			start.disabled = !input.value.trim() || blocked || visionBlocked;
 			this.persist();
 		};
@@ -328,6 +331,7 @@ export class TopicLearningView extends ItemView {
 
 		const history = home.createEl("section", { cls: "rar-topic-recent" });
 		history.createEl("h2", { text: "已有主题" });
+		history.createEl("p", { text: "历史问答属于 AI 学习记录。全库检索会排除这些记录和笔记中的学习摘录。", cls: "rar-topic-muted" });
 		const list = history.createDiv("rar-topic-recent-list");
 		const dates = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
 		for (const item of c.items) {

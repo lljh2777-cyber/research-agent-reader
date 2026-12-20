@@ -3,7 +3,8 @@ export const scopeNames = { free: "自由讨论", selected: "选定文献", vaul
 export interface TopicMaterials { mode: keyof typeof scopeNames; papers: string[] }
 export interface TopicCitation { kind: "论文原文" | "中文译文" | "原句摘录" | "个人批注" | "知识笔记" | "仅书目"; title: string; source: string; at: number; digest: string; text: string; page?: number; section?: string }
 export const TOPIC_CITATION_LIMIT = 16;
-export interface TopicImageReceipt { label: string }
+// Older attempts have only a label. They remain readable, but cannot prove image identity.
+export interface TopicImageReceipt { label: string; digest?: string }
 export interface TopicWebSource { url: string; title: string; content?: string }
 export interface TopicWebEvidence { mode: "native" | "tavily"; query: string; sources: TopicWebSource[]; warning: string }
 export interface TopicEvidence { materials: TopicMaterials; citations: TopicCitation[]; images?: TopicImageReceipt[]; web?: TopicWebEvidence }
@@ -34,7 +35,8 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 		if (!Array.isArray(v.images) || v.images.length > 4) throw new Error("附图回执数量无效");
 		images = v.images.map(item => {
 			if (!item || typeof item !== "object" || typeof item.label !== "string" || !item.label.trim() || item.label.length > 200 || /[\x00-\x1f\x7f]/.test(item.label)) throw new Error("附图回执无效");
-			return { label: item.label.trim() };
+			if (item.digest !== undefined && (typeof item.digest !== "string" || !/^[a-f0-9]{64}$/.test(item.digest))) throw new Error("附图摘要无效");
+			return { label: item.label.trim(), ...(item.digest ? { digest: item.digest } : {}) };
 		});
 	}
 	let web: TopicWebEvidence | undefined;
@@ -48,6 +50,22 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 		web = { mode: w.mode, query: w.query, sources, warning: w.warning };
 	}
 	return { materials, citations: v.citations, ...(images !== undefined ? { images } : {}), ...(web !== undefined ? { web } : {}) };
+}
+
+export function continuationIssue(saved: TopicEvidence | undefined, scope: TopicMaterials | undefined, imageCount: number, requestWeb?: boolean): string {
+	if (!saved) return "缺少上次请求的资料记录，请重新生成。";
+	const original = saved.materials;
+	if (scope && (scope.mode !== original.mode || (scope.mode === "selected"
+		&& (scope.papers.length !== original.papers.length || !original.papers.every(id => scope.papers.includes(id)))))) {
+		return "资料范围已变化。请恢复上次的资料范围以继续，或按当前范围重新生成。";
+	}
+	if (saved.web?.mode === "native") return "供应商原生联网没有可复用的网页快照，请重新生成。";
+	if (saved.images?.some(img => !img.digest)) return "旧记录缺少附图校验信息，请重新附图并重新生成。";
+	if (imageCount !== (saved.images?.length ?? 0)) {
+		return saved.images?.length ? "继续生成需要按原顺序附图（" + saved.images.map(img => img.label).join("、") + "）。也可按当前设置重新生成。" : "上次没有附图。请移除附图后继续，或重新生成。";
+	}
+	if (requestWeb !== undefined && requestWeb !== Boolean(saved.web)) return "联网选项已变化。请恢复上次选项以继续，或重新生成。";
+	return "";
 }
 
 export function retrievalSummary(evidence?: TopicEvidence) {

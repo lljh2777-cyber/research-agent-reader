@@ -2,10 +2,14 @@ import type { WebSearchBackendResolution } from "../services/web-search";
 import { extractModelProvidedWebSources, normalizeQueryWebSources } from "../query/normalization";
 import type { ReadingNode } from "./types";
 
+export function readingWebQuery(question: string, title: string): string {
+	return (question.replace(/\s+/g, " ").slice(0, 320) + " " + title.slice(0, 70)).trim();
+}
+
 export async function prepareReadingWeb(resolution: WebSearchBackendResolution, question: string, title: string, signal: AbortSignal): Promise<NonNullable<ReadingNode["web"]>> {
 	signal.throwIfAborted();
 	if (resolution.kind === "unavailable") throw new Error("联网支线不可用：" + resolution.reason);
-	const query = (question.replace(/\s+/g, " ").slice(0, 320) + " " + title.slice(0, 70)).trim();
+	const query = readingWebQuery(question, title);
 	if (resolution.kind === "native") return { mode: "native", query, sources: [], warning: "已请求供应商联网；网页链接由回答提供，插件未独立核验。" };
 	const results = await resolution.search([query], { maxQueries: 1, maxResults: 3, totalResults: 3, timeoutMs: 30_000, signal }); signal.throwIfAborted();
 	const seen = new Set<string>(); const sources: NonNullable<ReadingNode["web"]>["sources"] = [];

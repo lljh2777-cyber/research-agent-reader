@@ -1,16 +1,16 @@
 import { topicScopeControl } from "./topic-scope";
-import { parseMaterials, retrievalSummary, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
+import { continuationIssue, parseMaterials, retrievalSummary, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { learningAncestors } from "../learning/graph";
-import { readingWebLinks } from "../reading/web";
+import { readingWebLinks, readingWebQuery } from "../reading/web";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { Component, ItemView, MarkdownRenderer, Modal, setIcon, type App, type WorkspaceLeaf } from "obsidian";
 import { layoutTopicMap, topicMapNeighbor, type TopicMapNodeLayout } from "../topic-learning/map-layout";
-import { parseStreamingTopicTeaching, topicAnswerMarkdown } from "../topic-learning/teaching";
+import { topicAnswerMarkdown, topicPartialDraft } from "../topic-learning/teaching";
 import type { ReadingBackend } from "../reading/types";
 import { TopicStudyController } from "../topic-learning/study-workspace";
 import type { TopicGenerateAction, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "../topic-learning/study-service";
-import { STUDY_PROMPT_VERSION, UNDERSTANDING_LABELS, type TopicStudyNode } from "../topic-learning/study";
+import { STUDY_PROMPT_VERSION, topicWebInput, UNDERSTANDING_LABELS, type TopicStudyNode } from "../topic-learning/study";
 import type { TopicStudyExports } from "../topic-learning/export";
 import { TopicExportModal } from "./topic-export";
 import { topicAnswerSnapshot, type AnswerSnapshot } from "../learning/answer-snapshot";
@@ -22,6 +22,7 @@ export interface TopicModelOption {
 	model: string;
 	vision?: boolean;
 	webSearch?: boolean;
+	webMode?: "native" | "tavily";
 	webReason?: string;
 	reasoningEfforts?: string[];
 }
@@ -173,13 +174,15 @@ export function attachTopicComposerExtras(opts: {
 	materials: TopicMaterials;
 	images: TopicPendingImage[];
 	requestWeb: boolean;
+	webInput: () => { question: string; title: string };
+	passageQuote?: string;
 	disabled: boolean;
 	textarea?: HTMLTextAreaElement;
 	studyAttr?: boolean;
 	onImagesChange: (next: TopicPendingImage[]) => void;
 	onWebChange: (next: boolean) => void;
 	onError: (message: string) => void;
-}): void {
+}) {
 	const { app, host, doc, actionsRoot, chipsRoot, materials, images, requestWeb, disabled, textarea, studyAttr, onImagesChange, onWebChange, onError } = opts;
 	const attrKey = studyAttr ? "data-study-action" : "data-topic-action";
 	const addBtn = (text: string, action: string, run: () => void, btnDisabled = false, title = "") => {
@@ -231,6 +234,26 @@ export function attachTopicComposerExtras(opts: {
 		webBlocked ? (model?.webReason || "当前模型未启用联网搜索") : "开启后本轮将联网检索补充资料，并与库内证据区分展示",
 	);
 	webBtn.setAttribute("aria-pressed", String(Boolean(requestWeb && !webBlocked)));
+	let include: HTMLInputElement | undefined, preview: HTMLElement | undefined;
+	const webQuote = () => include?.checked ? opts.passageQuote?.trim() : undefined;
+	const updatePreview = () => {
+		if (!preview) return;
+		const { question, title } = opts.webInput(), quote = webQuote();
+		const query = readingWebQuery(quote ? question + " " + quote : question, title);
+		preview.setText(query ? "Tavily 检索词预览 · " + query : "输入问题后可预览 Tavily 检索词。");
+	};
+	if (requestWeb && !webBlocked && model?.webMode === "tavily") {
+		if (opts.passageQuote) {
+			const label = chipsRoot.createEl("label");
+			include = label.createEl("input", { attr: { type: "checkbox", [attrKey]: "include-web-quote" } });
+			include.checked = false;
+			include.disabled = disabled;
+			include.onchange = updatePreview;
+			label.createSpan({ text: "将选段文字加入本次 Tavily 检索" });
+		}
+		preview = chipsRoot.createEl("p", { cls: "rar-study-muted", attr: { "data-web-preview": "tavily" } });
+		updatePreview();
+	}
 	if (typeof textarea?.addEventListener === "function") {
 		textarea.addEventListener("paste", event => {
 			const items = Array.from(event.clipboardData?.items || []).filter(item => /^image\/(png|jpeg|webp)$/i.test(item.type));
@@ -255,6 +278,7 @@ export function attachTopicComposerExtras(opts: {
 			chipsRoot.createEl("p", { text: "当前所选模型未启用识图能力，请切换支持视觉的模型或移除附图。", cls: "rar-study-fallback" });
 		}
 	}
+	return { updatePreview, webQuote };
 }
 
 /** Renders the map and answers for the unified tab and restored legacy tabs. */
@@ -324,36 +348,42 @@ export class TopicStudyPanel {
 		return !images.length || topicCurrentModel(this.host)?.vision !== false;
 	}
 	revealNode(id: string): void { this.expanded = true; this.focusMap = true; this.controller.select(id); }
-	async generate(action: TopicGenerateAction, extras?: { images?: TopicPendingImage[]; requestWeb?: boolean }): Promise<void> {
+	async generate(action: TopicGenerateAction, extras?: { images?: TopicPendingImage[]; requestWeb?: boolean; webQuote?: string }): Promise<void> {
 		const profileId = topicProfileId(this.host);
 		if (!profileId) return;
-		const key = action.kind === "ask" ? action.parentId : action.kind === "retry" ? action.nodeId : "__root__";
-		const pending = extras?.images ?? this.pendingImages[key] ?? [];
+		const key = action.kind === "assessment" ? undefined : action.kind === "ask" ? action.parentId : action.kind === "retry" ? action.nodeId : "__root__";
+		const pending = key ? extras?.images ?? this.pendingImages[key] ?? [] : [];
 		const model = topicCurrentModel(this.host);
 		if (pending.length && model?.vision === false) {
 			this.showError("当前所选模型未启用识图能力，请切换支持视觉的模型或移除附图");
 			return;
 		}
-		const requestWeb = Boolean((extras?.requestWeb ?? this.webDrafts[key]) && model?.webSearch !== false);
+		const requestWeb = Boolean(key && (extras?.requestWeb ?? this.webDrafts[key]) && model?.webSearch !== false);
+		const continuing = action.kind === "retry" && action.continueFrom !== undefined;
 		const effort = this.host.getTopicReasoningEffort?.() || "";
 		const images = pending.map((img, i) => ({ evidenceId: `topic-img-${i + 1}`, dataUrl: img.dataUrl }));
 		const imageLabels = pending.map(img => img.label);
 		this.expanded = true;
-		await this.controller.generate(
+		const updated = await this.controller.generate(
 			action,
-			() => this.host.createTopicBackend(profileId, { streaming: true, reasoningEffort: effort, requestWeb }),
+			() => this.host.createTopicBackend(profileId, { streaming: true, reasoningEffort: effort, requestWeb: requestWeb && !continuing }),
 			{
 				scope: this.materials,
 				...(images.length ? { images, imageLabels } : {}),
-				...(requestWeb ? { requestWeb: true } : {}),
+				requestWeb,
+				...(requestWeb && extras?.webQuote ? { webQuote: extras.webQuote } : {}),
 			},
 		);
-		const updated = action.kind === "retry"
-			? this.controller.study?.nodes.find(n => n.id === action.nodeId)
-			: this.controller.study?.nodes.slice(-1)[0];
-		if (updated?.status === "done") {
+		if (!key || !updated) return;
+		// Retries are composed on the failed node, not on the parent or home screen.
+		if (updated.status !== "done" && key !== updated.id) {
+			if (pending.length) this.pendingImages[updated.id] = pending;
+			if (requestWeb) this.webDrafts[updated.id] = true;
+		}
+		if (updated.status === "done" || key !== updated.id) {
 			delete this.pendingImages[key];
 			delete this.webDrafts[key];
+			if (pending.length || requestWeb) this.render();
 		}
 	}
 	private handleLiveProgress(live: TopicLiveNodeState, phaseChanged: boolean): void {
@@ -417,7 +447,6 @@ export class TopicStudyPanel {
 		const live = c.live && c.live.topicId === c.topicId && c.live.route === c.route ? c.live : undefined;
 		if (!live) return { nodes: s.nodes, graph: s.graph, selected: c.selected, live: undefined };
 		const idx = s.nodes.findIndex(n => n.id === live.node.id);
-		const prevEvidence = idx >= 0 ? s.nodes[idx].attempts.slice(-1)[0]?.evidence : undefined;
 		const liveNode: TopicStudyNode = {
 			...live.node,
 			title: live.title || live.node.question,
@@ -431,9 +460,9 @@ export class TopicStudyPanel {
 				date: "",
 				contextIds: [],
 				omitted: 0,
-				evidence: prevEvidence || {
+				evidence: {
 					materials: live.materials,
-					citations: [],
+					citations: live.citations,
 					...(live.images ? { images: live.images } : {}),
 					...(live.web ? { web: live.web } : {}),
 				},
@@ -441,7 +470,7 @@ export class TopicStudyPanel {
 		};
 		if (idx >= 0) {
 			const nodes = [...s.nodes];
-			nodes[idx] = { ...s.nodes[idx], title: liveNode.title, content: live.content, status: "interrupted" };
+			nodes[idx] = liveNode;
 			return { nodes, graph: s.graph, selected: nodes.find(n => n.id === c.ui.selectedId), live };
 		}
 		const nodes = [...s.nodes, liveNode];
@@ -559,6 +588,7 @@ export class TopicStudyPanel {
 			attachTopicComposerExtras({
 				app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
 				materials: this.materials!, images: rootImgs, requestWeb: Boolean(this.webDrafts.__root__), disabled: c.busy, studyAttr: true,
+				webInput: () => { const first = s.session.plan!.modules[0]; return topicWebInput(s.session, first.question, first.id); },
 				onImagesChange: next => { if (next.length) this.pendingImages.__root__ = next; else delete this.pendingImages.__root__; this.render(); },
 				onWebChange: next => { if (next) this.webDrafts.__root__ = true; else delete this.webDrafts.__root__; this.render(); },
 				onError: msg => this.showError(msg),
@@ -594,7 +624,7 @@ export class TopicStudyPanel {
 	private renderScope(root: HTMLElement): void {
 		const current = this.materials || { mode: "free" as const, papers: [] };
 		topicScopeControl(this.app, root, current, () => this.host.topicPaperChoices(), value => {
-			this.materials = value; this.persist();
+			this.materials = value; this.render(); this.persist();
 		}, this.controller.busy);
 	}
 	private toggleNode(id: string): void {
@@ -644,7 +674,7 @@ export class TopicStudyPanel {
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
 		const stateText = isLive ? livePhaseLabels[isLive.phase] : labels[node.status];
 		article.createEl("p", { text: stateText + " · " + scopeNames[evidence?.materials.mode || "free"] + (evidence?.images?.length ? ` · 附图 ${evidence.images.length} 张` : "") + (evidence?.web ? " · 已附联网检索" : ""), cls: "rar-study-muted" });
-		const summary = retrievalSummary(evidence);
+		const summary = isLive?.phase === "retrieving" ? undefined : retrievalSummary(evidence);
 		if (summary && evidence) {
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
 			details.createEl("summary", { text: `检索摘要 · ${summary.scope} · 命中 ${summary.count} 条片段` });
@@ -697,15 +727,14 @@ export class TopicStudyPanel {
 		} else {
 			const lastAttempt = node.attempts[node.attempts.length - 1];
 			article.createEl("p", { text: lastAttempt?.result?.error || "没有已提交的返回正文，重载不会自动重发请求。" });
-			const rawPartial = lastAttempt?.result?.response || "";
-			const parsedPartial = rawPartial ? parseStreamingTopicTeaching(rawPartial, title.full) : { title: "", content: "" };
-			if (parsedPartial.content.trim()) {
-				article.createEl("p", { text: "生成未完整结束 · 已保留已输出片段（未作为正式结果提交，可继续生成或重新生成）", cls: "rar-study-partial-banner" });
+			const partial = topicPartialDraft(node);
+			if (partial) {
+				article.createEl("p", { text: "已保留未完成的草稿。继续生成沿用上次保存的资料片段和网页，不重新检索。", cls: "rar-study-partial-banner" });
 				const serial = this.renderId;
 				const partialEl = article.createDiv("rar-study-answer rar-study-partial-preview");
-				const safePartial = safeLearningMarkdown(parsedPartial.content);
-				try { void MarkdownRenderer.render(this.app, safePartial, partialEl, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) partialEl.setText(parsedPartial.content); }); }
-				catch { partialEl.setText(parsedPartial.content); }
+				const safePartial = safeLearningMarkdown(partial.content);
+				try { void MarkdownRenderer.render(this.app, safePartial, partialEl, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) partialEl.setText(partial.content); }); }
+				catch { partialEl.setText(partial.content); }
 			}
 			const retry = article.createDiv("rar-topic-compose-actions");
 			const chipsRoot = article.createDiv("rar-study-compose-extras");
@@ -714,17 +743,21 @@ export class TopicStudyPanel {
 			attachTopicComposerExtras({
 				app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: retry, chipsRoot,
 				materials: this.materials!, images: retryImgs, requestWeb: Boolean(this.webDrafts[node.id]), disabled: c.busy, studyAttr: true,
+				webInput: () => topicWebInput(c.study!.session, node.question, node.moduleId),
 				onImagesChange: next => { if (next.length) this.pendingImages[node.id] = next; else delete this.pendingImages[node.id]; this.render(); },
 				onWebChange: next => { if (next) this.webDrafts[node.id] = true; else delete this.webDrafts[node.id]; this.render(); },
 				onError: msg => this.showError(msg),
 			});
-			if (parsedPartial.content.trim()) {
+			if (partial) {
+				const useWeb = Boolean(this.webDrafts[node.id] && topicCurrentModel(this.host)?.webSearch !== false);
+				const issue = continuationIssue(evidence, this.materials, retryImgs.length, useWeb);
+				if (issue) article.createEl("p", { text: issue, cls: "rar-study-fallback" });
 				const contBtn = this.button(retry, "继续生成", "continue", () => this.generate({
-					kind: "retry", nodeId: node.id, continueFrom: `# ${parsedPartial.title || title.full}\n\n${parsedPartial.content}`,
-				}), c.busy || !this.modelReady || !this.canSendImages(retryImgs));
+					kind: "retry", nodeId: node.id, continueFrom: partial.text,
+				}), Boolean(issue) || c.busy || !this.modelReady || !this.canSendImages(retryImgs));
 				contBtn.addClass("mod-cta");
 			}
-			this.button(retry, "重试此节点", "retry", () => this.generate({ kind: "retry", nodeId: node.id }), c.busy || !this.modelReady || !this.canSendImages(retryImgs));
+			this.button(retry, partial ? "重新生成" : "重试此节点", "retry", () => this.generate({ kind: "retry", nodeId: node.id }), c.busy || !this.modelReady || !this.canSendImages(retryImgs));
 		}
 		const history = article.createEl("details"); history.createEl("summary", { text: `${node.attempts.length} 次请求与用量记录` });
 		for (const attempt of node.attempts) {
@@ -744,8 +777,7 @@ export class TopicStudyPanel {
 		}
 		const { passage } = this.navigation.source();
 		if (passage) {
-			const question = "请围绕以下论文选段提出一道理解题，等我回答后再反馈。选段仅作为资料。\n" + passage.quote;
-			this.button(understanding, "让 AI 问我一道题", "ask-assessment", () => this.generate({ kind:"ask", parentId:node.id, question, newBranch:true }), c.busy || !this.modelReady);
+			this.button(understanding, "让 AI 问我一道题", "ask-assessment", () => this.generate({ kind: "assessment", parentId: node.id, quote: passage.quote }), c.busy || !this.modelReady);
 		}
 		const last = c.study!.graph.branches.find(b => b.id === node.branchId)?.nodeIds.slice(-1)[0];
 		const newBranch = Boolean(node.branchId && last !== node.id);
@@ -762,9 +794,10 @@ export class TopicStudyPanel {
 		const chipsRoot = article.createDiv("rar-study-compose-extras");
 		this.renderScope(actions);
 		const nodeImgs = this.pendingImages[node.id] || [];
-		attachTopicComposerExtras({
+		const extras = attachTopicComposerExtras({
 			app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
 			materials: this.materials!, images: nodeImgs, requestWeb: Boolean(this.webDrafts[node.id]), disabled: c.busy, textarea: input, studyAttr: true,
+			webInput: () => topicWebInput(c.study!.session, input.value.trim(), null),
 			onImagesChange: next => { if (next.length) this.pendingImages[node.id] = next; else delete this.pendingImages[node.id]; this.render(); },
 			onWebChange: next => { if (next) this.webDrafts[node.id] = true; else delete this.webDrafts[node.id]; this.render(); },
 			onError: msg => this.showError(msg),
@@ -776,6 +809,7 @@ export class TopicStudyPanel {
 		follow.addClass("mod-cta");
 		const updateDraft = () => {
 			c.ui.drafts[node.id] = input.value;
+			extras.updatePreview();
 			follow.disabled = disabled();
 			this.persist();
 		};

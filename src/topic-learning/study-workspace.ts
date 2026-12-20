@@ -1,7 +1,7 @@
 import type { ReadingBackend } from "../reading/types";
 import { learningAncestors } from "../learning/graph";
 import { TOPIC_HASH, TOPIC_ID } from "./contracts";
-import { UNDERSTANDING_LABELS, type TopicNodeSpec, type TopicStudy, type TopicUnderstanding } from "./study";
+import { TOPIC_ASSESSMENT_PROMPT, UNDERSTANDING_LABELS, type TopicNodeSpec, type TopicStudy, type TopicStudyNode, type TopicUnderstanding } from "./study";
 import type { TopicGenerateAction, TopicGenerateOptions, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "./study-service";
 
 export interface TopicStudyUI { selectedId: string; mainFocusId: string; collapsed: string[]; drafts: Record<string, string>; zoom: number; mapX: number; mapY: number; }
@@ -147,7 +147,7 @@ export class TopicStudyController {
 		catch (e) { this.message = String(e); try { await this.reload(); } catch { /* Preserve the marking error. */ } }
 		finally { this.busy = false; this.notify(); }
 	}
-	async generate(action: TopicGenerateAction, makeBackend: () => ReadingBackend, scopeOrOptions?: import('./materials').TopicMaterials | TopicGenerateOptions): Promise<void> {
+	async generate(action: TopicGenerateAction, makeBackend: () => ReadingBackend, scopeOrOptions?: import('./materials').TopicMaterials | TopicGenerateOptions): Promise<TopicStudyNode | undefined> {
 		if (this.busy || this.closed || !this.study) return;
 		const head = this.study.head, parentDraft = action.kind === "ask" ? this.ui.drafts[action.parentId] : undefined;
 		const opts: TopicGenerateOptions = scopeOrOptions && "mode" in scopeOrOptions ? { scope: scopeOrOptions } : (scopeOrOptions || {});
@@ -173,15 +173,13 @@ export class TopicStudyController {
 			this.live = undefined;
 			await this.reload();
 			if (this.closed) return;
-			const node = action.kind === "retry" ? this.study?.nodes.find(n => n.id === action.nodeId) : this.study?.nodes.slice(-1)[0];
+			const node = this.study?.nodes.find(n => n.id === liveNodeId);
 			if (node) {
-				if (!liveNodeId || this.ui.selectedId === node.id || this.ui.selectedId === liveNodeId) {
-					this.reveal(node.id); this.ui.selectedId = node.id; if (!node.branchId) this.ui.mainFocusId = node.id;
-				}
-				if (action.kind === "ask" && node.status === "done" && this.ui.drafts[action.parentId] === parentDraft) delete this.ui.drafts[action.parentId];
-				if (action.kind === "retry" && node.status === "done" && node.parentId && this.ui.drafts[node.parentId]?.trim() === node.question) delete this.ui.drafts[node.parentId];
+				if (action.kind === "ask" && node.status === "done" && parentDraft?.trim() === node.question && this.ui.drafts[action.parentId] === parentDraft) delete this.ui.drafts[action.parentId];
+				if (action.kind === "retry" && node.status === "done" && node.parentId && !node.question.startsWith(TOPIC_ASSESSMENT_PROMPT + "\n") && this.ui.drafts[node.parentId]?.trim() === node.question) delete this.ui.drafts[node.parentId];
 				this.message = node.status === "done" ? "讲解已保存，生成不表示已经掌握。" : node.attempts.slice(-1)[0]?.result?.error || "讲解未完成，可显式重试。";
 			}
+			return node;
 		} catch (e) { this.live = undefined; this.message = String(e); try { await this.reload(); } catch { /* Keep the original actionable failure. */ } }
 		finally { this.live = undefined; this.abort = undefined; this.busy = this.generating = false; this.notify(); }
 	}

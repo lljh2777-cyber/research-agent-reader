@@ -65,7 +65,14 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 			: system.replace('只返回 JSON {"title":"短标题","content":"Markdown 讲解"}。', MARKDOWN_FORMAT_RULE);
 	}
 	if (options?.images?.length) system += "\n已附带用户提供的图像，仅结合图像实际可见信息分析；不清晰或未显示处如实说明，不臆测细节。";
-	if (options?.web) system += "\n" + readingWebInstruction(options.web);
+	if (options?.web) {
+		// Preserve the frozen offline prompts, but don't forbid the search this turn explicitly requested.
+		system = system.replace(/^来源[为：].*?或网页[。，]/m, "本轮没有可用的本地证据。区分一般知识与网页补充。")
+			.replace("只使用给出的路线与祖先对话", "结合给出的路线、祖先对话和本轮网页资料")
+			.replace("仅凭本轮提供的片段回答。", "本地资料的结论仅凭本轮提供的片段回答。");
+		if (options.web.mode === "native") system = system.replace("不得调用工具、联网、执行代码", "除本轮只读网页搜索外，不得调用其他工具、执行代码");
+		system += "\n" + readingWebInstruction(options.web);
+	}
 	if (continueFrom) system += "\npartialDraft 是上一轮因长度截断保留的草稿前缀；请输出完整连贯讲解，沿草稿自然续写并补全结尾，不要丢失前文引用编号。";
 	return {
 		system,
@@ -141,6 +148,13 @@ export function parseStreamingTopicTeaching(raw: string, fallbackTitle = ""): { 
 		};
 	}
 	return { title: fallbackTitle.slice(0, 160), content: body };
+}
+
+export function topicPartialDraft(node: TopicStudyNode): { content: string; text: string } | undefined {
+	const response = node.attempts.slice(-1)[0]?.result?.response;
+	if (!response || node.status === "done") return;
+	const { title, content } = parseStreamingTopicTeaching(response, node.title);
+	if (content.trim()) return { content, text: "# " + (title || node.title) + "\n\n" + content };
 }
 
 export function parseTopicTeaching(raw: string, evidence?: TopicEvidence, fallbackTitle = ""): { title: string; content: string } {
