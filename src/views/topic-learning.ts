@@ -30,6 +30,7 @@ export class TopicLearningView extends ItemView {
 	private query = "";
 	private pendingImages: TopicPendingImage[] = [];
 	private requestWeb = false;
+	private backgroundTopic = "";
 	private closed = false;
 	private restoring: Promise<void> = Promise.resolve();
 	constructor(leaf: WorkspaceLeaf, private readonly host: TopicLearningHost) {
@@ -39,6 +40,9 @@ export class TopicLearningView extends ItemView {
 			editRoute: () => this.navigate(() => this.openRoute(this.studyController.topicId)),
 			source: () => this.contextTopic === this.studyController.topicId ? this.source : {},
 			visible: () => this.screen === "map",
+			backgroundChanged: () => {
+				if (this.screen === "home" && this.backgroundTopic) this.render();
+			},
 		});
 	}
 	get studyController() { return this.map.controller; }
@@ -122,6 +126,7 @@ export class TopicLearningView extends ItemView {
 		this.contentEl.scrollTop = 0;
 	}
 	private async showHome(): Promise<void> {
+		this.backgroundTopic = this.studyController.generating ? this.studyController.topicId : "";
 		this.setScreen("home");
 		await this.controller.refresh();
 		this.render(); this.persist();
@@ -262,6 +267,19 @@ export class TopicLearningView extends ItemView {
 		const header = home.createDiv("rar-topic-page-heading");
 		setIcon(header.createSpan({ cls: "rar-topic-emblem", attr: { "aria-hidden": "true" } }), "git-branch");
 		header.createEl("h1", { text: "主题学习" });
+		const task = this.studyController;
+		if (this.backgroundTopic && this.backgroundTopic === task.topicId) {
+			const banner = home.createDiv("rar-topic-context");
+			banner.createEl("strong", { text: (task.generating ? "后台生成中 · " : "后台任务 · ") + (task.study?.session.intent.topic || "主题学习") });
+			if (!task.generating) banner.createEl("p", { text: task.message, attr: { role: "status" } });
+			const actions = banner.createDiv("rar-topic-compose-actions");
+			this.button(actions, "返回问答", "return-task", () => {
+				this.setScreen("map");
+				this.map.revealNode(task.live?.node.id || task.ui.selectedId);
+				this.render(); this.persist();
+			});
+			if (task.generating) this.button(actions, "取消生成", "cancel-task", () => task.cancel());
+		}
 		this.renderContext(home);
 
 		const composer = home.createEl("section", { cls: "rar-topic-composer" });

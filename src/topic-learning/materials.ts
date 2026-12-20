@@ -7,7 +7,13 @@ export const TOPIC_CITATION_LIMIT = 16;
 export interface TopicImageReceipt { label: string; digest?: string }
 export interface TopicWebSource { url: string; title: string; content?: string }
 export interface TopicWebEvidence { mode: "native" | "tavily"; query: string; sources: TopicWebSource[]; warning: string }
-export interface TopicEvidence { materials: TopicMaterials; citations: TopicCitation[]; images?: TopicImageReceipt[]; web?: TopicWebEvidence }
+export interface TopicCoverage {
+	id: string;
+	title: string;
+	status: "included" | "miss" | "failed" | "limit";
+	numbers: number[];
+}
+export interface TopicEvidence { materials: TopicMaterials; citations: TopicCitation[]; coverage?: TopicCoverage[]; images?: TopicImageReceipt[]; web?: TopicWebEvidence }
 export const paperRefs = (p: LibraryPaper): string[] => p.objects.filter(o => ["record","source","note"].includes(o.kind)).map(o => o.kind + ":" + o.id);
 export function parseTopicFileRef(id: string): string | undefined {
 	if (!id.startsWith("file:") || id.length > 800) return;
@@ -39,17 +45,26 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 			return { label: item.label.trim(), ...(item.digest ? { digest: item.digest } : {}) };
 		});
 	}
-	let web: TopicWebEvidence | undefined;
-	if (v.web !== undefined) {
-		const w = v.web;
-		if (!w || typeof w !== "object" || !["native", "tavily"].includes(w.mode) || typeof w.query !== "string" || w.query.length > 500 || typeof w.warning !== "string" || w.warning.length > 500 || !Array.isArray(w.sources) || w.sources.length > 5) throw new Error("联网回执无效");
-		const sources: TopicWebSource[] = w.sources.map(s => {
-			if (!s || typeof s !== "object" || typeof s.url !== "string" || !/^https?:\/\//i.test(s.url) || s.url.length > 1000 || typeof s.title !== "string" || s.title.length > 500 || (s.content !== undefined && (typeof s.content !== "string" || s.content.length > 1500))) throw new Error("联网来源条目无效");
-			return { url: s.url, title: s.title, ...(s.content !== undefined ? { content: s.content } : {}) };
-		});
-		web = { mode: w.mode, query: w.query, sources, warning: w.warning };
+	if (v.coverage !== undefined) {
+		if (materials.mode !== "selected" || !Array.isArray(v.coverage) || v.coverage.length !== materials.papers.length) throw new Error("逐篇覆盖记录无效");
+		for (const [i, entry] of v.coverage.entries()) {
+			if (!entry || entry.id !== materials.papers[i] || typeof entry.title !== "string" || entry.title.length > 500
+				|| !["included","miss","failed","limit"].includes(entry.status) || !Array.isArray(entry.numbers)
+				|| entry.numbers.length > v.citations.length || Boolean(entry.numbers.length) !== (entry.status === "included")
+				|| entry.numbers.some(n => !Number.isInteger(n) || n < 1 || n > v.citations.length)) throw new Error("逐篇覆盖记录无效");
+		}
 	}
-	return { materials, citations: v.citations, ...(images !== undefined ? { images } : {}), ...(web !== undefined ? { web } : {}) };
+	return { materials, citations: v.citations, ...(v.coverage ? { coverage: v.coverage } : {}), ...(images !== undefined ? { images } : {}), ...(v.web !== undefined ? { web: parseTopicWeb(v.web) } : {}) };
+}
+
+export function parseTopicWeb(raw: unknown): TopicWebEvidence {
+	const w = raw as TopicWebEvidence;
+	if (!w || typeof w !== "object" || !["native", "tavily"].includes(w.mode) || typeof w.query !== "string" || w.query.length > 500 || typeof w.warning !== "string" || w.warning.length > 500 || !Array.isArray(w.sources) || w.sources.length > 5) throw new Error("联网回执无效");
+	const sources: TopicWebSource[] = w.sources.map(s => {
+		if (!s || typeof s !== "object" || typeof s.url !== "string" || !/^https?:\/\//i.test(s.url) || s.url.length > 1000 || typeof s.title !== "string" || s.title.length > 500 || (s.content !== undefined && (typeof s.content !== "string" || s.content.length > 1500))) throw new Error("联网来源条目无效");
+		return { url: s.url, title: s.title, ...(s.content !== undefined ? { content: s.content } : {}) };
+	});
+	return { mode: w.mode, query: w.query, sources, warning: w.warning };
 }
 
 export function continuationIssue(saved: TopicEvidence | undefined, scope: TopicMaterials | undefined, imageCount: number, requestWeb?: boolean): string {
@@ -76,6 +91,6 @@ export function retrievalSummary(evidence?: TopicEvidence) {
 	return {
 		scope: scopeNames[materials.mode], count: citations.length,
 		distribution: [...counts].map(([kind, count]) => kind + " " + count).join(" · "),
-		fallback: citations.length ? "" : "库内未检出直接证据 · 以下为一般知识回答",
+		fallback: citations.length ? "" : evidence.web || evidence.images?.length ? "库内未检出直接证据，请分别核对本轮的其他资料。" : "库内未检出直接证据 · 以下为一般知识回答",
 	};
 }

@@ -10,7 +10,7 @@ const { TopicLearningService } = loadReading("topic-learning/service.ts");
 const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
 const { TopicStudyService } = loadReading("topic-learning/study-service.ts");
 const { continuationIssue, parseEvidence } = loadReading("topic-learning/materials.ts");
-const { parseStreamingTopicTeaching, parseTopicTeaching, topicTeachingRequest } = loadReading("topic-learning/teaching.ts");
+const { parseStreamingTopicTeaching, parseTopicTeaching, topicTeachingRequest, citationUsage, topicAnswerWeb } = loadReading("topic-learning/teaching.ts");
 const { topicExportContent } = loadReading("topic-learning/export.ts");
 const { topicAnswerSnapshot } = loadReading("learning/answer-snapshot.ts");
 let lastSpawnArgs = null, spawnPlanMode = false;
@@ -473,6 +473,53 @@ async function testPinnedContinuation() {
 	panel.dispose();
 }
 
+async function testAnswerSources() {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const selected = { mode: "selected", papers: Array.from({length: 20}, (_, i) => "file:Paper" + i + ".md") };
+	const hits = selected.papers.slice(0,16).map(source => ({ source, title: source, kind: "论文原文", digest: "a".repeat(64), at: 0, text: "https://example.org/local" }));
+	const service = new TopicStudyService(new TopicStudyStore(storage), topics, async (scope, q, signal, query, report) => {
+		report(scope.papers.map((id,i) => ({id, title: id.slice(5), numbers: i < 16 ? [i+1] : [], status: i < 16 ? "included" : "limit"})));
+		return hits;
+	});
+	const created = await topics.createMap("逐篇比较", selected);
+	const id = created.session.id, route = await service.start(id, created.digest);
+	const native = () => ({name:"mock", model:"mock", topicStreaming:true, webSearch:()=>({kind:"native", protocol:"openai"}),
+		complete: async req => {
+			assert.match(req.system, /覆盖 16 篇/);
+			return "# 来源\n\nhttps://example.org/local";
+		}});
+	await service.generate(id,route,(await service.get(id,route)).head,{kind:"next"},native,undefined,{requestWeb:true});
+	const study = await service.get(id,route), rootNode = study.nodes[0];
+	const web = rootNode.attempts[0].result.web;
+	assert.deepEqual(web.sources, []); assert.match(web.warning,/未返回/);
+	const legacy = structuredClone(rootNode); delete legacy.attempts[0].result.web;
+	assert.deepEqual(topicAnswerWeb(study, legacy), web);
+	legacy.content += "\nhttps://example.org/new";
+	assert.deepEqual(topicAnswerWeb(study, legacy).sources.map(s=>s.url),["https://example.org/new"]);
+	const doc = { createElementNS: (_, tag) => new MockElement(doc, tag), getSelection: () => null }, root = new MockElement(doc, "div");
+	const host = {getTopicLayout:()=> "side",getTopicStudy:()=>service,getTopicModels:()=>[{id:"m"}],getTopicDefaultProfileId:()=>"m"};
+	const panel = new TopicStudyPanel({workspace:{requestSaveLayout(){}}},root,host,{source:()=>({})});
+	await panel.open(id,route,selected); panel.revealNode(rootNode.id);
+	assert.match(root.textContent,/已选 20 篇，本轮覆盖 16 篇/);
+	assert.match(root.textContent,/已检索但未引用/); assert.match(root.textContent,/正文引用 0 条/);
+	assert(!root.action("web-source")); root.action("select-batch").click();
+	assert.deepEqual(panel.materials.papers, selected.papers.slice(16));
+	assert.equal(panel.controller.ui.drafts[rootNode.id],"逐篇比较"); panel.dispose();
+	const ask = {kind:"ask", parentId:rootNode.id, newBranch:true, question:"再核对"};
+	const tavily = () => ({name:"mock", model:"mock", images:true,topicStreaming:true,
+		webSearch:()=>({kind:"tavily",search:async()=>[{url:"https://example.org/web",title:"Web",content:"extra"}]}),
+		complete:async req=>{assert.doesNotMatch(req.system,/不得调用工具、联网|没有读取论文、代码、知识库或网页/);return "# 对比\n\n[1] [网络 W1]";}});
+	await service.generate(id,route,study.head,ask,tavily,undefined,{requestWeb:true,scope:{mode:"free",papers:[]},
+		images:[{evidenceId:"img",dataUrl:"data:image/png;base64,AA=="}],imageLabels:["chart.png"]});
+	const done = await service.get(id,route);
+	assert.match(done.nodes[1].content,/引用 1 无效.*网络 W1/);
+	const report = topicExportContent(done,"session","").text;
+	for (const term of ["topic_export_version: 2", "chart.png", "[网络 W1]", "https://example.org/web", "自由讨论", "超出本轮上限", "未经独立核验", "无效编号 1"]) assert(report.includes(term),term);
+	assert(!report.includes("data:image"));
+	const usage = citationUsage("[2] [2] [8] [网络 W1]",2);
+	assert.deepEqual([...usage.used],[2]); assert.deepEqual([...usage.invalid],["8"]);
+}
+
 async function testCodexStreamingOpenAIAndPersistence() {
 	// 1. Codex CLI args, streaming deltas, and local-default model separation (P1-2 regression)
 	assert.deepEqual(readingCodexArgs("E:/dir", "gpt-6.3-astra", [], "high"), [
@@ -687,6 +734,7 @@ async function testCollapseDuringInlineAndSideStreaming() {
 	await testStreamingAndNonBlocking();
 	await testAssessmentDoesNotSubmitDraft();
 	await testPinnedContinuation();
+	await testAnswerSources();
 	await testCollapseDuringInlineAndSideStreaming();
 	await testTruncationContinueWebAndImages();
 	await testCodexStreamingOpenAIAndPersistence();

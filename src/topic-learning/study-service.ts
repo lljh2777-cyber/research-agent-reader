@@ -1,16 +1,16 @@
 import type { ReadingBackend, ReadingImage } from "../reading/types";
 import { bytesDigest } from "../papers/identity";
-import { finishReadingWeb, prepareReadingWeb } from "../reading/web";
+import { prepareReadingWeb } from "../reading/web";
 import { topicPlanDigest } from "./contracts";
 import type { TopicLearningService } from "./service";
 import { nextTopicNode, STUDY_PROMPT_VERSION, studyContext, TOPIC_ASSESSMENT_PROMPT, topicQuestion, topicWebInput, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
 import { TopicStudyStore } from "./study-store";
-import { parseStreamingTopicTeaching, parseTopicTeaching, topicPartialDraft, topicTeachingRequest } from "./teaching";
+import { checkedTopicWeb, parseStreamingTopicTeaching, parseTopicTeaching, topicPartialDraft, topicTeachingRequest } from "./teaching";
 import { topicRetrievalQuery } from "./retrieval-query";
-import { continuationIssue, type TopicEvidence, type TopicMaterials } from "./materials";
+import { continuationIssue, type TopicCoverage, type TopicEvidence, type TopicMaterials } from "./materials";
 import type { TopicSearchHit } from "./vault-materials";
 
-type Lookup = (scope: TopicMaterials, question: string, signal: AbortSignal, query: string) => Promise<TopicSearchHit[]>;
+type Lookup = (scope: TopicMaterials, question: string, signal: AbortSignal, query: string, report: (coverage: TopicCoverage[]) => void) => Promise<TopicSearchHit[]>;
 export type TopicGenerationPhase = "retrieving" | "web" | "thinking" | "streaming";
 export interface TopicLiveNodeState extends TopicEvidence {
 	topicId: string;
@@ -112,7 +112,7 @@ export class TopicStudyService {
 			};
 			if (!saved && materials.mode !== "free" && this.lookup) {
 				emit("retrieving");
-				const hits = await this.lookup(materials, spec.question, controller.signal, topicRetrievalQuery(study, spec));
+				const hits = await this.lookup(materials, spec.question, controller.signal, topicRetrievalQuery(study, spec), rows => { evidence.coverage = rows; });
 				evidence.citations = hits.filter(hit => !hit.previewOnly);
 			}
 			controller.signal.throwIfAborted();
@@ -127,7 +127,7 @@ export class TopicStudyService {
 				evidence.web = await prepareReadingWeb(resolution, quote ? input.question + " " + quote : input.question, input.title, controller.signal);
 				controller.signal.throwIfAborted();
 			}
-			const { citations, web } = evidence;
+			const { web } = evidence;
 			const continueFrom = action.kind === "retry" ? action.continueFrom : undefined;
 			const useOptions = Boolean(backend.topicStreaming || opts.images?.length || web || continueFrom);
 			const request = topicTeachingRequest(study, spec, controller.signal, STUDY_PROMPT_VERSION, evidence, useOptions ? {
@@ -156,10 +156,10 @@ export class TopicStudyService {
 				}), cancelled]);
 				controller.signal.throwIfAborted(); if (typeof response !== "string") { response = ""; throw new Error("主题讲解响应无效"); }
 				const answer = parseTopicTeaching(response, evidence, defaultTitle);
-				if (web) finishReadingWeb(web, answer.content, citations.map(c => c.text));
+				const checked = web && checkedTopicWeb(study, spec, evidence, answer.content);
 				const unit = study.session.plan?.modules[0];
 				if (unit?.id === "unit-topic" && study.session.plan?.modules.length === 1 && spec.moduleId === unit.id) answer.title = unit.title;
-				result = { type: "result", requestId: committed.id, status: "done", ...answer, error: "", response, usage };
+				result = { type: "result", requestId: committed.id, status: "done", ...answer, error: "", response, usage, ...(checked ? { web: checked } : {}) };
 			} catch (e) {
 				const rawSaved = typeof response === "string" && response ? response : streamed;
 				result = { type: "result", requestId: committed.id, status: controller.signal.aborted ? "cancelled" : "failed", title: "", content: "", error: String(e).slice(0, 2000), response: rawSaved.slice(0, 100000), usage };

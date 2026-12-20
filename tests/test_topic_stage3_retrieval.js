@@ -102,6 +102,18 @@ async function passagesAndQuotas() {
 	assert.equal(citations.length, 16);
 	assert.deepEqual(paths.map(p => citations.filter(c => c.source === p).length), [12, 2, 2]);
 	assert.equal((await search(many, papers, vault, "calibration", signal)).length, 16);
+	const library = Array.from({ length: 22 }, (_, i) => "paper" + i + ".md");
+	const catalog = library.map(paper), selection = selected(...library.map(name => "source:" + name));
+	const sample = fixture(Object.fromEntries(library.slice(0, 21).map((name, i) => [name, i === 20 ? "unrelated" : "calibration protocol"])));
+	let coverage;
+	const covered = await search(sample, catalog, selection, "calibration", signal, undefined, rows => coverage = rows);
+	assert.equal(covered.length, 16);
+	assert.equal(coverage.filter(r => r.status === "included").length, 16);
+	assert.equal(coverage.filter(r => r.status === "limit").length, 4);
+	assert.deepEqual(coverage.slice(-2).map(r => r.status), ["miss", "failed"]);
+	for (const row of coverage) for (const n of row.numbers) assert.equal(covered[n-1].source, row.title);
+	assert.deepEqual(parseEvidence({ materials: selection, citations: covered, coverage }).coverage, coverage);
+	assert.throws(() => parseEvidence({ materials: selection, citations: covered, coverage: coverage.slice(1) }), /覆盖/);
 	for (const count of [0, 8, 16]) assert.deepEqual(parseEvidence({ materials, citations: citations.slice(0, count) }).citations, citations.slice(0, count));
 	assert.throws(() => parseEvidence({ materials, citations: [...citations, citations[0]] }), /数量/);
 	assert.throws(() => parseEvidence({ materials, citations: [{ ...citations[0], section: 42 }] }), /章节/);

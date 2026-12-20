@@ -167,7 +167,9 @@ async function run(f,action,complete){const s=await f.get();await f.service.gene
   assert.match(exported, /knowledge_source: "local-materials"/);
   assert.match(exported, /verification_status: "unverified"/);
   await ask(mixed, {mode:'free',papers:[]}, raw);
-  assert.equal((await service.get(id, route)).nodes.at(-1).content, raw);
+  const ungrounded = (await service.get(id, route)).nodes.at(-1);
+  assert.equal(ungrounded.content, 'A 〔引用 1 无效〕，笔记 〔引用 2 无效〕，B 〔引用 3 无效〕。未知 〔引用 9 无效〕与 〔引用 0 无效〕。');
+  assert.equal(JSON.parse(ungrounded.attempts.at(-1).result.response).content,raw);
   assert.deepEqual(requests, [
    [
     { number: 1, kind: '论文原文', title: 'A', page: 7, text: 'A result' },

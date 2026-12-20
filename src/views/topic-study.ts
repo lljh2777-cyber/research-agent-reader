@@ -1,12 +1,12 @@
 import { topicScopeControl } from "./topic-scope";
-import { continuationIssue, parseMaterials, retrievalSummary, scopeNames, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
+import { continuationIssue, parseMaterials, retrievalSummary, scopeNames, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { learningAncestors } from "../learning/graph";
-import { readingWebLinks, readingWebQuery } from "../reading/web";
+import { readingWebQuery } from "../reading/web";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { Component, ItemView, MarkdownRenderer, Modal, setIcon, type App, type WorkspaceLeaf } from "obsidian";
 import { layoutTopicMap, topicMapNeighbor, type TopicMapNodeLayout } from "../topic-learning/map-layout";
-import { topicAnswerMarkdown, topicPartialDraft } from "../topic-learning/teaching";
+import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb, topicPartialDraft } from "../topic-learning/teaching";
 import type { ReadingBackend } from "../reading/types";
 import { TopicStudyController } from "../topic-learning/study-workspace";
 import type { TopicGenerateAction, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "../topic-learning/study-service";
@@ -149,19 +149,32 @@ function readImageBlob(file: Blob): Promise<string> {
 }
 
 class TopicFigureModal extends Modal {
-	constructor(app: App, private readonly choices: { path: string; label: string }[], private readonly choose: (path: string) => void) { super(app); }
+	constructor(app: App, private readonly choices: { path: string; label: string }[], private readonly choose: (path: string) => void, private readonly vaultWide: boolean) { super(app); }
 	onOpen(): void {
-		this.titleEl.setText("选择论文附图");
+		this.setTitle(this.vaultWide ? "从全库选图" : "选择论文附图");
 		this.contentEl.empty();
 		if (!this.choices.length) {
-			this.contentEl.createEl("p", { text: "当前所选资料目录下未找到 PNG / JPG / WEBP 图片。", cls: "rar-topic-muted" });
+			this.contentEl.createEl("p", { text: this.vaultWide ? "全库没有可选图片。" : "所选文献未找到图表。可关闭后使用「全库选图」。", cls: "rar-topic-muted" });
 			return;
 		}
+		const search = this.contentEl.createEl("input", { type: "search", placeholder: "搜索图片文件名或路径", attr: { "aria-label": "搜索图片" } });
 		const list = this.contentEl.createDiv("rar-topic-paper-list");
-		for (const item of this.choices) {
-			const btn = list.createEl("button", { text: item.label, attr: { type: "button" } });
-			btn.onclick = () => { this.close(); this.choose(item.path); };
-		}
+		const more = this.contentEl.createEl("button", { text: "显示更多", attr: { type: "button" } });
+		let limit = 40;
+		const render = () => {
+			list.empty();
+			const query = search.value.trim().toLowerCase();
+			const matches = this.choices.filter(item => item.path.toLowerCase().includes(query));
+			more.hidden = matches.length <= limit;
+			if (!matches.length) list.createEl("p", { text: "没有匹配图片。" });
+			for (const item of matches.slice(0, limit)) {
+				const btn = list.createEl("button", { text: item.label, attr: { type: "button" } });
+				btn.onclick = () => { this.close(); this.choose(item.path); };
+			}
+		};
+		search.oninput = () => { limit = 40; render(); };
+		more.onclick = () => { limit += 40; render(); };
+		render();
 	}
 }
 
@@ -215,14 +228,18 @@ export function attachTopicComposerExtras(opts: {
 		};
 		picker.click();
 	}, disabled || images.length >= 4, "上传 PNG / JPG / WEBP 图片（也可直接在输入框粘贴截图）");
-	if (materials.mode === "selected" && host.topicFigureChoices && host.readTopicFigure) {
-		addBtn("论文图表", "pick-figure", () => {
-			void host.topicFigureChoices!(materials).then(choices => {
+	if (host.topicFigureChoices && host.readTopicFigure) {
+		const pick = (vaultWide: boolean) => {
+			void host.topicFigureChoices!(vaultWide ? { mode: "vault", papers: [] } : materials).then(choices => {
+				if (actionsRoot.isConnected === false) return;
 				new TopicFigureModal(app, choices, chosen => {
-					void host.readTopicFigure!(chosen).then(fig => appendImages([fig])).catch(e => onError(e instanceof Error ? e.message : String(e)));
-				}).open();
+					if (actionsRoot.isConnected === false) return;
+					void host.readTopicFigure!(chosen).then(fig => actionsRoot.isConnected === false ? undefined : appendImages([fig])).catch(e => onError(e instanceof Error ? e.message : String(e)));
+				}, vaultWide).open();
 			}).catch(e => onError(e instanceof Error ? e.message : String(e)));
-		}, disabled || images.length >= 4, "从所选论文目录中选择已提取图表");
+		};
+		if (materials.mode === "selected") addBtn("论文图表", "pick-figure", () => pick(false), disabled || images.length >= 4, "选择所选文献引用的图片或目录中的图表");
+		addBtn("全库选图", "pick-vault-figure", () => pick(true), disabled || images.length >= 4, "浏览整个知识库中的图片");
 	}
 	const model = topicCurrentModel(host);
 	const webBlocked = Boolean(model && model.webSearch === false);
@@ -299,10 +316,15 @@ export class TopicStudyPanel {
 		editRoute?: () => Promise<void>;
 		source: () => TopicSource;
 		visible?: () => boolean;
+		backgroundChanged?: () => void;
 	}) {
 		this.controller = new TopicStudyController(
 			host.getTopicStudy(),
-			() => { this.render(); this.persist(); },
+			() => {
+				if (this.navigation.visible?.() === false) this.navigation.backgroundChanged?.();
+				else this.render();
+				this.persist();
+			},
 			(live, phaseChanged) => this.handleLiveProgress(live, phaseChanged),
 		);
 	}
@@ -387,7 +409,11 @@ export class TopicStudyPanel {
 		}
 	}
 	private handleLiveProgress(live: TopicLiveNodeState, phaseChanged: boolean): void {
-		if (this.closed || this.navigation.visible?.() === false) return;
+		if (this.closed) return;
+		if (this.navigation.visible?.() === false) {
+			if (phaseChanged) this.navigation.backgroundChanged?.();
+			return;
+		}
 		if (this.mountedLiveId !== live.node.id || (phaseChanged && live.phase !== "streaming")) {
 			this.render();
 			return;
@@ -463,6 +489,7 @@ export class TopicStudyPanel {
 				evidence: {
 					materials: live.materials,
 					citations: live.citations,
+					coverage: live.coverage,
 					...(live.images ? { images: live.images } : {}),
 					...(live.web ? { web: live.web } : {}),
 				},
@@ -673,12 +700,16 @@ export class TopicStudyPanel {
 		let content: HTMLElement | undefined;
 		const evidence = node.attempts.slice(-1)[0]?.evidence;
 		const stateText = isLive ? livePhaseLabels[isLive.phase] : labels[node.status];
-		article.createEl("p", { text: stateText + " · " + scopeNames[evidence?.materials.mode || "free"] + (evidence?.images?.length ? ` · 附图 ${evidence.images.length} 张` : "") + (evidence?.web ? " · 已附联网检索" : ""), cls: "rar-study-muted" });
+		article.createEl("p", { text: stateText + " · " + scopeNames[evidence?.materials.mode || "free"] + (evidence?.images?.length ? " · 附图 " + evidence.images.length + " 张" : "") + (evidence?.web ? " · 已请求联网" : ""), cls: "rar-study-muted" });
+		const usage = citationUsage(node.status === "done" ? node.content : "", evidence?.citations.length ?? 0);
+		if (node.status === "done" && (evidence?.citations.length || usage.invalid.size)) {
+			article.createEl("p", { text: usage.summary, cls: usage.invalid.size || !usage.used.size ? "rar-study-fallback" : "rar-study-muted" });
+		}
 		const summary = isLive?.phase === "retrieving" ? undefined : retrievalSummary(evidence);
 		if (summary && evidence) {
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
 			details.createEl("summary", { text: `检索摘要 · ${summary.scope} · 命中 ${summary.count} 条片段` });
-			details.createEl("p", { text: summary.distribution || "未找到直接支持本轮问题的片段，模型将使用一般知识。", cls: "rar-study-muted" });
+			if (summary.distribution) details.createEl("p", { text: summary.distribution, cls: "rar-study-muted" });
 			if (summary.fallback && node.status === "done") article.createEl("p", { text: summary.fallback, cls: "rar-study-fallback" });
 			const citations = details.createDiv("rar-study-citations");
 			for (const [i,cite] of evidence.citations.entries()) {
@@ -687,11 +718,11 @@ export class TopicStudyPanel {
 				if (cite.section) btn.title = cite.section;
 			}
 		}
-		if (evidence?.web) {
-			const web = evidence.web;
-			const webSources = web.sources.length ? web.sources : (web.mode === "native" && node.status === "done" ? readingWebLinks(node.content) : []);
+		const web = evidence?.web && topicAnswerWeb(c.study!, node);
+		if (web) {
+			const webSources = web.sources;
 			const webBox = article.createEl("details", { cls: "rar-study-web-sources" });
-			webBox.createEl("summary", { text: `联网补充来源 · ${webSources.length} 条网页（与库内证据严格区分）` });
+			webBox.createEl("summary", { text: (web.mode === "native" ? "回答提供的新增链接" : "Tavily 返回的来源") + " · " + webSources.length + " 条（与库内证据严格区分）" });
 			if (web.warning) webBox.createEl("p", { text: web.warning, cls: "rar-study-muted" });
 			if (webSources.length) {
 				const links = webBox.createDiv("rar-study-citations");
@@ -722,7 +753,9 @@ export class TopicStudyPanel {
 		if (node.status === "done") {
 			const serial = this.renderId;
 			content = article.createDiv("rar-study-answer");
-			try { void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), content, "", this.renderer!).catch(() => { if (!this.closed && serial === this.renderId) content?.setText(node.content); }); }
+			try { void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), content, "", this.renderer!).then(() => {
+				if (!this.closed && serial === this.renderId && content && evidence?.citations.length) this.linkCitations(content, evidence.citations);
+			}).catch(() => { if (!this.closed && serial === this.renderId) content?.setText(node.content); }); }
 			catch { content.setText(node.content); }
 		} else {
 			const lastAttempt = node.attempts[node.attempts.length - 1];
@@ -782,6 +815,21 @@ export class TopicStudyPanel {
 		const last = c.study!.graph.branches.find(b => b.id === node.branchId)?.nodeIds.slice(-1)[0];
 		const newBranch = Boolean(node.branchId && last !== node.id);
 		const hasBranchChildren = c.study!.nodes.some(n => n.parentId === node.id && n.branchId);
+		if (evidence?.coverage?.length) {
+			const rows = evidence.coverage, covered = rows.filter(row => row.numbers.length).length;
+			const details = article.createEl("details", { cls: "rar-study-retrieval" });
+			details.createEl("summary", { text: "已选 " + rows.length + " 篇，本轮覆盖 " + covered + " 篇" + (covered < rows.length ? " · 存在无法比较的文献" : "") });
+			for (const row of rows) details.createEl("p", { text: row.title + " · " + coverageLabel(row, usage.used, true), cls: row.numbers.length ? "rar-study-muted" : "rar-study-fallback" });
+			const remaining = rows.filter(row => row.status === "limit");
+			for (let i = 0; i < remaining.length; i += TOPIC_CITATION_LIMIT) {
+				const batch = remaining.slice(i, i + TOPIC_CITATION_LIMIT);
+				this.button(details, "选择未覆盖的第 " + (1 + i / TOPIC_CITATION_LIMIT) + " 批（" + batch.length + " 篇）", "select-batch", () => {
+					this.materials = { mode: "selected", papers: batch.map(r => r.id) };
+					if (!c.ui.drafts[node.id]?.trim()) c.ui.drafts[node.id] = primaryQ;
+					this.render(); this.persist();
+				}, c.busy);
+			}
+		}
 		const field = article.createEl("label", { cls: "rar-study-field" });
 		const fieldHead = field.createDiv({ cls: "rar-study-field-head" });
 		fieldHead.createSpan({ text: "沿此节点追问" });
@@ -820,6 +868,39 @@ export class TopicStudyPanel {
 			follow.click();
 		};
 		if (content && !c.busy) this.selectionAsk(content, input, updateDraft);
+	}
+	private linkCitations(root: HTMLElement, citations: TopicCitation[]): void {
+		const doc = root.ownerDocument;
+		if (!doc?.createTreeWalker) return;
+		const walker = doc.createTreeWalker(root, 4 /* SHOW_TEXT */), texts: Text[] = [];
+		while (walker.nextNode()) {
+			const text = walker.currentNode as Text;
+			if (text.data.includes("[") && !text.parentElement?.closest("a, button, code, pre, .math, mjx-container")) texts.push(text);
+		}
+		for (const text of texts) {
+			const fragment = doc.createDocumentFragment();
+			let start = 0;
+			for (const match of text.data.matchAll(/\[(\d+)\]/g)) {
+				const cite = citations[Number(match[1]) - 1];
+				if (!cite) continue;
+				fragment.append(text.data.slice(start, match.index));
+				const button = doc.createElement("button");
+				button.type = "button"; button.className = "rar-study-inline-cite"; button.textContent = match[0];
+				button.title = "预览出处 · " + cite.title;
+				button.onclick = () => {
+					const modal = new Modal(this.app);
+					modal.setTitle(match[0] + " " + cite.title);
+					modal.contentEl.createEl("p", { text: [cite.kind, cite.section, cite.page && "第 " + cite.page + " 页"].filter(Boolean).join(" · ") });
+					modal.contentEl.createEl("blockquote", { text: cite.text });
+					this.button(modal.contentEl, "打开原文", "open-citation", () => {
+						modal.close(); void this.host.openTopicCitation(cite).catch(error => this.showError(error));
+					});
+					modal.open();
+				};
+				fragment.append(button); start = match.index! + match[0].length;
+			}
+			if (start) { fragment.append(text.data.slice(start)); text.replaceWith(fragment); }
+		}
 	}
 	private selectionAsk(content: HTMLElement, input: HTMLTextAreaElement, updateDraft: () => void): void {
 		const doc = this.contentEl.doc, article = content.parentElement!;
@@ -890,7 +971,7 @@ export class TopicStudyPanel {
 		const meta = card.createDiv("rar-study-map-meta");
 		meta.createSpan({ text: scopeNames[evidence?.materials.mode || "free"] }).dataset.badge = "scope";
 		if (evidence?.citations.length) meta.createSpan({ text: "引用 " + evidence.citations.length }).dataset.badge = "citations";
-		else if (!live && node.status === "done" && retrievalSummary(evidence)?.fallback) meta.createSpan({ text: "一般知识" }).dataset.badge = "fallback";
+		else if (!live && node.status === "done" && retrievalSummary(evidence)?.fallback) meta.createSpan({ text: evidence?.web || evidence?.images?.length ? "无库内命中" : "一般知识" }).dataset.badge = "fallback";
 		if (evidence?.images?.length) meta.createSpan({ text: "附图 " + evidence.images.length }).dataset.badge = "images";
 		if (evidence?.web) meta.createSpan({ text: "联网" }).dataset.badge = "web";
 		if (live) meta.createSpan({ text: livePhaseLabels[live.phase] }).dataset.badge = "live";

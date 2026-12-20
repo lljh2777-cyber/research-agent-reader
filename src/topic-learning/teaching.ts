@@ -1,8 +1,8 @@
 import type { ReadingBackendRequest, ReadingImage } from "../reading/types";
 import { safeLearningMarkdown } from "../learning/presentation";
-import { readingWebInstruction } from "../reading/web";
+import { finishReadingWeb, readingWebInstruction } from "../reading/web";
 import { topicObject } from "./contracts";
-import type { TopicEvidence, TopicWebEvidence } from "./materials";
+import type { TopicCoverage, TopicEvidence, TopicWebEvidence } from "./materials";
 import { studyContext, type TopicNodeSpec, type TopicStudy, type TopicStudyNode } from "./study";
 import { STUDY_PROMPT_VERSION, topicTeachingRules, type TopicTeachingPromptVersion } from "./teaching-rules";
 
@@ -64,13 +64,17 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 			? system.replace('用中文返回 JSON {"title":"短标题","content":"Markdown 回答"}。', MARKDOWN_FORMAT_RULE)
 			: system.replace('只返回 JSON {"title":"短标题","content":"Markdown 讲解"}。', MARKDOWN_FORMAT_RULE);
 	}
+	if (evidence?.coverage?.some(row => !row.numbers.length)) {
+		const count = evidence.coverage.filter(row => row.numbers.length).length;
+		system += "\n已选 " + evidence.coverage.length + " 篇，本轮片段覆盖 " + count + " 篇。仅比较有证据的文献，说明缺口，不推测其余论文的内容。";
+	}
 	if (options?.images?.length) system += "\n已附带用户提供的图像，仅结合图像实际可见信息分析；不清晰或未显示处如实说明，不臆测细节。";
 	if (options?.web) {
 		// Preserve the frozen offline prompts, but don't forbid the search this turn explicitly requested.
-		system = system.replace(/^来源[为：].*?或网页[。，]/m, "本轮没有可用的本地证据。区分一般知识与网页补充。")
+		system = system.replace(/^来源[为：].*?或网页[。，]/m, "本轮未检索到本地片段。区分一般知识与网页补充。")
 			.replace("只使用给出的路线与祖先对话", "结合给出的路线、祖先对话和本轮网页资料")
-			.replace("仅凭本轮提供的片段回答。", "本地资料的结论仅凭本轮提供的片段回答。");
-		if (options.web.mode === "native") system = system.replace("不得调用工具、联网、执行代码", "除本轮只读网页搜索外，不得调用其他工具、执行代码");
+			.replace("仅凭本轮提供的片段回答。", "本地资料的结论仅凭本轮提供的片段回答。")
+			.replace("不得调用工具、联网、执行代码", options.web.mode === "native" ? "除本轮只读网页搜索外，不得调用其他工具、执行代码" : "不得自行调用工具或执行代码");
 		system += "\n" + readingWebInstruction(options.web);
 	}
 	if (continueFrom) system += "\npartialDraft 是上一轮因长度截断保留的草稿前缀；请输出完整连贯讲解，沿草稿自然续写并补全结尾，不要丢失前文引用编号。";
@@ -83,6 +87,21 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 		signal,
 		maxTokens: 5000,
 	};
+}
+
+/** Native answers may copy a URL already supplied by an excerpt, the question or a prior turn. */
+export function checkedTopicWeb(study: TopicStudy, spec: TopicNodeSpec, evidence: TopicEvidence, content: string): TopicWebEvidence {
+	const ids = new Set(studyContext(study, spec.parentId).ids);
+	const supplied = [spec.question, study.session.intent.goal, ...evidence.citations.map(c => c.text),
+		...study.nodes.filter(n => ids.has(n.id)).flatMap(n => [n.question, n.content])];
+	return finishReadingWeb(evidence.web!, content, supplied);
+}
+export function topicAnswerWeb(study: TopicStudy, node: TopicStudyNode): TopicWebEvidence | undefined {
+	const attempt = node.attempts.slice(-1)[0], evidence = attempt?.evidence;
+	if (!evidence?.web || node.status !== "done") return evidence?.web;
+	if (attempt?.result?.web) return attempt.result.web;
+	try { return checkedTopicWeb(study, node, evidence, node.content); }
+	catch { return { ...evidence.web, warning: "旧回答的网页引用与检索记录不符，请核对。" }; }
 }
 // Adjacent markers look like a reference link to the Markdown sanitizer. Also applies to saved answers.
 export function topicAnswerMarkdown(node: TopicStudyNode): string {
@@ -104,8 +123,25 @@ function mapCitationText(content: string, transform: (text: string) => string): 
 	}).join("\n");
 }
 
+const citation = /(?<![\\\[!])\[(\d+)\](?!\]|:)(?:[ \t]*[（(][ \t]*(?:第[ \t]*\d+[ \t]*页|p(?:age)?\.?[ \t]*\d+)[ \t]*[）)]|(?!\())/gi;
+export function citationUsage(content: string, count: number) {
+	const used = new Set<number>(), invalid = new Set<string>();
+	mapCitationText(content, text => {
+		for (const match of text.matchAll(citation)) {
+			const n = Number(match[1]);
+			if (n >= 1 && n <= count) used.add(n); else invalid.add(match[1]);
+		}
+		for (const match of text.matchAll(/〔引用 (\d+) 无效〕/g)) invalid.add(match[1]);
+		return text;
+	});
+	return { used, invalid, summary: "正文引用 " + used.size + " 条 · 无效编号 " + invalid.size + (invalid.size ? "（" + [...invalid].join("、") + "）" : "") };
+}
+export function coverageLabel(row: TopicCoverage, used: Set<number>, complete: boolean): string {
+	if (row.status === "included") return (complete ? row.numbers.some(n => used.has(n)) ? "已引用" : "已检索但未引用" : "已检索")
+		+ " " + row.numbers.map(n => "[" + n + "]").join(" ");
+	return { failed: "读取失败", miss: "无命中", limit: "超出本轮上限" }[row.status];
+}
 function formatCitations(content: string, evidence: TopicEvidence): string {
-	const citation = /(?<![\\\[!])\[(\d+)\](?!\]|:)(?:[ \t]*[（(][ \t]*(?:第[ \t]*\d+[ \t]*页|p(?:age)?\.?[ \t]*\d+)[ \t]*[）)]|(?!\())/gi;
 	return mapCitationText(content, text => text.replace(citation, (_, number: string) => {
 		const source = evidence.citations[Number(number) - 1];
 		if (!source) return `〔引用 ${number} 无效〕`;
@@ -174,7 +210,7 @@ export function parseTopicTeaching(raw: string, evidence?: TopicEvidence, fallba
 		title = (parsed.title || fallbackTitle || content.split(/\r?\n/, 1)[0].replace(/^#+\s*/, "")).trim().slice(0, 160);
 		if (!title || !content || content.length > 24000 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(title + content)) throw new Error("主题讲解标题或正文无效／过长");
 	}
-	const formatted = evidence && evidence.materials.mode !== "free" && evidence.citations.length ? formatCitations(content, evidence) : content;
+	const formatted = evidence ? formatCitations(content, evidence) : content;
 	if (formatted.length > 24000) throw new Error("补充引文页码后讲解过长，请缩小问题范围");
 	return { title, content: formatted };
 }

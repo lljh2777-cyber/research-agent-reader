@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { learningAncestors, type LearningGraph } from "../learning/graph";
 import { TOPIC_HASH, topicDate, topicDigest, topicObject, topicPlanDigest, validateTopicSession } from "./contracts";
-import { parseEvidence, type TopicEvidence } from "./materials";
+import { parseEvidence, parseTopicWeb, type TopicEvidence, type TopicWebEvidence } from "./materials";
 import type { TopicSession } from "./types";
 import { isTopicTeachingPromptVersion, type TopicTeachingPromptVersion } from "./teaching-rules";
 
@@ -24,7 +24,7 @@ export const UNDERSTANDING_LABELS = { unmarked: "未标记", understood: "已理
 export type TopicUnderstanding = keyof typeof UNDERSTANDING_LABELS;
 export type TopicStudyEvent = { type: "start"; session: TopicSession; revision: string }
 	| { type: "request"; node: TopicNodeSpec; provider: string; model: string; promptVersion: TopicTeachingPromptVersion; contextIds: string[]; omitted: number; evidence?: TopicEvidence }
-	| { type: "result"; requestId: string; status: "done" | "failed" | "cancelled"; title: string; content: string; error: string; response: string; usage: TopicStudyUsage }
+	| { type: "result"; requestId: string; status: "done" | "failed" | "cancelled"; title: string; content: string; error: string; response: string; usage: TopicStudyUsage; web?: TopicWebEvidence }
 	| { type: "understanding"; nodeId: string; answerRequestId: string; actor: "user"; state: TopicUnderstanding };
 export interface TopicStudyCommit { version: 1; id: string; parent: string | null; date: string; event: TopicStudyEvent; digest: string; }
 export interface TopicStudyAttempt { evidence?: TopicEvidence;  requestId: string; provider: string; model: string; promptVersion: TopicTeachingPromptVersion; date: string; contextIds: string[]; omitted: number; result?: Extract<TopicStudyEvent, { type: "result" }>; }
@@ -55,13 +55,13 @@ export function validateStudyEvent(raw: unknown): TopicStudyEvent {
 		return { type, nodeId: identifier(v.nodeId, NODE), answerRequestId: identifier(v.answerRequestId, STUDY_COMMIT_ID), actor: "user", state: v.state as TopicUnderstanding };
 	}
 	if (type === "result") {
-		const v = topicObject(raw, ["type", "requestId", "status", "title", "content", "error", "response", "usage"]), usage = topicObject(v.usage, ["input", "output", "cachedInput"]);
+		const v = topicObject(raw, ["type", "requestId", "status", "title", "content", "error", "response", "usage", "web"]), usage = topicObject(v.usage, ["input", "output", "cachedInput"]);
 		if (!["done", "failed", "cancelled"].includes(String(v.status))) throw new Error("主题讲解返回状态无效");
 		for (const n of Object.values(usage)) if (typeof n !== "number" || !Number.isFinite(n) || n < 0) throw new Error("主题讲解用量无效");
 		if (typeof v.response !== "string" || v.response.length > 100000) throw new Error("主题原始响应无效或过长");
 		const result = { type, requestId: identifier(v.requestId, STUDY_COMMIT_ID), status: v.status as "done" | "failed" | "cancelled", title: text(v.title, 160, v.status !== "done"), content: text(v.content, 24000, v.status !== "done"), error: text(v.error, 2000, true), response: v.response, usage: usage as TopicStudyUsage };
 		if (result.status !== "done" && (result.title || result.content)) throw new Error("失败的讲解不能发布正文");
-		return result;
+		return v.web === undefined ? result : { ...result, web: parseTopicWeb(v.web) };
 	}
 	throw new Error("未知主题讲解事件");
 }

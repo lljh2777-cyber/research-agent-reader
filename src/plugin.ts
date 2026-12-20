@@ -3110,22 +3110,40 @@ export default class AgentDashboardPlugin extends Plugin {
 		await this.saveSettings();
 	}
 	async topicFigureChoices(materials: TopicMaterials): Promise<{ path: string; label: string }[]> {
-		const prefixes = new Set<string>();
+		const prefixes = new Set<string>(), sources = new Set<string>(), referenced = new Set<string>();
+		if (materials.mode === "free") return [];
 		if (materials.mode === "selected") {
 			const refs = new Set(materials.papers);
-			const { papers } = await this.inspectPaperLibrary();
-			for (const p of papers) {
-				if (!paperRefs(p).some(id => refs.has(id))) continue;
-				for (const o of p.objects) if (o.source?.path.includes("/")) prefixes.add(o.source.path.slice(0, o.source.path.lastIndexOf("/") + 1));
+			if (materials.papers.some(id => !id.startsWith("file:"))) {
+				const { papers } = await this.inspectPaperLibrary();
+				for (const p of papers) {
+					if (!paperRefs(p).some(id => refs.has(id))) continue;
+					for (const o of p.objects) {
+						if (o.source?.path) sources.add(o.source.path);
+						else if (o.kind === "note") sources.add(o.id);
+					}
+				}
 			}
 			for (const id of refs) {
 				const file = parseTopicFileRef(id);
-				if (file?.includes("/")) prefixes.add(file.slice(0, file.lastIndexOf("/") + 1));
+				if (file) sources.add(file);
+			}
+			for (const path of sources) {
+				if (path.includes("/")) prefixes.add(path.slice(0, path.lastIndexOf("/") + 1));
+				const file = this.app.vault.getFileByPath(path);
+				if (!file || !/\.md$/i.test(path)) continue;
+				const cache = this.app.metadataCache?.getFileCache(file);
+				for (const item of [...(cache?.embeds || []), ...(cache?.links || [])]) {
+					const dest = this.app.metadataCache.getFirstLinkpathDest(item.link, path);
+					if (dest) referenced.add(dest.path);
+				}
 			}
 		}
-		const images = this.app.vault.getFiles().filter(f => /\.(?:png|jpe?g|webp)$/i.test(f.path) && !f.path.split("/").some(seg => seg.startsWith(".")));
-		const matched = prefixes.size ? images.filter(f => [...prefixes].some(dir => f.path.startsWith(dir))) : [];
-		return (matched.length ? matched : images).slice(0, 40).map(f => ({ path: f.path, label: f.path }));
+		const directories = [...prefixes];
+		return this.app.vault.getFiles().filter(f => /\.(?:png|jpe?g|webp)$/i.test(f.path) && !f.path.split("/").some(seg => seg.startsWith("."))
+			&& (materials.mode === "vault" || referenced.has(f.path) || directories.some(dir => f.path.startsWith(dir))))
+			.sort((a,b) => Number(referenced.has(b.path)) - Number(referenced.has(a.path)) || a.path.localeCompare(b.path))
+			.map(f => ({ path: f.path, label: (referenced.has(f.path) ? "正文引用 · " : "") + f.path }));
 	}
 	async readTopicFigure(vaultPath: string): Promise<{ label: string; dataUrl: string }> {
 		const file = this.app.vault.getFileByPath(vaultPath);
@@ -3175,11 +3193,11 @@ export default class AgentDashboardPlugin extends Plugin {
 	getTopicLearning(): TopicLearningService { return this.topicLearning ||= new TopicLearningService(new TopicSessionStore(new FileSourceStorage(this.readingPluginDirectory()))); }
 	getTopicStudy(): TopicStudyService {
 		return this.topicStudy ||= new TopicStudyService(new TopicStudyStore(new FileSourceStorage(this.readingPluginDirectory())), this.getTopicLearning(),
-			async (scope, _question, signal, query) => {
+			async (scope, _question, signal, query, report) => {
 				const { papers } = await this.inspectPaperLibrary(signal);
 				const mode = this.settings.knowledgeRetrievalMode;
 				const search = mode === "hybrid" || mode === "rerank" ? this.searchKnowledge.bind(this) : undefined;
-				return searchTopicMaterials(this.app, papers, scope, query, signal, search);
+				return searchTopicMaterials(this.app, papers, scope, query, signal, search, report);
 			});
 	}
 	getTopicExports(): TopicStudyExports { return new TopicStudyExports(this.getTopicStudy(), new FileSourceStorage(this.getActiveVaultRoot()), noteDirectory(this.app)); }

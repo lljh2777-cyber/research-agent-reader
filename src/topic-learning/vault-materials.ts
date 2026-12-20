@@ -11,7 +11,7 @@ import { contentHash } from "../retrieval/chunks";
 import type { KnowledgeRetrievalService } from "../retrieval/service";
 import type { KnowledgeHit } from "../retrieval/types";
 import { articleAnnotationNames, isAnnotationFile, noteDirectory } from "../runtime/library-directories";
-import { paperRefs, parseTopicFileRef, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation } from "./materials";
+import { paperRefs, parseTopicFileRef, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicCoverage } from "./materials";
 import { jatsPassages, textPassages, topicPdfText } from "./material-text";
 import { topicQueryTerms } from "./retrieval-query";
 
@@ -35,7 +35,7 @@ async function rankedNotes(search: KnowledgeSearch | undefined, query: string, i
 }
 
 export async function searchTopicMaterials(app: App, papers: LibraryPaper[], scope: TopicMaterials, question: string,
-	signal: AbortSignal, search?: KnowledgeSearch): Promise<TopicSearchHit[]> {
+	signal: AbortSignal, search?: KnowledgeSearch, report?: (coverage: TopicCoverage[]) => void): Promise<TopicSearchHit[]> {
 	if (scope.mode === "free") return [];
 	signal.throwIfAborted();
 	const selected = scope.mode === "selected", refs = new Set(scope.papers);
@@ -44,6 +44,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const documents = new Map<string, Document>(), mineru = new Set<string>();
 	const annotations = new Set<string>(), owners = new Map<string, string>();
 	const learningRecords = new Set<string>();
+	const readable = new Set<string>(), titles = new Map<string, string>(), aliases = new Map<string, string>();
 	const markdownFiles = () => app.vault.getMarkdownFiles?.() || [];
 	const fileByPath = (path: string) => app.vault.getFileByPath ? app.vault.getFileByPath(path) : markdownFiles().find(file => file.path === path);
 	const best = new Map<string, Candidate[]>();
@@ -74,6 +75,10 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	for (const p of papers) {
 		const group = paperRefs(p).find(id => !selected || refs.has(id));
 		if (!group) continue;
+		if (selected) {
+			titles.set(group, p.title);
+			for (const id of paperRefs(p)) if (refs.has(id)) aliases.set(id, group);
+		}
 		for (const o of p.objects) {
 			const source = o.source;
 			if (source?.format === "mineru" && source.verification.state === "unverified") mineru.add(source.path);
@@ -84,6 +89,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			else if (o.annotationPath) annotations.add(o.annotationPath);
 		}
 		if (!p.objects.some(o => o.kind === "source") && p.paperId) {
+			readable.add(group);
 			const text = [p.title, ...Object.values(p.identifiers)].join(" · ").slice(0, 1200);
 			offer(group, { kind: "仅书目", source: p.paperId, title: p.title.slice(0, 500), digest: contentHash(text), at: 0, text });
 		}
@@ -91,7 +97,9 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	if (selected) {
 		for (const id of refs) {
 			const path = parseTopicFileRef(id);
-			if (!path || documents.has(path)) continue;
+			if (!path) continue;
+			const registered = documents.get(path);
+			if (registered) { aliases.set(id, registered.group); continue; }
 			const file = fileByPath(path);
 			if (!file) continue;
 			const cache = app.metadataCache?.getFileCache?.(file);
@@ -134,6 +142,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			// One indexed chunk may span many paragraphs. Apply its rank only once.
 			const matches = new Map<number, Candidate>();
 			for (const part of passages) {
+				if (selected) readable.add(group);
 				const row = { source, title, kind, digest, ...part, ...(page ? { page } : {}) };
 				if (selected && refs.has("file:" + source) && !previews.has(source)) previews.set(source, { ...row, previewOnly: true });
 				const match = ranked?.find(({ hit }) => part.at < hit.end && part.at + part.text.length > hit.start);
@@ -227,7 +236,16 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		if (!chosen.has(hit)) await choose(hit);
 	}
 	signal.throwIfAborted();
-	const result: TopicSearchHit[] = [...chosen].sort(byScore).map(hit => hit.row);
+	const ranked = [...chosen].sort(byScore);
+	if (selected && report) report([...refs].map(id => {
+		const group = aliases.get(id) ?? id;
+		const title = (titles.get(group) || parseTopicFileRef(id) || id).slice(0, 500);
+		const numbers = ranked.flatMap((hit, i) => hit.group === group ? [i + 1] : []);
+		const hits = best.get(group) ?? [];
+		const failed = !readable.has(group) || (hits.length && hits.every(hit => checked.get(hit.row.source) === false));
+		return { id, title, numbers, status: numbers.length ? "included" : failed ? "failed" : hits.length ? "limit" : "miss" };
+	}));
+	const result: TopicSearchHit[] = ranked.map(hit => hit.row);
 	// Preserve the standalone temporary-file preview API. Previews never enter study evidence.
 	if (selected && refs.size === 1 && result.length < limit) for (const preview of previews.values()) {
 		if (!result.some(row => row.source === preview.source && row.page === preview.page && row.at === preview.at)) result.push(preview);

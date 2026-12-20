@@ -6480,6 +6480,8 @@ body.agent-dashboard-mineru-resizing {
 .rar-study-citations { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0 10px; }
 .rar-study-citations button { height: auto; min-height: 24px; padding: 2px 8px; border: 1px solid var(--rar-border); border-left: 2px solid var(--rar-role-source); border-radius: var(--rar-radius-sm); background: var(--rar-bg-subtle); box-shadow: none; font-size: 11.5px; color: var(--text-normal); text-align: left; }
 .rar-study-citations button:hover { border-color: var(--rar-border-strong); background: var(--background-modifier-hover); }
+.rar-study-answer button.rar-study-inline-cite { display: inline; height: auto; padding: 0 2px; border: none; color: var(--text-accent); background: transparent; box-shadow: none; font-size: inherit; cursor: pointer; }
+.rar-study-answer button.rar-study-inline-cite:hover { text-decoration: underline; }
 .rar-study-citations button[data-citation-kind="原句摘录"] { border-left-color: var(--rar-role-quote); }
 .rar-study-citations button[data-citation-kind="个人批注"],
 .rar-study-citations button[data-citation-kind="知识笔记"] { border-left-color: var(--rar-role-note); }

@@ -1,5 +1,5 @@
 import { App, Modal } from "obsidian";
-import { isSafeTopicFileRef, parseTopicFileRef, scopeNames, type TopicMaterials } from "../topic-learning/materials";
+import { isSafeTopicFileRef, parseTopicFileRef, scopeNames, TOPIC_CITATION_LIMIT, type TopicMaterials } from "../topic-learning/materials";
 
 export function topicScopeControl(app: App, root: HTMLElement, current: TopicMaterials, choices: () => Promise<{ id: string; title: string }[]>, change: (value: TopicMaterials) => void, disabled = false): void {
 	const group = root.createDiv("rar-topic-scope");
@@ -17,6 +17,9 @@ export function topicScopeControl(app: App, root: HTMLElement, current: TopicMat
 	};
 	const applyScope = (value: TopicMaterials) => { current = value; sync(); change(value); };
 	sync();
+	if (current.mode === "selected" && current.papers.length > TOPIC_CITATION_LIMIT) {
+		group.createSpan({ cls: "rar-study-muted", text: "本轮最多提供 " + TOPIC_CITATION_LIMIT + " 个片段。逐篇比较可分批提问。" });
+	}
 	const choose = () => {
 		const modal = new Modal(app), chosen = new Set(current.papers);
 		modal.setTitle("选定文献");

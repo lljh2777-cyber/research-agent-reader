@@ -257,6 +257,71 @@ async function citationsAndSettings(plugin, opened, md) {
 	assert.equal((await persistence.load()).settings.topicDefaultProfileId, "verified-two");
 }
 
+async function backgroundAndFigures() {
+	const file = new TFile(mdPath), images = [new TFile("private/other.png"), new TFile(".hidden/bad.png")];
+	const app = {workspace:{requestSaveLayout(){}},vault:{getFiles:()=>images,getFileByPath:()=>file}};
+	const plugin = new Plugin(app);
+	assert.deepEqual(await plugin.topicFigureChoices(scope),[]);
+	assert.deepEqual((await plugin.topicFigureChoices({mode:"vault",papers:[]})).map(i=>i.path),["private/other.png"]);
+	images.push(...Array.from({length:52},(_,i)=>new TFile("Projects/fig-" + i + ".png")));
+	app.metadataCache = {getFileCache:()=>({embeds:[{link:"fig-51.png"}]}),getFirstLinkpathDest:()=>images.at(-1)};
+	const choices = await plugin.topicFigureChoices(scope);
+	assert.equal(choices.length,52); assert.match(choices[0].label,/正文引用.*fig-51/);
+	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
+	const service = new TopicStudyService(new TopicStudyStore(io), topics);
+	plugin.settings = {topicAnswerLayout:"inline"};
+	plugin.getTopicLearning = ()=>topics; plugin.getTopicStudy = ()=>service;
+	plugin.getTopicModels = ()=>[{id:"test",name:"Mock",model:"test"}]; plugin.getTopicDefaultProfileId = ()=>"test";
+	for (const mode of ["done","failed","cancelled"]) {
+		const view = new TopicLearningView({app},plugin), el = view.contentEl;
+		await view.onOpen(); await view.setState({screen:"home",question:"原问题",materials:scope});
+		const home = name => el.querySelector('[data-topic-action="'+name+'"]');
+		const study = name => el.querySelector('[data-study-action="'+name+'"]');
+		const input = () => el.querySelector('[data-topic-field="question"]');
+		if (mode === "done") {
+			let opened, visited = false;
+			plugin.openTopicCitation = async cite => { opened = cite; };
+			const nodes = [], text = { data: "数据 [1] [网络 W1]", replaceWith() {} };
+			const ownerDocument = {
+				createTreeWalker:()=>({currentNode:text,nextNode(){if (!visited) { visited = true; return text; }}}),
+				createDocumentFragment:()=>({append:part=>nodes.push(part)}),
+				createElement:tag=>new Element(tag,el.doc),
+			};
+			const cite = {kind:"论文原文",title:"测试文献",page:8,text:"原文核对片段"};
+			view.map.linkCitations({ownerDocument},[cite]);
+			nodes.find(n=>n.tag==="button").click();
+			assert.match(modal.contentEl.textContent,/原文核对片段/); assert.equal(opened,undefined);
+			modal.contentEl.querySelector("button").click(); assert.equal(opened,cite);
+			const prior = modal; home("pick-figure").click(); await until(()=>modal !== prior);
+			modal.onOpen(); // The mock Modal has no Obsidian lifecycle.
+			const search = modal.contentEl.querySelector("input");
+			assert.equal(modal.contentEl.querySelectorAll("button").length,41);
+			search.value="fig-49.png"; search.oninput();
+			assert.match(modal.contentEl.textContent,/fig-49/); assert.doesNotMatch(modal.contentEl.textContent,/other.png|fig-51/);
+		}
+		let finish;
+		plugin.createTopicBackend = ()=>({name:"Mock", model:"test", topicStreaming:true, complete:async req=>{
+			req.onDelta("# 后台\n\n第一段");
+			return new Promise((resolve,reject)=>{finish=()=>mode==="failed"?reject(Error("受控错误")):resolve("# 后台\n\n完成");});
+		}});
+		home("start-map").click(); await until(()=>finish && !view.opening);
+		study("back-topics").click(); await until(()=>home("cancel-task") && !view.controller.busy);
+		if (mode === "done") {
+			home("return-task").click(); assert(study("cancel"));
+			study("back-topics").click(); await until(()=>home("cancel-task") && !view.controller.busy);
+		}
+		input().value="新问题草稿"; input().oninput(); input().focus(); input().setSelectionRange(1,3);
+		assert(home("start-map").disabled);
+		if (mode === "cancelled") home("cancel-task").click(); else finish();
+		await until(()=>!view.studyController.busy && !view.controller.busy);
+		assert.equal(view.studyController.selected.status,mode);
+		assert(!home("start-map").disabled && !home("plan-route").disabled && !home("open-map").disabled);
+		assert.equal(input().value,"新问题草稿"); assert.equal(el.doc.activeElement,input());
+		assert.equal(input().selectionStart,1); assert.equal(input().selectionEnd,3);
+		assert(!home("cancel-task")); await view.onClose();
+	}
+}
+
 async function topicScreens(plugin, leaves, topics, opened) {
 	const models = [{ id: "verified-one", name: "Mock One", model: "test-1", webSearch: true, webMode: "tavily" }, { id: "verified-two", name: "Mock Two", model: "test-2" }];
 	plugin.getTopicModels = () => models;
@@ -455,6 +520,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.settings = { topicAnswerLayout: "inline" };
 	await topicWebSettings();
+	await backgroundAndFigures();
 	await fileRefsAndPassages(topics, vault, md);
 	await citationsAndSettings(plugin, opened, md);
 	assert.deepEqual((await plugin.topicPaperChoices()).map(item => item.id), ["file:" + mdPath, "file:" + pdfPath]);
