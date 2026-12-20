@@ -1,4 +1,5 @@
 import { topicScopeControl } from "./topic-scope";
+import { TopicReviewPanel } from "./topic-review";
 import { parseMaterials, parseTopicFileRef, scopeNames, type TopicMaterials } from "../topic-learning/materials";
 import type { LearningEntry, TopicLearningEntry, TopicPassage } from "../learning/entry";
 import { ItemView, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
@@ -20,6 +21,7 @@ const freeMaterials = (): TopicMaterials => ({ mode: "free", papers: [] });
 export class TopicLearningView extends ItemView {
 	readonly controller: TopicWorkspaceController;
 	private readonly map: TopicStudyPanel;
+	private review?: TopicReviewPanel;
 	private screen: TopicScreen = "home";
 	private question = "";
 	private contextTitle = "";
@@ -67,6 +69,7 @@ export class TopicLearningView extends ItemView {
 		const state = raw as { screen?: unknown; question?: unknown; contextTitle?: string; contextTopic?: string; origin?: string; passage?: TopicPassage; materials?: unknown; draft?: unknown; study?: unknown; query?: unknown } | undefined;
 		this.restoring = this.restoring.catch(() => undefined).then(async () => {
 			if (this.closed) return;
+			this.closeReview();
 			try { this.materials = parseMaterials(state?.materials); } catch { this.materials = freeMaterials(); }
 			this.passage = state?.passage;
 			this.origin = typeof state?.origin === "string" ? state.origin : "";
@@ -88,10 +91,12 @@ export class TopicLearningView extends ItemView {
 		if (this.closed) return;
 		const incomingContext = entry.subject !== undefined || entry.contextTitle !== undefined || entry.materials !== undefined || entry.origin !== undefined || entry.passage !== undefined;
 		if (!incomingContext && !entry.sessionId && !entry.screen && !entry.route) return;
+		if (this.review?.hasDraft) { new Notice("复习中有尚未核对的作答，请先核对或返回主题首页。"); return; }
 		if (this.busy || this.controller.dirty || this.studyController.hasDrafts) {
 			new Notice(this.busy ? "主题学习正在处理当前任务，请完成或取消后再切换。" : this.controller.dirty ? "请先保存或恢复当前路线修改，再切换主题。" : "请先发送或清空当前学习记录中的问题草稿，再切换主题。");
 			return;
 		}
+		this.closeReview();
 		await this.navigate(async () => {
 			if (entry.sessionId) {
 				await this.openSavedSession(entry.sessionId, entry.screen, entry.route, confirmedRevision, incomingContext ? entry : undefined);
@@ -108,7 +113,11 @@ export class TopicLearningView extends ItemView {
 			this.focusQuestion = this.screen === "home" && incomingContext;
 		});
 	}
-	private get busy(): boolean { return this.opening || this.controller.busy || this.studyController.busy; }
+	private get busy(): boolean { return this.opening || this.controller.busy || this.studyController.busy || !!this.review?.busy; }
+	private closeReview(): void {
+		if (!this.review) return;
+		this.review.dispose(); this.review = undefined; this.contentEl.scrollTop = 0;
+	}
 	private get source() {
 		const file = this.materials.mode === "selected" && this.materials.papers.length === 1 ? parseTopicFileRef(this.materials.papers[0]) : undefined;
 		return { origin: this.origin || file, passage: this.passage };
@@ -182,7 +191,7 @@ export class TopicLearningView extends ItemView {
 		await this.map.open(id, pinned, context?.materials);
 	}
 	async onOpen(): Promise<void> { this.render(); }
-	async onClose(): Promise<void> { this.closed = true; this.controller.dispose(); this.map.dispose(); this.contentEl.empty(); }
+	async onClose(): Promise<void> { this.closed = true; this.closeReview(); this.controller.dispose(); this.map.dispose(); this.contentEl.empty(); }
 	private persist(): void { if (!this.closed) this.app.workspace.requestSaveLayout(); }
 	private button(parent: HTMLElement, text: string, action: string, run: () => void, disabled = false): HTMLButtonElement {
 		const b = parent.createEl("button", { text, attr: { type: "button", "data-topic-action": action } }); b.disabled = disabled; b.onclick = run; return b;
@@ -227,6 +236,7 @@ export class TopicLearningView extends ItemView {
 	}
 	private render(): void {
 		if (this.closed) return;
+		if (this.review) { this.review.render(); return; }
 		this.contentEl.dataset.topicScreen = this.screen;
 		if (this.screen === "map") {
 			this.contentEl.removeClass("rar-topic");
@@ -280,6 +290,14 @@ export class TopicLearningView extends ItemView {
 		const header = home.createDiv("rar-topic-page-heading");
 		setIcon(header.createSpan({ cls: "rar-topic-emblem", attr: { "aria-hidden": "true" } }), "git-branch");
 		header.createEl("h1", { text: "主题学习" });
+		const review = this.button(header, "待复习 " + c.reviewCount + " 题", "review-queue", () => {
+			this.review = new TopicReviewPanel(this.app, this.contentEl, c, this.host, () => {
+				this.closeReview(); this.render();
+			});
+			this.contentEl.scrollTop = 0; this.render();
+		}, this.busy);
+		review.addClass("rar-review-entry");
+		review.title = "汇总所有主题中标记为「仍有疑问」或「还想再看」的问题";
 		const task = this.studyController;
 		if (this.backgroundTopic && this.backgroundTopic === task.topicId) {
 			const banner = home.createDiv("rar-topic-context");

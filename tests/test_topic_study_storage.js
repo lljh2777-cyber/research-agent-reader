@@ -9,6 +9,8 @@ const {TopicLearningService}=loadReading('topic-learning/service.ts');
 const {TopicStudyStore,TOPIC_STUDY_DIRECTORY}=loadReading('topic-learning/study-store.ts');
 const {TopicStudyService}=loadReading('topic-learning/study-service.ts');
 const {TopicStudyExports}=loadReading('topic-learning/export.ts');
+const {TopicWorkspaceController}=loadReading('topic-learning/workspace.ts');
+const {comparisonColumns}=loadReading('topic-learning/comparison.ts');
 const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningService(new TopicSessionStore(io)),store=new TopicStudyStore(io);return{io,topics,store,service:new TopicStudyService(store,topics)}};
 (async()=>{
  if(process.argv[2]==='probe'){
@@ -16,6 +18,19 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
   const h=await f.store.read(expected.session.id,expected.routeDigest);assert.deepEqual(h.study,expected);assert.equal(h.pending.length,1);assert.deepEqual(h.errors,[]);
   assert.equal(h.study.nodes[0].understanding.state,'revisit');const exports=new TopicStudyExports(f.service,f.io),review=await exports.review(expected.session.id,expected.routeDigest,expected.head,'session','');assert.equal(review.existing,'same');assert.match(review.text,/还想再看/);
   const {id,route}=JSON.parse(await fs.readFile(path.join(process.argv[3],'comparison.json'),'utf8'));
+  const catalog=new TopicWorkspaceController(f.topics,()=>{},f.store);
+  await catalog.refresh();
+  assert.equal(catalog.reviewCount,2);
+  const item=catalog.reviewQueue().find(row=>row.state==='question');
+  const reviewed=await f.service.get(item.topicId,item.route);
+  assert.equal(reviewed.session.planOrigin.kind,'selected-papers');
+  assert.equal(reviewed.session.planOrigin.papers[1].abstract,'Saved B');
+  const columns=comparisonColumns(reviewed.nodes[0].attempts[0].evidence);
+  assert.deepEqual(columns.map(c=>c.cells.get('结果')[0].quote),['Result A','Result B']);
+  assert.equal(columns[1].cells.get('结果')[0].number,2);
+  await f.service.mark(item.topicId,item.route,reviewed.head,item.nodeId,'understood');
+  await catalog.refresh(); assert.equal(catalog.reviewCount,1);
+  assert.equal(catalog.reviewQueue()[0].topicId,expected.session.id);
   const restored=await f.service.get(id,route), nodes=restored.nodes;
   assert.equal(nodes.length,12);
   assert.equal(nodes[0].content,'证据 [1]（第 4 页）');
@@ -67,6 +82,19 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
   assert.equal(eventReads,4,'the verified file journal must only read the new request/result pairs');
  }
  await fs.writeFile(path.join(root,'comparison.json'),JSON.stringify({id:otherId,route:otherRoute}),{flag:'wx'});
+ // A paper-based plan, per-paper evidence and the cross-topic queue survive a process boundary together.
+ const paired={mode:'selected',papers:['file:A.md','file:B.md']};
+ const draft=await f.topics.create({topic:'比较',goal:'比较研究设计',background:''},paired),pairId=draft.session.id;
+ const approved=[{index:0,title:'A'},{index:1,title:'B',abstract:'Saved B'}];
+ const plan=await f.topics.plan(pairId,draft.digest,{name:'Mock',model:'outline',complete:async()=>JSON.stringify(confirmed.session.plan)},undefined,undefined,approved);
+ const pairReady=await f.topics.confirmPlan(pairId,plan.digest);
+ const pairService=new TopicStudyService(f.store,f.topics,async(scope,q,signal,query,report)=>{
+  report(scope.papers.map((ref,i)=>({id:ref,title:approved[i].title,status:'included',numbers:[i+1]})));
+  return approved.map(({title})=>({title,source:title+'.md',kind:'论文原文',at:0,section:'Results',text:'Result '+title,digest:'a'.repeat(64)}));
+ });
+ const pairRoute=await pairService.start(pairId,pairReady.digest);
+ const resultHistory=await pairService.generate(pairId,pairRoute,(await pairService.get(pairId,pairRoute)).head,{kind:'next'},compare);
+ await pairService.mark(pairId,pairRoute,resultHistory.study.head,resultHistory.study.nodes[0].id,'question');
  const names=await fs.readdir(folder),snapshot=await Promise.all(names.map(n=>fs.readFile(path.join(folder,n))));
  const result=execFileSync(process.execPath,[__filename,'probe',root],{encoding:'utf8',windowsHide:true});assert(result.includes('STUDY_RESTART_OK'));
  for(let i=0;i<names.length;i++)assert.deepEqual(await fs.readFile(path.join(folder,names[i])),snapshot[i]);

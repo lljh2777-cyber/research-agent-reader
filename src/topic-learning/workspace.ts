@@ -11,15 +11,28 @@ import type { TopicStudy } from "./study";
 export interface TopicDraft { id: string; base: string; intent: TopicIntent; plan?: TopicPlan; }
 export interface PlanPreview { base: string; rows: TopicPlanPreview[]; included: Set<number>; titlesOnly: boolean }
 export type TopicFilter = "all" | "draft" | "question" | "revisit";
-interface Activity { route: string; date: string; stamp?: string; search: string; draft: boolean; question: boolean; revisit: boolean; }
+export interface TopicReviewItem {
+	topicId: string; route: string; nodeId: string; markId: string;
+	topic: string; question: string; parentQuestion?: string; state: "question" | "revisit"; date: string;
+}
+interface Activity { route: string; date: string; stamp?: string; search: string; draft: boolean; question: boolean; revisit: boolean; reviews: TopicReviewItem[] }
 export interface TopicListItem {
 	id: string; title: string; goal: string; updatedAt: string; status: string; scope?: TopicMaterials["mode"];
 	search: string; draft: boolean; activity: Activity[];
 }
 function summarize(study: TopicStudy, date: string): Activity {
 	const terms = new Set<string>();
+	const reviews: TopicReviewItem[] = [];
+	const questions = new Map<string, string>();
 	for (const node of study.nodes) {
 		terms.add(node.question); terms.add(node.title);
+		questions.set(node.id, node.question.split("\n\n参考选段", 1)[0].trim());
+		const mark = node.understanding;
+		if (node.status === "done" && mark && (mark.state === "question" || mark.state === "revisit")) {
+			reviews.push({ topicId: study.session.id, topic: study.session.intent.topic, route: study.routeDigest,
+				nodeId: node.id, markId: mark.commitId, question: questions.get(node.id)!,
+				parentQuestion: node.branchId && node.parentId ? questions.get(node.parentId) : undefined, date: mark.date, state: mark.state });
+		}
 		for (const { evidence } of node.attempts) {
 			if (evidence?.materials.mode === "selected") for (const id of evidence.materials.papers) terms.add(id);
 			for (const row of evidence?.coverage || []) terms.add(row.title);
@@ -28,8 +41,7 @@ function summarize(study: TopicStudy, date: string): Activity {
 	}
 	return { route: study.routeDigest, date, search: [...terms].join("\n").toLowerCase(),
 		draft: study.nodes.some(n => n.status !== "done" && !!n.attempts.slice(-1)[0]?.result?.response),
-		question: study.nodes.some(n => n.understanding?.state === "question"),
-		revisit: study.nodes.some(n => n.understanding?.state === "revisit") };
+		question: reviews.some(r => r.state === "question"), revisit: reviews.some(r => r.state === "revisit"), reviews };
 }
 const recentFirst = (a: TopicListItem, b: TopicListItem) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
 export interface TopicUsage { state: "running" | "returned" | "failed" | "cancelled"; provider: string; model: string; input?: number; output?: number; cachedInput?: number; }
@@ -53,6 +65,13 @@ export class TopicWorkspaceController {
 	private catalog: TopicListItem[] = [];
 	get items(): TopicListItem[] { return this.catalog.slice(0, this.limit); }
 	get total(): number { return this.catalog.length; }
+	get reviewCount(): number {
+		return this.catalog.reduce((sum, item) => item.activity.reduce((count, a) => count + a.reviews.length, sum), 0);
+	}
+	reviewQueue(): TopicReviewItem[] {
+		return this.catalog.flatMap(item => item.activity.flatMap(a => a.reviews))
+			.sort((a,b) => a.date.localeCompare(b.date) || a.markId.localeCompare(b.markId));
+	}
 	limit = 40;
 	phase: "idle" | "loading" | "saving" | "previewing" | "generating" = "idle";
 	preview?: PlanPreview;

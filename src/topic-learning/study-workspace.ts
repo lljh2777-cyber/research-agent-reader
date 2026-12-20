@@ -146,7 +146,11 @@ export class TopicStudyController {
 	async mark(state: TopicUnderstanding): Promise<void> {
 		if (this.busy || this.closed || !this.study || !this.selected) return;
 		const { head } = this.study, id = this.selected.id; this.busy = true; this.message = "正在保存理解标记…"; this.notify();
-		try { await this.service.mark(this.topicId, this.route, head, id, state); await this.reload(); this.message = "已保存用户标记：" + UNDERSTANDING_LABELS[state] + "。这不是事实核验结果。"; }
+		try {
+			const saved = await this.service.mark(this.topicId, this.route, head, id, state);
+			await this.reload(saved);
+			this.message = "已保存用户标记「" + UNDERSTANDING_LABELS[state] + "」。请另外核对事实依据。";
+		}
 		catch (e) { this.message = String(e); try { await this.reload(); } catch { /* Preserve the marking error. */ } }
 		finally { this.busy = false; this.notify(); }
 	}

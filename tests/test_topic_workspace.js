@@ -52,6 +52,19 @@ async function initial(f) { f.c.draft.intent = structuredClone(intent); await f.
       await f.c.refresh();
       for (const filter of ["revisit","question"]) assert.deepEqual(f.c.page("",filter).items.map(item=>item.id),[id]);
       assert.deepEqual(f.c.page("","draft",sessions[4].session.id).items.map(item=>item.id),[sessions[4].session.id]);
+      const reviewBefore = f.c.reviewQueue();
+      assert.equal(reviewBefore.length,2); assert.deepEqual(reviewBefore.map(r=>r.state),["question","revisit"]);
+      assert.equal(reviewBefore[1].parentQuestion, "主题 #0");
+      assert(!JSON.stringify(reviewBefore).includes("正文"));
+      for (const entry of sessions.slice(1,42)) {
+        const key = entry.session.id, digest = await study.start(key,entry.digest);
+        const h = await study.generate(key,digest,(await study.get(key,digest)).head,{kind:"next"},()=>backend(async()=>"# 模拟\n\n正文"));
+        await study.mark(key,digest,h.study.head,h.study.nodes[0].id,"revisit");
+      }
+      await f.c.refresh();
+      assert(!f.c.items.some(item=>item.id===id));
+      assert.equal(f.c.reviewCount,43);
+      assert.deepEqual(f.c.reviewQueue().slice(0,2),reviewBefore,"reviews span all pages");
     } finally { global.Date = RealDate; }
   }
   // Startup is read-only; invalid/partial editor drafts are bounded and restorable.

@@ -6632,6 +6632,22 @@ body.agent-dashboard-mineru-resizing {
 	display: grid; gap: 20px; width: min(100%, 780px); margin-inline: auto;
 }
 .rar-topic-page-heading { display: flex; align-items: center; gap: 10px; }
+.rar-topic-page-heading .rar-review-entry { margin-inline-start: auto; flex-shrink: 0; }
+.rar-topic-review { max-width: 1080px; margin-inline: auto; overflow-wrap: anywhere; }
+.rar-topic-review .rar-topic-status:not(:empty) { margin-block: 14px; padding: 8px 12px; background: var(--background-secondary); border-radius: var(--rar-radius-sm); }
+.rar-topic-review .rar-topic-actions [aria-pressed="true"] { background: var(--rar-accent-subtle); color: var(--rar-accent); box-shadow: inset 0 0 0 1px var(--rar-accent-border); }
+.rar-review-list { display: grid; gap: 8px; margin-block: 16px; }
+.rar-review-list button { flex-direction: column; align-items: start; text-align: start; gap: 5px; padding: 12px; white-space: normal; border: 1px solid var(--rar-border); box-shadow: none; }
+.rar-review-list strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rar-review-columns { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-block: 16px; }
+.rar-review-columns section { border: 1px solid var(--rar-border); border-radius: var(--rar-radius-md); padding: 16px; background: var(--rar-bg-elevated); overflow: auto; max-height: 58vh; }
+.rar-review-columns details { padding-block: 10px; border-top: 1px solid var(--rar-border-subtle); }
+.rar-review-columns summary { cursor: pointer; font-size: var(--font-ui-small); }
+.rar-review-columns blockquote { white-space: pre-wrap; margin: 10px 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--rar-role-quote); line-height: 1.6; }
+@container (max-width: 680px) {
+	.rar-review-columns { grid-template-columns: minmax(0, 1fr); }
+	.rar-topic-page-heading { flex-wrap: wrap; }
+}
 .rar-topic-emblem, .rar-topic-row-icon {
 	display: grid; place-items: center; flex: none; color: var(--rar-accent);
 	background: var(--rar-accent-subtle); border-radius: var(--rar-radius-md);

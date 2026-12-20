@@ -376,6 +376,85 @@ async function paperPlanning() {
 	assert(button("plan-preview").disabled); await view.onClose();
 }
 
+async function crossTopicReview() {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const citation = {source:"A.pdf",page:5,at:15,title:"Paper A",text:"ORIGINAL EVIDENCE",digest:"a".repeat(64),kind:"论文原文"};
+	const study = new TopicStudyService(new TopicStudyStore(storage),topics,async()=>[citation]);
+	const selected = {mode:"selected",papers:["file:A.pdf"]};
+	const a = await topics.createMap("问题甲",selected,{quote:"PRIVATE PASSAGE"});
+	const b = await topics.createMap("问题乙",{mode:"free",papers:[]});
+	const saved = [], opened = [];
+	let generated=0;
+	async function seed(revision, state, answer) {
+		const id = revision.session.id, route = await study.start(id,revision.digest);
+		const initial = await study.get(id,route);
+		const next = await study.generate(id,route,initial.head,{kind:"next"},()=>({name:"mock",model:"mock",complete:async()=>{
+			generated++; return JSON.stringify({title:"OLD TITLE",content:answer});
+		}}));
+		const node = next.study.nodes[0];
+		const marked = await study.mark(id,route,next.study.head,node.id,state);
+		saved.push({id,route,head:marked.study.head,nodeId:node.id});
+	}
+	await seed(a,"question","OLD ALPHA [1]");
+	await seed(b,"revisit","OLD BETA");
+	const edited = structuredClone(a.session.plan); edited.modules[0].question="另一路线问题";
+	const change = await topics.editPlan(a.session.id,a.digest,edited);
+	await seed(await topics.confirmPlan(a.session.id,change.digest),"revisit","OLD OTHER [1]");
+	const app = {workspace:{requestSaveLayout(){}}}, plugin = new Plugin(app);
+	plugin.getTopicStudy = ()=>study; plugin.getTopicLearning = ()=>topics;
+	plugin.getTopicModels=()=>[]; plugin.getTopicDefaultProfileId=()=>"";
+	plugin.openTopicCitation = async item=>opened.push(item);
+	const view = new TopicLearningView({app},plugin), el = view.contentEl;
+	const action = key=>el.querySelector('[data-topic-action="review-'+key+'"]');
+	const click = async key=>{assert(action(key) && !action(key).disabled,key); action(key).click(); await until(()=>!view.busy);};
+	const open = text=>el.all(n=>n.dataset.topicAction==="review-start" && n.textContent.includes(text))[0].click();
+	const input = ()=>el.querySelector('[data-topic-field="review-answer"]');
+	const get = async i=>study.get(saved[i].id,saved[i].route);
+	await view.setState({screen:"home",question:"未提交的首页问题"});
+	assert.equal(action("queue").textContent,"待复习 3 题");
+	assert.equal(new Set(view.controller.reviewQueue().map(r=>r.nodeId)).size,1);
+	assert.doesNotMatch(JSON.stringify(view.controller.reviewQueue()),/OLD ALPHA|PRIVATE PASSAGE/);
+	await click("queue"); assert.equal(el.dataset.topicScreen,"review");
+	await click("filter-question"); assert.doesNotMatch(el.textContent,/问题乙|另一路线问题/);
+	open("问题甲");
+	assert(action("reveal").disabled); assert(!action("understood"));
+	assert.doesNotMatch(el.textContent,/OLD ALPHA|ORIGINAL EVIDENCE|PRIVATE PASSAGE/);
+	input().value="LOCAL ANSWER";input().oninput();
+	assert(!JSON.stringify(view.getState()).includes("LOCAL ANSWER"));
+	await click("list"); await click("filter-question"); open("问题甲"); assert.equal(input().value,"LOCAL ANSWER");
+	await click("reveal"); assert(input().readOnly);
+	assert.match(el.textContent,/OLD ALPHA/); assert.match(el.textContent,/PRIVATE PASSAGE/);
+	assert.match(el.textContent,/第 5 页.*已引用.*ORIGINAL EVIDENCE/);
+	assert.equal((await get(0)).head,saved[0].head);
+	await click("source"); assert.deepEqual(opened,[citation]);
+	await click("understood");
+	assert.equal((await get(0)).nodes[0].understanding.state,"understood");
+	for (const i of [1,2]) assert.equal((await get(i)).head,saved[i].head);
+	assert.equal(view.controller.reviewCount,2);
+	await click("filter-all"); open("问题乙");
+	await click("skip"); assert.match(el.textContent,/OLD BETA.*没有检索到论文原文/s);
+	assert(!action("source")); assert.equal((await get(1)).head,saved[1].head);
+	await click("question"); assert.equal((await get(1)).nodes[0].understanding.state,"question");
+	assert.equal(view.controller.reviewCount,2);
+	open("另一路线问题"); await click("skip"); assert.match(el.textContent,/OLD OTHER/);
+	const other = saved[2];
+	await study.mark(other.id,other.route,other.head,other.nodeId,"question");
+	await click("understood"); assert.match(el.textContent,/已变化/);
+	assert.equal((await get(2)).nodes[0].understanding.state,"question");
+	await click("list"); open("另一路线问题"); await click("skip");
+	assert.match(el.textContent,/标记已变化/); assert.doesNotMatch(el.textContent,/OLD OTHER/);
+	await click("list"); await click("refresh");
+	open("另一路线问题"); await click("skip"); await click("question");
+	assert.equal(generated,3); assert.equal(view.controller.reviewCount,2);
+	await click("exit"); assert.equal(el.dataset.topicScreen,"home");
+	assert.equal(el.querySelector('[data-topic-field="question"]').value,"未提交的首页问题");
+	assert.equal(action("queue").textContent,"待复习 2 题");
+	for (const ref of saved) {
+		const history = await study.store.read(ref.id,ref.route);
+		assert(!JSON.stringify(history.commits).includes("LOCAL ANSWER"));
+	}
+	await view.onClose();
+}
 async function topicScreens(plugin, leaves, topics, opened) {
 	const models = [{ id: "verified-one", name: "Mock One", model: "test-1", webSearch: true, webMode: "tavily" }, { id: "verified-two", name: "Mock Two", model: "test-2" }];
 	plugin.getTopicModels = () => models;
@@ -583,6 +662,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	plugin.settings = { topicAnswerLayout: "inline" };
 	await topicWebSettings();
 	await paperPlanning();
+	await crossTopicReview();
 	await backgroundAndFigures();
 	await fileRefsAndPassages(topics, vault, md);
 	await citationsAndSettings(plugin, opened, md);

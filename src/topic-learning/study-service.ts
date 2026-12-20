@@ -55,16 +55,18 @@ export class TopicStudyService {
 		if (h.errors.length) throw new Error(h.errors.join("；")); if (!h.study) throw new Error("学习记录不存在或尚未提交");
 		if (expected !== undefined && h.study.head !== expected) throw new Error("学习记录已变化，请重新读取"); return h.study;
 	}
-	async mark(topicId: string, route: string, expected: string, nodeId: string, state: TopicUnderstanding): Promise<void> {
+	async mark(topicId: string, route: string, expected: string, nodeId: string, state: TopicUnderstanding): Promise<TopicStudyHistory> {
 		const key = topicId + "/" + route;
 		if (this.closed || this.active.has(key)) throw new Error("正在处理当前学习记录，请稍后标记");
 		const controller = new AbortController(), promise = Promise.resolve().then(async () => {
-			controller.signal.throwIfAborted(); const study = await this.get(topicId, route, expected), node = study.nodes.find(n => n.id === nodeId);
+			controller.signal.throwIfAborted();
+			const history = await this.store.read(topicId, route);
+			const study = this.checkedStudy(history, expected), node = study.nodes.find(n => n.id === nodeId);
 			if (!node || node.status !== "done") throw new Error("请先选择已返回的讲解再标记理解");
-			if ((node.understanding?.state || "unmarked") === state) return;
-			await this.store.append(topicId, route, expected, { type: "understanding", nodeId, answerRequestId: node.attempts.slice(-1)[0]!.requestId, actor: "user", state }, controller.signal);
+			if ((node.understanding?.state || "unmarked") === state) return history;
+			return this.store.appendVerified(topicId, route, expected, { type: "understanding", nodeId, answerRequestId: node.attempts.slice(-1)[0]!.requestId, actor: "user", state }, controller.signal);
 		});
-		this.active.set(key, { controller, promise }); try { await promise; } finally { this.active.delete(key); }
+		this.active.set(key, { controller, promise }); try { return await promise; } finally { this.active.delete(key); }
 	}
 	async generate(topicId: string, route: string, expected: string, action: TopicGenerateAction, makeBackend: () => ReadingBackend, signal?: AbortSignal, scopeOrOptions?: TopicMaterials | TopicGenerateOptions): Promise<TopicStudyHistory> {
 		const key = topicId + "/" + route;
