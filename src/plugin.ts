@@ -3085,7 +3085,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		await this.activateLearningSpace({ kind: "topic", contextTitle: paper?.title ?? `已选 ${papers.length} 篇文献`, origin: paper && paperReadingFiles(paper)[0]?.path, materials: { mode: "selected", papers: refs } });
 	}
 	async previewTopicPapers(materials: TopicMaterials, signal: AbortSignal) {
-		const papers = materials.papers.some(id => !id.startsWith("file:")) ? (await this.inspectPaperLibrary(signal)).papers : [];
+		const { papers } = await this.inspectPaperLibrary(signal);
 		return previewPlanPapers(this.app, papers, materials, signal);
 	}
 	async topicPaperChoices() {

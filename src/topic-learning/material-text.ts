@@ -1,21 +1,27 @@
 import { loadPdfJs, type App } from "obsidian";
 import { readPdfBytes } from "../annotations/native-pdf-excerpt";
-import { PDF_EXCERPT_MAX_PAGES } from "../annotations/pdf-excerpt";
+import { PDF_EXCERPT_MAX_PAGES, pdfPageText, type PdfPageText } from "../annotations/pdf-excerpt";
 import { child, childNodes, localName, parseXml, xmlText, type XmlNode } from "../jats/xml";
 import { bytesDigest } from "../papers/identity";
 import { markdownSections } from "../retrieval/chunks";
 
-interface PdfText { digest: string; pages: string[]; length: number }
+export interface PdfText {
+	digest: string;
+	pages: string[];
+	length: number;
+	anchors: Map<number, Pick<PdfPageText, "text" | "hash">>;
+}
 const caches = new WeakMap<App, Map<string, PdfText>>();
 const CACHE_CHARACTERS = 8_000_000;
 
-export async function topicPdfText(app: App, path: string, signal: AbortSignal, onRead?: (size: number) => void, range: "all" | "first" = "all"): Promise<PdfText> {
+export async function topicPdfText(app: App, path: string, signal: AbortSignal, onRead?: (size: number, digest: string) => void,
+	range: "all" | "first" = "all", anchorPages?: ReadonlySet<number>): Promise<PdfText> {
 	const cache = caches.get(app) || new Map<string, PdfText>();
 	caches.set(app, cache);
 	const bytes = await readPdfBytes(app, path, signal), digest = bytesDigest(bytes);
-	onRead?.(bytes.byteLength);
+	onRead?.(bytes.byteLength, digest);
 	const cached = cache.get(path);
-	if (cached?.digest === digest) {
+	if (cached?.digest === digest && (!anchorPages || [...anchorPages].every(n => cached.anchors.has(n)))) {
 		cache.delete(path);
 		cache.set(path, cached);
 		return cached;
@@ -24,6 +30,7 @@ export async function topicPdfText(app: App, path: string, signal: AbortSignal, 
 	signal.throwIfAborted();
 	const task = js.getDocument({ data: bytes, isEvalSupported: false });
 	const pages: string[] = [];
+	const anchors: PdfText["anchors"] = new Map();
 	let length = 0;
 	try {
 		const pdf = await task.promise;
@@ -31,14 +38,23 @@ export async function topicPdfText(app: App, path: string, signal: AbortSignal, 
 		const last = range === "first" ? 1 : pdf.numPages;
 		for (let page = 1; page <= last; page++) {
 			signal.throwIfAborted();
-			const content = await (await pdf.getPage(page)).getTextContent();
+			const pdfPage = await pdf.getPage(page);
+			const content = await pdfPage.getTextContent();
 			const text = content.items.map((item: { str?: string; hasEOL?: boolean }) => (item.str || "") + (item.hasEOL ? "\n" : " ")).join("");
 			pages.push(text);
 			length += text.length;
+			// Search inserts spaces between items. Native excerpt offsets use the unnormalized text layer.
+			if (anchorPages?.has(page)) {
+				try {
+					const { text, hash } = pdfPageText((await pdfPage.getTextContent({ disableNormalization: true })).items);
+					anchors.set(page, { text, hash });
+					length += text.length;
+				} catch { signal.throwIfAborted(); }
+			}
 		}
 	} finally { await task.destroy(); }
 	signal.throwIfAborted();
-	const result = { digest, pages, length };
+	const result = { digest, pages, length, anchors };
 	// A preview must never seed the full-text cache with just page one.
 	if (range === "all" && length <= CACHE_CHARACTERS) {
 		cache.set(path, result);

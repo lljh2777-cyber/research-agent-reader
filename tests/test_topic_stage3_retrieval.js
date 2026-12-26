@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
 const { loadReading } = require("./reading-test-helpers");
 const { parseEvidence, retrievalSummary } = loadReading("topic-learning/materials.ts");
-const { topicTeachingRequest } = loadReading("topic-learning/teaching.ts");
+const { topicTeachingRequest, prepareTopicTeachingRequest } = loadReading("topic-learning/teaching.ts");
 const { topicRetrievalQuery } = loadReading("topic-learning/retrieval-query.ts");
 const { comparisonColumns, comparisonRows, requestedRows, comparisonStats, mergeComparisons, comparisonGap } = loadReading("topic-learning/comparison.ts");
 const { TopicSessionStore } = loadReading("topic-learning/store.ts");
@@ -55,9 +55,9 @@ function paper(path) {
 	return { title: path, identifiers: {}, objects: [{ kind: "source", id: path, source: { path,
 		format: path.endsWith(".xml") ? "jats" : "markdown", verification: { state: "verified" } } }] };
 }
-function annotation(sourcePath, selectedText, manual, id = "ann-a") {
+function annotation(sourcePath, selectedText, manual, id = "ann-a", overrides = {}) {
 	const meta = { id, selectedText, sourcePath, sourceAnchor: { start: 0, end: selectedText.length, prefix: "", suffix: "" },
-		excerpt: { version: 1, algorithm: "markdown-utf8-sha256", length: selectedText.length, digest: hash(selectedText), contextStart: 0, context: selectedText } };
+		excerpt: { version: 1, algorithm: "markdown-utf8-sha256", length: selectedText.length, digest: hash(selectedText), contextStart: 0, context: selectedText }, ...overrides };
 	return [
 		"<!-- agent-dashboard:annotation-start " + id + " -->",
 		"<!-- agent-dashboard:annotation-meta " + JSON.stringify(meta) + " -->",
@@ -78,7 +78,90 @@ async function annotations() {
 	}
 	const data = { "B.md": "calibration", "B.md.批注.md": annotation("B.md", "protocol", "calibration protocol") };
 	const hits = await search(fixture(data), [paper("B.md")], selected("source:B.md"), "calibration protocol", signal);
-	assert.deepEqual(hits.map(c => c.kind), ["个人批注", "论文原文", "原句摘录"]);
+	assert.deepEqual(hits.map(c => c.kind), ["个人批注", "论文原文"]);
+}
+async function runEvidence(app, library, materials, question) {
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const rev = await topics.createMap(question, materials), id = rev.session.id;
+	const store = new TopicStudyStore(storage);
+	const service = new TopicStudyService(store, topics, (scope, _q, abort, query, report) =>
+		search(app, library, scope, query, abort, undefined, report));
+	const route = await service.start(id, rev.digest);
+	let request;
+	await service.generate(id, route, (await service.get(id, route)).head, { kind: "next" }, () => ({
+		name: "mock", model: "test", complete: async r => { request = r; return "# 讲解\n\n证据 [1]"; },
+	}));
+	const study = await new TopicStudyService(new TopicStudyStore(storage), topics).get(id, route);
+	return { request, evidence: study.nodes[0].attempts[0].evidence, report: topicExportContent(study, "session", "").text };
+}
+async function sourceKinds() {
+	const note = "wiki/concepts/个人总结.md", original = "wiki/verified.md", translated = "paper.zh-CN.md";
+	const app = fixture({ [note]: "研究方法：这是我的假设。", [original]: "研究方法：随机分组。",
+		[translated]: "研究方法：中文译文。", "P.md": "研究方法：抽样。", "custom.md": "研究方法：笔记。", "bad.md": "研究方法：未确认。" });
+	const bad = paper("bad.md"); bad.objects[0].source.verification.state = "invalid";
+	const library = [paper(original), bad, { title: "自建笔记", objects: [{kind:"note",id:"custom.md", title:"笔记"}] }];
+	const materials = selected(...[note, original, translated, "P.md", "custom.md"].map(p => "file:" + p));
+	const q = "逐篇比较研究方法";
+	const all = await search(app, library, vault, q, signal);
+	const { request, evidence, report } = await runEvidence(app, library, materials, q);
+	for (const [path, kind] of [[note, "知识笔记"], [original, "论文原文"], ["custom.md", "知识笔记"], [translated, "中文译文"], ["P.md", "论文原文"]]) {
+		const index = evidence.citations.findIndex(c => c.source === path);
+		assert.equal(evidence.citations[index]?.kind, kind, path);
+		assert.equal(JSON.parse(request.prompt).excerpts[index].kind, kind);
+		if (all.some(c => c.source === path)) assert.equal(all.find(c => c.source === path).kind, kind);
+	}
+	assert.deepEqual(comparisonColumns(evidence).map(c => c.paper.id), ["file:" + original, "file:P.md"]);
+	assert.match(request.system, /匹配了 2\/10/); assert.match(report, /知识笔记 · 个人总结/);
+	const preview = await previewPlanPapers(app, library, selected(...materials.papers,"file:bad.md"), signal);
+	assert.deepEqual(preview.map(p => !!p.paper), [false,true,false,true,false,false]);
+	assert.match(preview[0].note, /知识笔记/); assert.match(preview[2].note, /译文/);
+	assert.deepEqual(await search(app, library, selected("file:bad.md"), q, signal), []);
+	const moved = fixture({"personal.md":"---\ntype: concept\n---\n研究方法：个人理解。"});
+	const one = selected("file:personal.md");
+	assert.equal((await search(moved, [], one, q, signal))[0].kind,"知识笔记");
+	assert.match((await previewPlanPapers(moved, [], one, signal))[0].note,/知识笔记/);
+}
+async function excerptVersions() {
+	const old = "cohort: 120 participants", now = "cohort: 31 participants";
+	const sidecar = [annotation("A.md", old, "cohort notes"), annotation("A.md", now, "", "ann-legacy", { excerpt: undefined, excerptListed: true }),
+		annotation("A.md", old, "", "ann-hidden", { excerptListed: false })].join("\n");
+	const app = fixture({ "A.md": now, "A.md.annotations.md": sidecar, "gone.md.annotations.md": annotation("gone.md", old, "") });
+	const { request, evidence, report } = await runEvidence(app, [paper("A.md"),paper("gone.md")], vault, "cohort participants");
+	assert.match(request.prompt, /31 participants/); assert.doesNotMatch(request.prompt, /120 participants/);
+	assert.match(request.system, /原文已变化 1 条.*无法核验 2 条/);
+	assert.deepEqual(evidence.scan.excludedExcerpts, { changed: 1, unverified: 2 });
+	assert.match(report, /原文已变化 1 条.*无法核验 2 条/);
+	assert.equal(app.vault.getFileByPath("A.md.annotations.md").body, sidecar);
+	const missing = paper("gone.md");
+	missing.objects[0].source.verification.state = "missing";
+	const orphan = await runEvidence(app, [missing], selected("source:gone.md"), "cohort participants");
+	assert.deepEqual(orphan.evidence.scan.excludedExcerpts, {changed:0,unverified:1});
+	assert.equal(JSON.parse(orphan.request.prompt).excerpts,undefined);
+	assert.throws(() => parseEvidence({...evidence, scan:{...evidence.scan, excludedExcerpts:{changed:-1,unverified:0}}}), /统计/);
+	const shifted = annotation("A.md", old, "", "ann-shifted", { excerpt: { version:1,algorithm:"markdown-utf8-sha256",
+		length: old.length + 1, digest: hash("!" + old), contextStart:0, context:old } });
+	const moved = await search(fixture({"A.md":"!" + old,"A.md.annotations.md":shifted}), [], selected("file:A.md"), "participants", signal);
+	assert(!moved.some(c => c.kind === "原句摘录"), "a digest alone cannot verify an anchor");
+	const { pdfPageText, pdfReceipt, pdfExcerptId } = loadReading("annotations/pdf-excerpt.ts");
+	const path = "trial.pdf", bytes = Uint8Array.of(1,2,3), quote = "calibration 2";
+	const receipt = pdfReceipt(bytes, 2, 2, pdfPageText([{str:quote}]), 0, quote.length);
+	const id = pdfExcerptId(path, receipt, 0, quote.length);
+	const pdf = fixture({ [path]:bytes, [path+".annotations.md"]:annotation(path,quote,"",id,{excerpt:undefined,pdfExcerpt:receipt}) });
+	const run = () => runEvidence(pdf, [], selected("file:" + path), "calibration");
+	const good = await run();
+	assert(good.evidence.citations.some(c => c.kind === "原句摘录")); assert.equal(good.evidence.scan.pdfReads, 1);
+	const otherLayer = pdfReceipt(bytes, 2, 2, pdfPageText([{str:"calibration "},{str:"2"}]), 0, quote.length);
+	const otherId = pdfExcerptId(path, otherLayer, 0, quote.length);
+	const pdfSidecar = pdf.vault.getFileByPath(path+".annotations.md"), originalSidecar = pdfSidecar.body;
+	pdfSidecar.body = annotation(path, quote, "", otherId, {excerpt:undefined,pdfExcerpt:otherLayer});
+	const unverified = await run();
+	assert.equal(unverified.evidence.scan.excludedExcerpts.unverified, 1);
+	assert(!unverified.evidence.citations.some(c => c.kind === "原句摘录"));
+	pdfSidecar.body = originalSidecar;
+	pdf.vault.getFileByPath(path).body = Uint8Array.of(3,2,1);
+	const replaced = await run();
+	assert(!replaced.evidence.citations.some(c => c.kind === "原句摘录"));
+	assert.equal(replaced.evidence.scan.excludedExcerpts.changed, 1);
 }
 async function passagesAndQuotas() {
 	const xml = "<article><front><p>calibration hidden</p></front><body><sec><title>Analysis</title><p>We measured <italic>calibration</italic> &amp; accuracy.</p></sec></body></article>";
@@ -134,7 +217,45 @@ async function passagesAndQuotas() {
 	assert.equal(prompt.excerpts.length, 16); assert.equal(prompt.excerpts.at(-1).number, 16);
 	assert(prompt.excerpts[0].section); assert.equal(prompt.context.length, 9); assert.equal(prompt.question, spec.question);
 }
+function sentRanges() {
+	const nodes = Array.from({length:9}, (_,i) => ({ id:String(i), parentId:i ? String(i-1) : null, branchId:i ? "b" : null,
+		question:"q".repeat(1300), content:'"'.repeat(2200) }));
+	const plan = { modules:Array.from({length:12}, (_,i)=>({id:"unit-"+i, title:"课".repeat(125),
+		question:"q".repeat(495), objective:"o".repeat(990), prerequisites:[]})) };
+	const study = { nodes, session:{ intent:{topic:"课程",goal:"学".repeat(1995),background:"基".repeat(1995)}, plan } };
+	const citations = Array.from({length:16}, (_,i)=>({kind:"论文原文",source:"p"+i+".md",title:"t".repeat(200),at:42,
+		digest:"0".repeat(64),section:"s".repeat(161)+" / Results",text:"方法：抽样。"+"🐳".repeat(517)+"。本研究的局限是抽样范围小。"}));
+	const materials = selected(...citations.map(c=>"file:"+c.source));
+	const coverage = materials.papers.map((id,i)=>({id,title:id,status:"included",numbers:[i+1],comparison:{checks:{},local:[]}}));
+	const evidence = { materials, citations, coverage };
+	const previous = structuredClone(evidence);
+	for (const dimension of ["局限","方法"]) {
+		const spec = {parentId:"8",branchId:"b",question:"逐篇比较"+dimension+"，"+"q".repeat(1250)};
+		const { request, sent } = prepareTopicTeachingRequest(study,spec,signal,undefined,evidence);
+		assert(request.prompt.length <= 64000);
+		const payload = JSON.parse(request.prompt);
+		for (const [i, row] of payload.excerpts.entries()) {
+			const c = citations[i], range = sent[i];
+			assert.equal(row.text,(range.start ? "…" : "") + c.text.slice(range.start,range.end) + (range.end < c.text.length ? "…" : ""));
+			assert.equal(row.section,c.section.slice(0,range.sectionEnd)+"…");
+			assert.equal(row.title,c.title.slice(0,range.titleEnd)+"…");
+			assert(!row.text.includes("\ufffd")); assert(!/[\uD800-\uDFFF]/u.test(row.text));
+			assert(row.text.includes(dimension)); assert(!row.text.includes(dimension === "方法" ? "局限" : "方法"));
+		}
+		const saved = parseEvidence(JSON.parse(JSON.stringify({...evidence,sent})));
+		const columns = comparisonColumns(saved);
+		assert.deepEqual(comparisonStats(columns), {papers:16,covered:16,total:80,sent:16,filled:48,unknown:0});
+		assert.match(request.system,/匹配了 16\/80/);
+		assert.equal(columns[0].cells.get(dimension)[0].delivery,"sent");
+		assert.equal(columns[0].cells.get("结果")[0].delivery,"local", "the heading providing the cue was clipped");
+		assert.equal(columns[0].cells.get("结果")[0].cite.at,42);
+		for (const bad of [sent.slice(1), [{...sent[0],end:1357},...sent.slice(1)], [{...sent[0],start:-1},...sent.slice(1)]])
+			assert.throws(()=>parseEvidence({...saved,sent:bad}),/发送范围/);
+	}
+	assert.deepEqual(evidence,previous);
+}
 async function comparison() {
+	sentRanges();
 	await comparisonCoverage();
 	const a = "# Objectives\nWhy choose A?\n# Sample\nWe enrolled 53 volunteers.\n# Methods\n" +
 		Array.from({length:25}, (_,i)=>"We used methods " + i + ".").join("\n\n") +
@@ -178,9 +299,12 @@ async function comparisonCoverage() {
 	}
 	const evidence=await retrieve(question);
 	assert.equal(evidence.citations.length,16);
-	const cols=comparisonColumns(evidence);
+	const oldColumns=comparisonColumns(evidence);
+	assert.equal(comparisonStats(oldColumns).sent,0);
+	assert.equal(comparisonStats(oldColumns).unknown,16);
+	const cols=comparisonColumns({...evidence,sent:evidence.citations.map(c=>({start:0,end:c.text.length,titleEnd:c.title.length,sectionEnd:c.section.length}))});
 	assert.deepEqual(cols.map(c=>c.cells.size),Array(8).fill(5));
-	assert.deepEqual(comparisonStats(cols),{papers:8,covered:8,total:40,sent:16,filled:40});
+	assert.deepEqual(comparisonStats(cols),{papers:8,covered:8,total:40,sent:16,filled:40,unknown:0});
 	const local=evidence.coverage.flatMap(r=>r.comparison.local);
 	assert.equal(local.length,24);
 	for(const c of local) {
@@ -200,7 +324,9 @@ async function comparisonCoverage() {
 	assert(local.every(c=>!request.prompt.includes(c.text)));
 	assert.match(request.system,/16\/40/);
 	const reopened=await new TopicStudyService(new TopicStudyStore(storage),topics).get(id,route);
-	assert.deepEqual(reopened.nodes[0].attempts[0].evidence,evidence);
+	const saved = reopened.nodes[0].attempts[0].evidence;
+	assert.deepEqual(saved,{...evidence,sent:saved.sent});
+	assert.equal(comparisonStats(comparisonColumns(saved)).sent,16);
 	assert.match(topicExportContent(result.study,"session","").text,/16\/40.*40\/40/);
 	const invalid=structuredClone(evidence);invalid.coverage[0].comparison.local[0].kind="个人批注";
 	assert.throws(()=>parseEvidence(invalid),/比较/);
@@ -420,6 +546,6 @@ async function fallback() {
 	assert.equal(requests.length, 2);
 }
 (async () => {
-	await annotations(); await passagesAndQuotas(); await comparison(); await planOutlines(); await pdfCache(); await knowledge(); await fallback(); await excludeGeneratedLearning();
+	await sourceKinds(); await annotations(); await passagesAndQuotas(); await planOutlines(); await pdfCache(); await excerptVersions(); await comparison(); await knowledge(); await fallback(); await excludeGeneratedLearning();
 	console.log("TOPIC_STAGE3_RETRIEVAL_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

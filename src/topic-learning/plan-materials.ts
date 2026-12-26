@@ -8,6 +8,7 @@ import { MineruPackageLoader } from "../mineru/package-loader";
 import { markdownSections, retrievalPassageText } from "../retrieval/chunks";
 import { isAnnotationFile } from "../runtime/library-directories";
 import { topicPdfText } from "./material-text";
+import { topicFileResolver } from "./material-kind";
 import { paperRefs, parseMaterials, parseTopicFileRef, type TopicMaterials } from "./materials";
 import type { TopicPlanPaper, TopicPlanPreview } from "./types";
 
@@ -18,7 +19,7 @@ function labeledAbstract(raw: string): string {
 	return snippet.split(/\n\s*(?:\n|(?:\d+\.?\s*)?(?:introduction\b|引言|前言|背景))|\bkey\s*words?\b|关键词/i, 1)[0];
 }
 
-async function readOutline(app: App, path: string, signal: AbortSignal, mineru: boolean) {
+async function readOutline(app: App, path: string, signal: AbortSignal, mineru: boolean, resolve: ReturnType<typeof topicFileResolver>) {
 	if (isAnnotationFile(app, path) || isLearningRecord(path)) throw new Error("非论文资料");
 	if (/\.pdf$/i.test(path)) {
 		const { pages } = await topicPdfText(app, path, signal, undefined, "first");
@@ -38,6 +39,7 @@ async function readOutline(app: App, path: string, signal: AbortSignal, mineru: 
 	}
 	const metadata = file && app.metadataCache?.getFileCache?.(file)?.frontmatter;
 	if (!/\.md$/i.test(path) || isLearningRecord(path, metadata?.type, raw)) throw new Error("非论文资料");
+	if (resolve(path, raw)?.kind !== "论文原文") return;
 	const text = maskLearningBlocks(raw), sections: string[] = [];
 	const parts = markdownSections(text);
 	const title = typeof metadata?.title === "string" ? metadata.title : /^#[ \t]+([^\r\n]+)/m.exec(text)?.[1] || "";
@@ -56,6 +58,7 @@ export async function previewPlanPapers(app: App, library: LibraryPaper[], scope
 	const materials = parseMaterials(scope);
 	if (materials.mode !== "selected" || !materials.papers.length) throw new Error("请先选择文献");
 	const previews: TopicPlanPreview[] = [];
+	const resolve = topicFileResolver(app, library);
 	for (const [index, ref] of materials.papers.entries()) {
 		signal.throwIfAborted();
 		const temporary = parseTopicFileRef(ref);
@@ -73,9 +76,15 @@ export async function previewPlanPapers(app: App, library: LibraryPaper[], scope
 				: { note: "未找到可确认的原文或书目，已排除" });
 			continue;
 		}
+		const file = resolve(path);
+		if (file?.kind !== "论文原文") {
+			previews.push({ note: (file?.kind || "无法确认原文") + "，已排除" });
+			continue;
+		}
 		try {
-			const outline = await readOutline(app, path, signal, source?.format === "mineru");
+			const outline = await readOutline(app, path, signal, !!file.mineru, resolve);
 			signal.throwIfAborted();
+			if (!outline) { previews.push({ note: "知识笔记，已排除" }); continue; }
 			title ||= clip(outline.title, 300);
 			const fallback = !title;
 			title ||= clip(path.split("/").pop()!.replace(/\.[^.]+$/, ""), 300);

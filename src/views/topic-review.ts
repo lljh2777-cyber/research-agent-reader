@@ -1,6 +1,9 @@
 import { Component, MarkdownRenderer, type App } from "obsidian";
 import { assessmentPassage, isAssessment, isFeedback, UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "../topic-learning/study";
 import { citationUsage, topicAnswerMarkdown, topicAnswerWeb } from "../topic-learning/teaching";
+import { comparisonColumns, comparisonSummary } from "../topic-learning/comparison";
+import { excerptWarning } from "../topic-learning/materials";
+import { renderTopicCitation } from "./topic-citation";
 import type { TopicReviewItem, TopicWorkspaceController } from "../topic-learning/workspace";
 import type { TopicStudyHost } from "./topic-study";
 
@@ -175,6 +178,11 @@ export class TopicReviewPanel {
 		const passage = node.question.indexOf("\n\n参考选段");
 		if (passage >= 0) sources.createEl("blockquote", { text: node.question.slice(passage + 2) });
 		if (citations.length || usage.invalid.size) sources.createEl("p", { text: usage.summary, cls: "rar-topic-muted" });
+		const warning = excerptWarning(evidence?.scan);
+		if (warning) sources.createEl("p", { text: warning, cls: "rar-topic-warning" });
+		if (evidence?.coverage?.some(row => row.comparison && !row.supplement)) {
+			sources.createEl("p", { text: comparisonSummary(comparisonColumns(evidence)), cls: "rar-topic-muted" });
+		}
 		const original = citations.findIndex(c => c.kind === "论文原文");
 		const quotedOriginal = citations.some((c, i) => c.kind === "论文原文" && usage.used.has(i + 1));
 		if (original < 0) sources.createEl("p", { text: "本轮没有检索到论文原文片段。旧解释未经独立核验。", cls: "rar-topic-muted" });
@@ -183,7 +191,7 @@ export class TopicReviewPanel {
 			const detail = sources.createEl("details");
 			detail.open = used || !quotedOriginal && i === original;
 			detail.createEl("summary", { text: ["[" + (i + 1) + "] " + cite.kind, cite.title, cite.section, cite.page && "第 " + cite.page + " 页", used ? "已引用" : "未引用"].filter(Boolean).join(" · ") });
-			detail.createEl("blockquote", { text: cite.text });
+			renderTopicCitation(detail, cite, evidence?.sent?.[i]);
 			const error = detail.createDiv("rar-topic-muted");
 			this.button(detail, cite.kind === "论文原文" ? "打开原文" : "打开出处", "source", () => {
 				void this.host.openTopicCitation(cite).catch(e => error.setText(String(e)));

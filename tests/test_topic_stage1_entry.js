@@ -394,6 +394,7 @@ async function paperPlanning() {
 	]);
 	const app = {workspace:{requestSaveLayout(){}}, vault:{getFileByPath:path=> data.has(path) ? new TFile(path) : null, cachedRead:async f=>data.get(f.path)}};
 	const plugin = new Plugin(app), study = new TopicStudyService(new TopicStudyStore(storage), topics), requests=[];
+	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => study;
 	plugin.getTopicModels = () => [{id:"verified", name:"mock", model:"mock"}]; plugin.getTopicDefaultProfileId = () => "verified";
 	plugin.createTopicBackend = () => ({name:"mock",model:"mock",complete:async req=>{requests.push(req); return JSON.stringify(plan);}});

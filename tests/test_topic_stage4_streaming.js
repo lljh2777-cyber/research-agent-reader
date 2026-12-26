@@ -481,7 +481,8 @@ async function testAnswerSources() {
 	const hits = selected.papers.slice(0,16).map(source => ({ source, title: source, kind: "论文原文", digest: "a".repeat(64), at: 0, text: "https://example.org/local" }));
 	Object.assign(hits[3], {section:"Results", page:19, text:"https://example.org/local\nA was faster."});
 	const service = new TopicStudyService(new TopicStudyStore(storage), topics, async (scope, q, signal, query, report) => {
-		report(scope.papers.map((id,i) => ({id, title: id.slice(5), numbers: i < 16 ? [i+1] : [], status: i < 16 ? "included" : "limit"})));
+		report(scope.papers.map((id,i) => ({id, title: id.slice(5), numbers: i < 16 ? [i+1] : [], status: i < 16 ? "included" : "limit"})),
+			{files:22,pdfReads:0,pdfBytes:0,excludedExcerpts:{changed:1,unverified:2}});
 		return hits;
 	});
 	const created = await topics.createMap("逐篇比较", selected);
@@ -506,6 +507,7 @@ async function testAnswerSources() {
 	const panel = new TopicStudyPanel({workspace:{requestSaveLayout(){}}},root,host,{source:()=>({})});
 	await panel.open(id,route,selected); panel.revealNode(rootNode.id);
 	assert.match(root.textContent,/已选 20 篇，本轮覆盖 16 篇/);
+	assert.match(root.textContent,/原文已变化 1 条.*无法核验 2 条/);
 	assert.match(root.textContent,/已检索但未引用/); assert.match(root.textContent,/正文引用 0 条/);
 	const table = root.byClass("rar-paper-comparison");
 	assert.equal(table.tree.filter(el=>el.tag==="tr").length,6);
@@ -528,6 +530,24 @@ async function testAnswerSources() {
 	assert.deepEqual(panel.materials.papers,selected.papers.slice(0,16));
 	assert.equal((await service.get(id,route)).head,study.head);
 	panel.dispose();
+	const { TopicReviewPanel } = loadReading("views/topic-review.ts", { obsidian });
+	const snapshot = structuredClone(study), saved = snapshot.nodes[0].attempts[0].evidence;
+	saved.coverage[3].comparison = { checks: { "结果":"scanned" }, local:[] };
+	saved.sent[3].end = hits[3].text.indexOf("faster");
+	const reviewSources = () => {
+		const sources = new MockElement(doc,"div");
+		new TopicReviewPanel({},sources,{},host,()=>{}).renderSources(sources,snapshot,snapshot.nodes[0],"资料");
+		return sources.textContent;
+	};
+	const exported = () => topicExportContent(snapshot,"session","").text;
+	for (const text of [reviewSources(),exported()]) {
+		assert.match(text,/原文已变化 1 条.*无法核验 2 条/);
+		assert.match(text,/原文覆盖 0\/100.*含本地补查 1\/100/);
+		assert.match(text,/正文仅发送第 1–/);
+	}
+	assert.match(exported(),/结果依据未完整发送/);
+	saved.sent = undefined;
+	for (const text of [reviewSources(),exported()]) assert.match(text,/旧记录未保存发送范围，1 格无法确认/);
 	const ask = {kind:"ask", parentId:rootNode.id, newBranch:true, question:"再核对"};
 	const tavily = () => ({name:"mock", model:"mock", images:true,topicStreaming:true,
 		webSearch:()=>({kind:"tavily",search:async()=>[{url:"https://example.org/web",title:"Web",content:"extra"}]}),
@@ -550,7 +570,7 @@ function testMergedTable() {
 	const a=hit("A.pdf","Methods","Trial A",3), b=hit("A.pdf","Results","Value A",4), c=hit("B.pdf","Results","Value B",8);
 	const local=hit("A.pdf","Sample","Volunteers A",5);
 	const scope=hits=>({mode:"selected",papers:hits.map(c=>"file:"+c.source)});
-	const evidence=hits=>({materials:scope(hits),citations:hits,coverage:hits.map((c,i)=>({
+	const evidence=hits=>({materials:scope(hits),citations:hits,sent:hits.map(c=>({start:0,end:c.text.length,titleEnd:c.title.length,sectionEnd:c.section.length})),coverage:hits.map((c,i)=>({
 		id:"file:"+c.source,title:c.title,status:"included",numbers:[i+1],comparison:{checks:{},local:[]}
 	}))});
 	const first=evidence([a]),second=evidence([b,c]);
@@ -570,6 +590,16 @@ function testMergedTable() {
 	for(const [i,source] of [local,a,b,c].entries()){buttons[i].click();assert.equal(opened,source);}
 	toggle.checked=false;toggle.onchange();
 	assert(!root.textContent.includes("Trial A"));assert.equal(root.tree.filter(n=>n.tag==="td").length,10);
+	const clipped = evidence([a]);
+	clipped.sent[0].end=4;
+	const details=new MockElement(doc,"div"), batches=[];
+	renderTopicComparison(details,[],nodes[0],clipped,new Set([1]),()=>{},(ids,q)=>batches.push([ids,q]),false);
+	assert.match(details.textContent,/仅本地.*未完整发送/);
+	details.tree.find(el=>el.attrs["data-study-action"]==="compare-batch" && el.textContent.includes("补查方法")).click();
+	assert.deepEqual(batches[0][0],["file:A.pdf"]);
+	const legacy = new MockElement(doc,"div");
+	renderTopicComparison(legacy,[],nodes[0],{...first,sent:undefined},new Set([1]),()=>{},undefined,false);
+	assert.match(legacy.textContent,/发送范围.*无法确认/);
 }
 
 async function testCodexStreamingOpenAIAndPersistence() {

@@ -2,8 +2,8 @@ import type { ReadingBackendRequest, ReadingImage } from "../reading/types";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { finishReadingWeb, readingWebInstruction } from "../reading/web";
 import { topicObject } from "./contracts";
-import { comparisonColumns, comparisonStats } from "./comparison";
-import type { TopicCoverage, TopicEvidence, TopicWebEvidence } from "./materials";
+import { comparisonColumns, comparisonStats, matchingPassages, requestedRows, type ComparisonRow } from "./comparison";
+import { excerptWarning, type TopicCitation, type TopicCoverage, type TopicEvidence, type TopicSentRange, type TopicWebEvidence } from "./materials";
 import { isAssessment, isFeedback, studyContext, type TopicNodeSpec, type TopicStudy, type TopicStudyNode } from "./study";
 import { STUDY_PROMPT_VERSION, topicTeachingRules, type TopicTeachingPromptVersion } from "./teaching-rules";
 
@@ -18,18 +18,52 @@ export interface TopicTeachingOptions {
 }
 const MARKDOWN_FORMAT_RULE = "用中文直接输出 Markdown：第一行写 `# 短标题`（简明对准当前问题），空一行后直接写 Markdown 正文，不要使用 JSON 或外层代码块包裹。";
 
-export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, signal: AbortSignal, version: TopicTeachingPromptVersion = STUDY_PROMPT_VERSION, evidence?: TopicEvidence, options?: TopicTeachingOptions): ReadingBackendRequest {
+const prefixEnd = (text: string, size: number) => text.length <= size ? text.length : size - Number(/[\uD800-\uDBFF]/.test(text[size - 1]));
+const clip = (text: string, size: number) => text.length > size ? text.slice(0, prefixEnd(text, size)) + "…" : text;
+
+/** Keep a contiguous window containing as many complete requested sentences as possible. */
+function sentRange(c: TopicCitation, rows: ComparisonRow[], budget?: number): TopicSentRange {
+	const length = budget ?? c.text.length;
+	let start = 0;
+	if (rows.length && c.text.length > length) {
+		const matches = matchingPassages(c).filter(m => rows.includes(m.name) && m.quote.length <= length);
+		let best = 0;
+		for (const at of [0, ...matches.map(m => Math.max(0, m.end - length))]) {
+			const count = matches.filter(m => m.start >= at && m.end <= at + length).length;
+			if (count > best) { start = at; best = count; }
+		}
+	}
+	const end = prefixEnd(c.text, start + length);
+	if (start && /[\uDC00-\uDFFF]/.test(c.text[start])) start++;
+	return { start, end, titleEnd: prefixEnd(c.title, budget ? 160 : c.title.length),
+		sectionEnd: prefixEnd(c.section || "", budget ? 160 : c.section?.length || 0) };
+}
+
+export function topicTeachingRequest(...args: Parameters<typeof prepareTopicTeachingRequest>): ReadingBackendRequest {
+	return prepareTopicTeachingRequest(...args).request;
+}
+
+export function prepareTopicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, signal: AbortSignal, version: TopicTeachingPromptVersion = STUDY_PROMPT_VERSION, evidence?: TopicEvidence, options?: TopicTeachingOptions): { request: ReadingBackendRequest; sent?: TopicSentRange[] } {
 	const context = studyContext(study, spec.parentId);
 	const grounded = evidence && evidence.materials.mode !== "free" && evidence.citations.length > 0;
-	const excerpts = grounded ? evidence.citations.map(({ kind, title, page, section, text }, index) => ({
-		number: index + 1, kind, title, page, section, text,
-	})) : undefined;
+	const rows = requestedRows(spec.question);
+	let sent: TopicSentRange[] | undefined;
+	const excerpts = (budget?: number) => {
+		if (!grounded) return;
+		const ranges = evidence.citations.map(c => sentRange(c, rows, budget));
+		sent = ranges;
+		return evidence.citations.map(({ kind, title, page, section, text }, index) => {
+			const { start, end, titleEnd, sectionEnd } = ranges[index];
+			return { number: index + 1, kind, title: clip(title, titleEnd), page, section: section && clip(section, sectionEnd),
+				text: (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "") };
+		});
+	};
 	const webEvidence = options?.web?.mode === "tavily" && options.web.sources.length
 		? options.web.sources.map((s, index) => ({ id: "W" + (index + 1), title: s.title, url: s.url, content: s.content }))
 		: undefined;
 	const continueFrom = options?.continueFrom?.trim();
 	const payload = {
-		excerpts,
+		excerpts: excerpts(),
 		...(webEvidence ? { webEvidence } : {}),
 		...(continueFrom ? { partialDraft: continueFrom.slice(0, 18000) } : {}),
 		action: spec.branchId ? "回答主题追问" : "讲解当前主线单元",
@@ -42,13 +76,12 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 	};
 	let prompt = JSON.stringify(payload);
 	// Measure serialized JSON (including escaping). Keep every ancestor ID and citation number.
-	const clip = (text: string, size: number) => text.length > size ? text.slice(0, size).replace(/[\uD800-\uDBFF]$/, "") + "…" : text;
 	for (const size of [8000, 4000, 2000, 1000, 500, 250, 125]) {
 		if (prompt.length <= 64000) break;
 		prompt = JSON.stringify({ ...payload,
 			...(continueFrom ? { partialDraft: clip(continueFrom, Math.max(1000, size * 2)) } : {}),
 			context: payload.context.map(c => ({ id: c.id, question: clip(c.question, size), answer: clip(c.answer, size) })),
-			excerpts: excerpts?.map(c => ({ ...c, title: clip(c.title, 160), section: c.section && clip(c.section, 160), text: clip(c.text, size * 2) })),
+			excerpts: excerpts(size * 2),
 			plan: size >= 1000 ? payload.plan : { ...payload.plan, modules: payload.plan?.modules.map(m => ({ ...m, objective: clip(m.objective, size), question: clip(m.question, size) })) },
 		});
 	}
@@ -70,13 +103,19 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 	} else if (isFeedback(spec, study.nodes.find(n => n.id === spec.parentId))) {
 		system += "\n本轮 question 是学习者的作答。请对照上一轮出的题和选段给出反馈，指出依据与需要修正的部分，不代替用户标记理解状态。";
 	}
-	if (evidence?.coverage?.some(row => !row.numbers.length)) {
-		const count = evidence.coverage.filter(row => row.numbers.length).length;
-		system += "\n已选 " + evidence.coverage.length + " 篇，本轮片段覆盖 " + count + " 篇。仅比较有证据的文献，说明缺口，不推测其余论文的内容。";
+	const warning = excerptWarning(evidence?.scan);
+	if (warning) system += "\n" + warning + "不要据此推断摘录内容。";
+	const papers = evidence?.coverage?.filter(row => !row.supplement);
+	if (papers && papers.length !== evidence?.coverage?.length) {
+		system += "\n知识笔记和中文译文仅作参考，不计入逐篇比较的论文原文。";
+	}
+	if (papers?.some(row => !row.numbers.length)) {
+		const count = papers.filter(row => row.numbers.length).length;
+		system += "\n已选 " + papers.length + " 篇，本轮片段覆盖 " + count + " 篇。仅比较有证据的文献，说明缺口，不推测其余论文的内容。";
 	}
 	if (evidence?.coverage?.some(row => row.comparison)) {
-		const { sent, total } = comparisonStats(comparisonColumns(evidence));
-		system += "\n本轮提供的论文原文按研究问题、样本、方法、结果和局限匹配了 " + sent + "/" + total
+		const stats = comparisonStats(comparisonColumns({ ...evidence, sent }));
+		if (stats.total) system += "\n本轮提供的论文原文按研究问题、样本、方法、结果和局限匹配了 " + stats.sent + "/" + stats.total
 			+ " 个比较项。只比较本轮片段支持的内容，缺少依据的项目明确标为本轮证据不足，不推断原文未报告。";
 	}
 	if (options?.images?.length) system += "\n已附带用户提供的图像，仅结合图像实际可见信息分析；不清晰或未显示处如实说明，不臆测细节。";
@@ -89,7 +128,7 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 		system += "\n" + readingWebInstruction(options.web);
 	}
 	if (continueFrom) system += "\npartialDraft 是上一轮因长度截断保留的草稿前缀；请输出完整连贯讲解，沿草稿自然续写并补全结尾，不要丢失前文引用编号。";
-	return {
+	const request: ReadingBackendRequest = {
 		system,
 		prompt,
 		...(streamingMarkdown ? { rejectTruncated: true } : { schema: TOPIC_TEACHING_SCHEMA }),
@@ -98,12 +137,16 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 		signal,
 		maxTokens: 5000,
 	};
+	return { request, sent };
 }
 
 /** Native answers may copy a URL already supplied by an excerpt, the question or a prior turn. */
 export function checkedTopicWeb(study: TopicStudy, spec: TopicNodeSpec, evidence: TopicEvidence, content: string): TopicWebEvidence {
 	const ids = new Set(studyContext(study, spec.parentId).ids);
-	const supplied = [spec.question, study.session.intent.goal, ...evidence.citations.map(c => c.text),
+	const supplied = [spec.question, study.session.intent.goal, ...evidence.citations.map((c, i) => {
+		const range = evidence.sent?.[i];
+		return range ? c.text.slice(range.start, range.end) : c.text;
+	}),
 		...study.nodes.filter(n => ids.has(n.id)).flatMap(n => [n.question, n.content])];
 	return finishReadingWeb(evidence.web!, content, supplied);
 }

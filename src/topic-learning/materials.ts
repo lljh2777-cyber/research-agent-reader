@@ -11,6 +11,7 @@ export interface TopicWebEvidence { mode: "native" | "tavily"; query: string; so
 export interface TopicCoverage {
 	id: string;
 	title: string;
+	supplement?: "知识笔记" | "中文译文";
 	status: "included" | "miss" | "failed" | "limit";
 	numbers: number[];
 	/** These local-only passages never receive a model citation number. */
@@ -19,10 +20,25 @@ export interface TopicCoverage {
 		local: TopicCitation[];
 	};
 }
-export interface TopicScan { files: number; pdfReads: number; pdfBytes: number }
+export interface TopicScan {
+	files: number;
+	pdfReads: number;
+	pdfBytes: number;
+	excludedExcerpts?: { changed: number; unverified: number };
+}
+export function excerptWarning(scan?: TopicScan): string {
+	const counts = scan?.excludedExcerpts;
+	if (!counts) return "";
+	const reason = [counts.changed && "原文已变化 " + counts.changed + " 条", counts.unverified && "无法核验 " + counts.unverified + " 条"].filter(Boolean);
+	return reason.length ? "本轮已跳过历史摘录（" + reason.join("，") + "），原记录已保留。" : "";
+}
+/** Half-open UTF-16 offsets into the saved citation. Synthetic ellipses are never evidence. */
+export interface TopicSentRange { start: number; end: number; titleEnd: number; sectionEnd: number }
 export interface TopicEvidence {
 	materials: TopicMaterials;
 	citations: TopicCitation[];
+	/** In citation number order. Absent on older requests. */
+	sent?: TopicSentRange[];
 	coverage?: TopicCoverage[];
 	scan?: TopicScan;
 	images?: TopicImageReceipt[];
@@ -53,6 +69,15 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 	const v = raw as TopicEvidence, materials = parseMaterials(v?.materials);
 	if (!Array.isArray(v.citations) || v.citations.length > TOPIC_CITATION_LIMIT) throw new Error("来源数量无效");
 	validateCitations(v.citations);
+	if (v.sent !== undefined) {
+		if (!Array.isArray(v.sent) || v.sent.length !== v.citations.length) throw new Error("片段发送范围数量无效");
+		for (const [i, range] of v.sent.entries()) {
+			const c = v.citations[i];
+			if (!range || ![range.start, range.end, range.titleEnd, range.sectionEnd].every(n => Number.isSafeInteger(n) && n >= 0)
+				|| range.start > range.end || (c.text.length > 0 && range.start === range.end) || range.end > c.text.length || range.titleEnd > c.title.length
+				|| range.sectionEnd > (c.section?.length ?? 0)) throw new Error("片段发送范围无效");
+		}
+	}
 	let images: TopicImageReceipt[] | undefined;
 	if (v.images !== undefined) {
 		if (!Array.isArray(v.images) || v.images.length > 4) throw new Error("附图回执数量无效");
@@ -66,6 +91,7 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 		if (materials.mode !== "selected" || !Array.isArray(v.coverage) || v.coverage.length !== materials.papers.length) throw new Error("逐篇覆盖记录无效");
 		for (const [i, entry] of v.coverage.entries()) {
 			if (!entry || entry.id !== materials.papers[i] || typeof entry.title !== "string" || entry.title.length > 500
+				|| (entry.supplement !== undefined && entry.supplement !== "知识笔记" && entry.supplement !== "中文译文")
 				|| !["included","miss","failed","limit"].includes(entry.status) || !Array.isArray(entry.numbers)
 				|| entry.numbers.length > v.citations.length || Boolean(entry.numbers.length) !== (entry.status === "included")
 				|| entry.numbers.some(n => !Number.isInteger(n) || n < 1 || n > v.citations.length)) throw new Error("逐篇覆盖记录无效");
@@ -81,8 +107,11 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 	}
 	if (v.scan !== undefined && (!v.scan || ![v.scan.files, v.scan.pdfReads, v.scan.pdfBytes].every(n => Number.isSafeInteger(n) && n >= 0)
 		|| v.scan.pdfReads > v.scan.files)) throw new Error("检索统计无效");
-	return { materials, citations: v.citations, ...(v.coverage ? { coverage: v.coverage } : {}),
-		...(v.scan ? { scan: { files: v.scan.files, pdfReads: v.scan.pdfReads, pdfBytes: v.scan.pdfBytes } } : {}),
+	const excluded = v.scan?.excludedExcerpts;
+	if (excluded !== undefined && (!excluded || ![excluded.changed, excluded.unverified].every(n => Number.isSafeInteger(n) && n >= 0))) throw new Error("摘录统计无效");
+	return { materials, citations: v.citations, ...(v.sent ? { sent: v.sent } : {}), ...(v.coverage ? { coverage: v.coverage } : {}),
+		...(v.scan ? { scan: { files: v.scan.files, pdfReads: v.scan.pdfReads, pdfBytes: v.scan.pdfBytes,
+			...(excluded ? { excludedExcerpts: { changed: excluded.changed, unverified: excluded.unverified } } : {}) } } : {}),
 		...(images !== undefined ? { images } : {}), ...(v.web !== undefined ? { web: parseTopicWeb(v.web) } : {}) };
 }
 
@@ -110,6 +139,14 @@ export function continuationIssue(saved: TopicEvidence | undefined, scope: Topic
 	}
 	if (requestWeb !== undefined && requestWeb !== Boolean(saved.web)) return "联网选项已变化。请恢复上次选项以继续，或重新生成。";
 	return "";
+}
+
+export function sentRangeLabel(cite: TopicCitation, range?: TopicSentRange): string {
+	if (!range) return "旧记录未保存发送范围，无法确认";
+	const clipped = range.start || range.end < cite.text.length;
+	return [clipped && "正文仅发送第 " + (range.start + 1) + "–" + range.end + " 位（共 " + cite.text.length + " 位）",
+		range.titleEnd < cite.title.length && "标题仅发送前 " + range.titleEnd + " 位",
+		range.sectionEnd < (cite.section?.length || 0) && "章节仅发送前 " + range.sectionEnd + " 位"].filter(Boolean).join(" · ");
 }
 
 export function retrievalSummary(evidence?: TopicEvidence) {

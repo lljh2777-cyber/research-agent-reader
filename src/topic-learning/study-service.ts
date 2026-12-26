@@ -5,7 +5,7 @@ import { topicPlanDigest } from "./contracts";
 import type { TopicLearningService } from "./service";
 import { isAssessment, nextTopicNode, originalRequest, STUDY_PROMPT_VERSION, studyContext, TOPIC_ASSESSMENT_PROMPT, topicQuestion, topicWebInput, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
 import { TopicStudyStore, type TopicStudyHistory } from "./study-store";
-import { checkedTopicWeb, parseStreamingTopicTeaching, parseTopicTeaching, topicPartialDraft, topicTeachingRequest } from "./teaching";
+import { checkedTopicWeb, parseStreamingTopicTeaching, parseTopicTeaching, topicPartialDraft, prepareTopicTeachingRequest } from "./teaching";
 import { topicRetrievalQuery } from "./retrieval-query";
 import { continuationIssue, type TopicCoverage, type TopicEvidence, type TopicMaterials, type TopicScan } from "./materials";
 import type { TopicSearchHit } from "./vault-materials";
@@ -115,7 +115,7 @@ export class TopicStudyService {
 				if (saved && digest !== saved.images?.[index]?.digest) throw new Error("附图内容或顺序已变化，请按原顺序重新附图，或重新生成。");
 				return { label, digest };
 			}) : undefined;
-			const evidence: TopicEvidence = saved ?? { materials, citations: [], ...(imageReceipts ? { images: imageReceipts } : {}) };
+			const evidence: TopicEvidence = saved ? { ...saved } : { materials, citations: [], ...(imageReceipts ? { images: imageReceipts } : {}) };
 			const emit = (phase: TopicGenerationPhase, raw = "") => {
 				if (controller.signal.aborted) return;
 				const preview = raw ? parseStreamingTopicTeaching(raw, defaultTitle) : { title: defaultTitle, content: "" };
@@ -144,13 +144,14 @@ export class TopicStudyService {
 			const { web } = evidence;
 			const continueFrom = action.kind === "retry" ? action.continueFrom : undefined;
 			const useOptions = Boolean(backend.topicStreaming || opts.images?.length || web || continueFrom);
-			const request = topicTeachingRequest(study, spec, controller.signal, STUDY_PROMPT_VERSION, evidence, useOptions ? {
+			const { request, sent } = prepareTopicTeachingRequest(study, spec, controller.signal, STUDY_PROMPT_VERSION, evidence, useOptions ? {
 				streamingMarkdown: Boolean(backend.topicStreaming),
 				images: opts.images,
 				web,
 				webProtocol,
 				continueFrom,
 			} : undefined);
+			if (sent) evidence.sent = sent;
 			const context = studyContext(study, spec.parentId);
 			const committed = await this.store.append(topicId, route, expected, { type: "request", node: spec, evidence, provider: backend.name, model: backend.model, promptVersion: STUDY_PROMPT_VERSION, contextIds: context.ids, omitted: context.omitted }, controller.signal);
 			const usage: TopicStudyUsage = {}; let response = "", streamed = "", detach: (() => void) | undefined, reporting = true;

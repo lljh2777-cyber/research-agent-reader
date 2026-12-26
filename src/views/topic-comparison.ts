@@ -2,6 +2,7 @@ import { comparisonGap, comparisonRows, comparisonSummary, mergeComparisons, typ
 import { TOPIC_CITATION_LIMIT, type TopicCitation, type TopicEvidence } from "../topic-learning/materials";
 import type { TopicStudyNode } from "../topic-learning/study";
 import { citationUsage, coverageLabel } from "../topic-learning/teaching";
+import { renderTopicCitation } from "./topic-citation";
 
 /** Selection is local to this table. No round is silently inherited or added to a model request. */
 export function renderTopicComparison(root: HTMLElement, nodes: TopicStudyNode[], node: TopicStudyNode, evidence: TopicEvidence,
@@ -57,19 +58,23 @@ export function renderTopicComparison(root: HTMLElement, nodes: TopicStudyNode[]
 			let sent = 0, filled = 0;
 			for (const column of columns) {
 				const cell = tr.createEl("td"), entries = column.cells.get(name);
-				const sentHere = entries?.some(e => e.number !== undefined);
+				const sentHere = entries?.find(e => e.delivery === "sent");
 				if (sentHere) sent++;
 				else if (!column.versionConflict && column.records.some(r => r.paper.status !== "failed")) missing.add(column.paper.id);
 				if (!entries?.length) { cell.createSpan({ cls: "rar-study-muted", text: comparisonGap(column, name) }); continue; }
 				filled++;
-				const details = cell.createEl("details"), quote = entries[0].quote;
-				details.createEl("summary", { text: (quote.length > 100 ? quote.slice(0, 100) + "…" : quote) + " · " + entries.length + " 条" + (sentHere ? "" : " · 仅本地补查") });
-				for (const { label, number, cite, cited } of entries) {
+				const details = cell.createEl("details"), quote = (sentHere || entries[0]).quote;
+				const status = sentHere ? "" : entries.some(e => e.delivery === "unknown") ? " · 发送范围无法确认"
+					: entries.some(e => e.number) ? " · 仅本地完整可见" : " · 仅本地补查";
+				details.createEl("summary", { text: (quote.length > 100 ? quote.slice(0, 100) + "…" : quote) + " · " + entries.length + " 条" + status });
+				for (const { label, number, cite, cited, delivery, range } of entries) {
 					const ref = number ? "[" + number + "]" : "仅本地补查";
 					const page = cite.page && "第 " + cite.page + " 页";
 					details.createEl("p", { cls: "rar-study-muted", text: [label, ref, cite.section, page,
-						number ? cited ? "正文已引用" : "正文未引用" : "未发送", cite.source].filter(Boolean).join(" · ") });
-					details.createEl("blockquote", { text: cite.text });
+						number ? cited ? "正文已引用" : "正文未引用" : "未发送",
+						number && delivery === "local" && "本项依据未完整发送", cite.source].filter(Boolean).join(" · ") });
+					if (number) renderTopicCitation(details, cite, range);
+					else details.createEl("blockquote", { text: cite.text });
 					const button = details.createEl("button", { text: "打开原文 " + label + " " + ref, attr: { type: "button", "data-study-action": "compare-source" } });
 					button.onclick = () => open(cite);
 				}

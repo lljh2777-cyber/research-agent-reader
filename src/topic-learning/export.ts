@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { learningAncestors } from "../learning/graph";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb } from "./teaching";
-import { scopeNames } from "./materials";
+import { excerptWarning, scopeNames, sentRangeLabel } from "./materials";
 import { comparisonColumns, comparisonSummary } from "./comparison";
 import type { SourceStorage } from "../sources/storage";
 import { topicDigest } from "./contracts";
@@ -51,15 +51,24 @@ export function topicExportContent(study: TopicStudy, scope: TopicExportScope, n
 			if (!citations.length && !web?.sources.length && !evidence?.images?.length) sources.add("model-knowledge");
 			body.push("### 资料与引用", "", "资料范围 · " + (materials ? scopeNames[materials.mode] : "旧记录未保存范围"),
 				"检索片段 " + citations.length + " 条 · " + usage.summary, "", "AI 生成，结论及来源未经独立核验。", "");
-			if (evidence?.coverage) for (const row of evidence.coverage) body.push("- " + line(row.title) + " · " + coverageLabel(row, usage.used, true));
+			const warning = excerptWarning(evidence?.scan);
+			if (warning) body.push(warning, "");
+			if (evidence?.coverage) for (const row of evidence.coverage) body.push("- " + [line(row.title), row.supplement, coverageLabel(row, usage.used, true)].filter(Boolean).join(" · "));
 			else if (materials?.mode === "selected") for (const id of materials.papers) body.push("- " + line(id));
-			if (evidence?.coverage?.some(r => r.comparison)) {
-				body.push("", comparisonSummary(comparisonColumns(evidence)), "");
+			if (evidence?.coverage?.some(r => r.comparison && !r.supplement)) {
+				const columns = comparisonColumns(evidence);
+				body.push("", comparisonSummary(columns), "");
+				for (const column of columns) for (const [name, entries] of column.cells) {
+					for (const entry of entries) if (entry.number && entry.delivery === "local") {
+						body.push("- [" + entry.number + "] " + line(column.paper.title) + " · " + name + "依据未完整发送，仅本地完整可见");
+					}
+				}
 				for (const row of evidence.coverage) for (const cite of row.comparison?.local || []) {
 					body.push("- 仅本地补查（未发送） · " + [row.title, cite.source, cite.section, cite.page && "第 " + cite.page + " 页", "偏移 " + cite.at].filter(Boolean).map(s => line(String(s))).join(" · "));
 				}
 			}
-			for (const [i,c] of citations.entries()) body.push("- [" + (i+1) + "] " + c.kind + " · " + line(c.title) + (c.page ? " · 第 " + c.page + " 页" : "") + " · " + (usage.used.has(i+1) ? "已引用" : "未引用"));
+			for (const [i,c] of citations.entries()) body.push(["- [" + (i+1) + "] " + c.kind, line(c.title),
+				c.page && "第 " + c.page + " 页", usage.used.has(i+1) ? "已引用" : "未引用", sentRangeLabel(c, evidence?.sent?.[i])].filter(Boolean).join(" · "));
 			for (const image of evidence?.images || []) body.push("- 附图 · " + line(image.label));
 			if (web) {
 				body.push("", web.mode === "native" ? "已请求原生联网，以下链接来自回答。" : "以下网页由 Tavily 返回。", line(web.warning));

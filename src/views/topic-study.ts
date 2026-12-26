@@ -1,6 +1,7 @@
 import { topicScopeControl } from "./topic-scope";
 import { renderTopicComparison } from "./topic-comparison";
-import { continuationIssue, parseMaterials, retrievalSummary, scopeNames, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
+import { continuationIssue, excerptWarning, parseMaterials, retrievalSummary, scopeNames, sentRangeLabel, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicSentRange } from "../topic-learning/materials";
+import { renderTopicCitation } from "./topic-citation";
 import type { TopicPassage } from "../learning/entry";
 import { learningAncestors } from "../learning/graph";
 import { readingWebQuery } from "../reading/web";
@@ -507,6 +508,7 @@ export class TopicStudyPanel {
 				evidence: {
 					materials: live.materials,
 					citations: live.citations,
+					sent: live.sent,
 					coverage: live.coverage,
 					scan: live.scan,
 					...(live.images ? { images: live.images } : {}),
@@ -734,6 +736,8 @@ export class TopicStudyPanel {
 		}
 		const summary = isLive?.phase === "retrieving" ? undefined : retrievalSummary(evidence);
 		if (summary && evidence) {
+			const warning = excerptWarning(evidence.scan);
+			if (warning) article.createEl("p", { text: warning, cls: "rar-study-fallback" });
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
 			details.createEl("summary", { text: `检索摘要 · ${summary.scope} · 命中 ${summary.count} 条片段` });
 			if (summary.distribution) details.createEl("p", { text: summary.distribution, cls: "rar-study-muted" });
@@ -747,6 +751,8 @@ export class TopicStudyPanel {
 				const btn = this.button(citations, "[" + (i+1) + "] " + cite.kind + " · " + cite.title + (cite.page ? " · 第 " + cite.page + " 页" : ""), "citation", () => { void this.host.openTopicCitation(cite).catch(e=>{c.message=String(e);this.render();}); });
 				btn.dataset.citationKind = cite.kind;
 				if (cite.section) btn.title = cite.section;
+				const range = isLive && !evidence.sent ? "" : sentRangeLabel(cite, evidence.sent?.[i]);
+				if (range) citations.createSpan({ text: range, cls: "rar-study-muted" });
 			}
 		}
 		const web = evidence?.web && topicAnswerWeb(c.study!, node);
@@ -785,7 +791,7 @@ export class TopicStudyPanel {
 			const serial = this.renderId;
 			content = article.createDiv("rar-study-answer");
 			try { void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), content, "", this.renderer!).then(() => {
-				if (!this.closed && serial === this.renderId && content && evidence?.citations.length) this.linkCitations(content, evidence.citations);
+				if (!this.closed && serial === this.renderId && content && evidence?.citations.length) this.linkCitations(content, evidence.citations, evidence.sent);
 			}).catch(() => { if (!this.closed && serial === this.renderId) content?.setText(node.content); }); }
 			catch { content.setText(node.content); }
 		} else {
@@ -856,8 +862,9 @@ export class TopicStudyPanel {
 				this.render(); this.persist();
 			};
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
-			details.createEl("summary", { text: "已选 " + rows.length + " 篇，本轮覆盖 " + covered + " 篇" + (covered < rows.length ? " · 部分文献没有片段发给模型" : "") });
-			for (const row of rows) details.createEl("p", { text: row.title + " · " + coverageLabel(row, usage.used, true), cls: row.numbers.length ? "rar-study-muted" : "rar-study-fallback" });
+			const unit = rows.some(row => row.supplement) ? " 份资料" : " 篇";
+			details.createEl("summary", { text: "已选 " + rows.length + unit + "，本轮覆盖 " + covered + unit + (covered < rows.length ? " · 部分资料没有检索到可用片段" : "") });
+			for (const row of rows) details.createEl("p", { text: [row.title, row.supplement, coverageLabel(row, usage.used, true)].filter(Boolean).join(" · "), cls: row.numbers.length ? "rar-study-muted" : "rar-study-fallback" });
 			const remaining = quiz ? [] : rows.filter(row => row.status === "limit");
 			for (let i = 0; i < remaining.length; i += TOPIC_CITATION_LIMIT) {
 				const batch = remaining.slice(i, i + TOPIC_CITATION_LIMIT);
@@ -865,7 +872,7 @@ export class TopicStudyPanel {
 					prepare(batch.map(r => r.id), primaryQ);
 				}, c.busy);
 			}
-			if (rows.length > 1 || rows[0].comparison) renderTopicComparison(article, c.study!.nodes, node, evidence, usage.used,
+			if ((rows.length > 1 || rows[0].comparison) && rows.some(row => !row.supplement) && (!isLive || evidence.sent || !evidence.citations.length)) renderTopicComparison(article, c.study!.nodes, node, evidence, usage.used,
 				cite => { void this.host.openTopicCitation(cite).catch(error => this.showError(error)); }, quiz ? undefined : prepare, c.busy);
 		}
 		const field = article.createEl("label", { cls: "rar-study-field" });
@@ -911,7 +918,7 @@ export class TopicStudyPanel {
 		};
 		if (content && !c.busy) this.selectionAsk(content, input, updateDraft);
 	}
-	private linkCitations(root: HTMLElement, citations: TopicCitation[]): void {
+	private linkCitations(root: HTMLElement, citations: TopicCitation[], sent?: TopicSentRange[]): void {
 		const doc = root.ownerDocument;
 		if (!doc?.createTreeWalker) return;
 		const walker = doc.createTreeWalker(root, 4 /* SHOW_TEXT */), texts: Text[] = [];
@@ -933,7 +940,7 @@ export class TopicStudyPanel {
 					const modal = new Modal(this.app);
 					modal.setTitle(match[0] + " " + cite.title);
 					modal.contentEl.createEl("p", { text: [cite.kind, cite.section, cite.page && "第 " + cite.page + " 页"].filter(Boolean).join(" · ") });
-					modal.contentEl.createEl("blockquote", { text: cite.text });
+					renderTopicCitation(modal.contentEl, cite, sent?.[Number(match[1]) - 1]);
 					this.button(modal.contentEl, "打开原文", "open-citation", () => {
 						modal.close(); void this.host.openTopicCitation(cite).catch(error => this.showError(error));
 					});

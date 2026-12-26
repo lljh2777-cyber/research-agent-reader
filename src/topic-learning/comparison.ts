@@ -1,4 +1,4 @@
-import type { TopicCitation, TopicCoverage, TopicEvidence } from "./materials";
+import type { TopicCitation, TopicCoverage, TopicEvidence, TopicSentRange } from "./materials";
 
 // Use the source's own section or wording. A match is a passage to inspect, never a generated finding.
 const dimensions = [
@@ -25,18 +25,32 @@ export function requestedRows(question: string): ComparisonRow[] {
 	return named.length ? named : comparisonRows;
 }
 
-export function matchingPassages(cite: TopicCitation) {
+export function matchingPassages(cite: TopicCitation, range?: TopicSentRange) {
 	if (cite.kind !== "论文原文" || !cite.text.trim()) return [];
 	const heading = cite.section?.split(" / ").pop() || "";
-	const sentences = cite.text.split(/(?<=[。！？])|(?<=[.!?])\s+|\r?\n/).map(s => s.trim()).filter(Boolean);
+	let at = 0;
+	const sentences = cite.text.split(/(?<=[。！？])|(?<=[.!?])\s+|\r?\n/).map(s => s.trim()).filter(Boolean).map(quote => {
+		const start = cite.text.indexOf(quote, at);
+		at = start + quote.length;
+		return { quote, start, end: at };
+	});
+	// Split before trimming to avoid mistaking a cut-off clause for a complete sentence.
+	const visible = range && sentences.filter(s => s.start >= range.start && s.end <= range.end);
 	return dimensions.flatMap(({ name, topic, cue }) => {
-		const match = sentences.find(s => cue.test(s)) || (topic.test(heading) ? sentences.find(s => !/^https?:\/\/\S+$/.test(s)) : "");
-		return match ? [{ name, quote: match }] : [];
+		const find = (parts: typeof sentences, section: string) => parts.find(s => cue.test(s.quote))
+			|| (topic.test(section) && parts.find(s => !/^https?:\/\/\S+$/.test(s.quote)));
+		const sent = visible && find(visible, range?.sectionEnd === cite.section?.length ? heading : "");
+		const match = sent || find(sentences, heading);
+		return match ? [{ name, ...match, sent: !!sent }] : [];
 	});
 }
 
 export interface ComparisonRound { label: string; evidence: TopicEvidence; used: Set<number> }
-interface ComparisonEntry { label: string; number?: number; cited: boolean; cite: TopicCitation; quote: string }
+interface ComparisonEntry {
+	label: string; number?: number; cited: boolean; cite: TopicCitation; quote: string;
+	delivery: "sent" | "local" | "unknown";
+	range?: TopicSentRange;
+}
 export interface ComparisonColumn {
 	paper: TopicCoverage;
 	records: { label: string; paper: TopicCoverage; used: Set<number> }[];
@@ -51,6 +65,7 @@ export function mergeComparisons(rounds: ComparisonRound[]): ComparisonColumn[] 
 	for (const { label, evidence, used } of rounds) {
 		if (evidence.materials.mode !== "selected") continue;
 		for (const paper of evidence.coverage ?? []) {
+			if (paper.supplement) continue;
 			const sources: { cite: TopicCitation; number?: number }[] = [...new Set(paper.numbers)]
 				.map(number => ({ number, cite: evidence.citations[number - 1] }));
 			for (const cite of paper.comparison?.local ?? []) sources.push({ cite });
@@ -67,9 +82,11 @@ export function mergeComparisons(rounds: ComparisonRound[]): ComparisonColumn[] 
 			column.records.push({ label, paper, used });
 			for (const { cite, number } of originals) {
 				column.versions.set(cite.source, cite.digest);
-				for (const { name, quote } of matchingPassages(cite)) {
+				const range = number === undefined ? undefined : evidence.sent?.[number - 1];
+				for (const { name, quote, sent } of matchingPassages(cite, range)) {
 					const entries = column.cells.get(name) ?? [];
-					entries.push({ label, number, cited: number !== undefined && used.has(number), cite, quote });
+					const delivery = sent ? "sent" : number && !range ? "unknown" : "local";
+					entries.push({ label, number, cited: number !== undefined && used.has(number), cite, quote, delivery, range });
 					column.cells.set(name, entries);
 				}
 			}
@@ -83,19 +100,23 @@ export function comparisonColumns(evidence: TopicEvidence): ComparisonColumn[] {
 }
 
 export function comparisonStats(columns: ComparisonColumn[]) {
-	let covered = 0, sent = 0, filled = 0;
+	let covered = 0, sent = 0, filled = 0, unknown = 0;
 	for (const { records, cells } of columns) {
 		if (records.some(r => r.paper.numbers.length)) covered++;
 		filled += cells.size;
-		for (const entries of cells.values()) if (entries.some(e => e.number !== undefined)) sent++;
+		for (const entries of cells.values()) {
+			if (entries.some(e => e.delivery === "sent")) sent++;
+			else if (entries.some(e => e.delivery === "unknown")) unknown++;
+		}
 	}
-	return { papers: columns.length, covered, total: columns.length * comparisonRows.length, sent, filled };
+	return { papers: columns.length, covered, total: columns.length * comparisonRows.length, sent, filled, unknown };
 }
 export function comparisonSummary(columns: ComparisonColumn[]): string {
-	const { papers, covered, total, sent, filled } = comparisonStats(columns);
+	const { papers, covered, total, sent, filled, unknown } = comparisonStats(columns);
 	if (!papers) return "无逐篇覆盖记录";
 	const ratio = (n: number, d: number) => n + "/" + d + "（" + Math.round(n * 100 / d) + "%）";
-	return "片段覆盖文献 " + ratio(covered, papers) + " · 发给模型的原文覆盖 " + ratio(sent, total) + " 格 · 含本地补查 " + ratio(filled, total) + " 格";
+	return "片段覆盖文献 " + ratio(covered, papers) + " · 已确认发给模型的原文覆盖 " + ratio(sent, total) + " 格 · 含本地补查 " + ratio(filled, total) + " 格"
+		+ (unknown ? " · 旧记录未保存发送范围，" + unknown + " 格无法确认" : "");
 }
 export function comparisonGap(column: ComparisonColumn, row: ComparisonRow): string {
 	if (column.cells.has(row)) return "";

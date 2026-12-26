@@ -1,7 +1,6 @@
 import type { App } from "obsidian";
-import { readAnnotationRecords } from "../annotations/annotation-service";
 import { readAnnotationDocument } from "../annotations/document-store";
-import { listedExcerpt } from "../annotations/excerpt";
+import { collectAnnotations, offerAnnotations, type AnnotationSource, type PendingAnnotation } from "./annotation-materials";
 import { maskLearningBlocks } from "../learning/curated-block";
 import { isLearningRecord } from "../learning/record-source";
 import { clipperDirectory, isClipperPath } from "../library/clipper";
@@ -10,13 +9,14 @@ import { MineruPackageLoader } from "../mineru/package-loader";
 import { contentHash } from "../retrieval/chunks";
 import type { KnowledgeRetrievalService } from "../retrieval/service";
 import type { KnowledgeHit } from "../retrieval/types";
-import { articleAnnotationNames, isAnnotationFile, noteDirectory } from "../runtime/library-directories";
+import { articleAnnotationNames, isAnnotationFile } from "../runtime/library-directories";
+import { inTopicNoteFolder, topicFileResolver } from "./material-kind";
 import { paperRefs, parseTopicFileRef, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicCoverage, type TopicScan } from "./materials";
 import { jatsPassages, textPassages, topicPdfText } from "./material-text";
 import { topicQueryTerms } from "./retrieval-query";
 import { matchingPassages, requestedRows, type ComparisonRow } from "./comparison";
 
-interface Document { title: string; group: string; kind: TopicCitation["kind"] }
+interface Document { title: string; group: string; kind: "论文原文" | "知识笔记" | "中文译文" }
 interface Candidate { group: string; score: number; row: TopicCitation }
 export type TopicSearchHit = TopicCitation & { previewOnly?: true };
 type KnowledgeSearch = KnowledgeRetrievalService["search"];
@@ -44,6 +44,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const query = topicQueryTerms(question);
 	const scanStats: TopicScan = { files: 0, pdfReads: 0, pdfBytes: 0 };
 	const documents = new Map<string, Document>(), mineru = new Set<string>();
+	const resolve = topicFileResolver(app, papers);
 	const annotations = new Set<string>(), owners = new Map<string, string>();
 	const learningRecords = new Set<string>();
 	const readable = new Set<string>(), titles = new Map<string, string>(), aliases = new Map<string, string>();
@@ -75,7 +76,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		if (hits.length > limit) hits.pop();
 		best.set(group, hits);
 	}
-	function register(path: string, group: string, title: string, kind: Document["kind"]) {
+	function register(path: string, group: string, title: string) {
 		if (isAnnotationFile(app, path)) { annotations.add(path); return; }
 		if (/\.md$/i.test(path)) {
 			const file = fileByPath(path);
@@ -84,8 +85,12 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 				return;
 			}
 		}
-		documents.set(path, { group, title: title.slice(0, 500), kind });
+		const file = resolve(path);
+		// A missing or unavailable registered source can still have a historical sidecar.
 		owners.set(path, group);
+		if (!file) return;
+		if (file.mineru) mineru.add(path);
+		documents.set(path, { group, title: title.slice(0, 500), kind: file.kind });
 	}
 	for (const p of papers) {
 		const group = paperRefs(p).find(id => !selected || refs.has(id));
@@ -96,11 +101,10 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		}
 		for (const o of p.objects) {
 			const source = o.source;
-			if (source?.format === "mineru" && source.verification.state === "unverified") mineru.add(source.path);
-			if (source && (source.verification.state === "verified" || mineru.has(source.path))) {
-				register(source.path, group, p.title, "论文原文");
-				if (source.bilingual && source.path.endsWith("/paper.md")) register(source.path.replace(/paper\.md$/, "paper.zh-CN.md"), group, p.title, "中文译文");
-			} else if (o.kind === "note") register(o.id, group, o.title, "知识笔记");
+			if (source) {
+				register(source.path, group, p.title);
+				if (source.bilingual && documents.has(source.path) && source.path.endsWith("/paper.md")) register(source.path.replace(/paper\.md$/, "paper.zh-CN.md"), group, p.title);
+			} else if (o.kind === "note") register(o.id, group, o.title);
 			else if (o.annotationPath) annotations.add(o.annotationPath);
 		}
 		if (!p.objects.some(o => o.kind === "source") && p.paperId) {
@@ -114,26 +118,27 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			const path = parseTopicFileRef(id);
 			if (!path) continue;
 			const registered = documents.get(path);
-			if (registered) { aliases.set(id, registered.group); continue; }
+			if (registered?.kind === "论文原文") { aliases.set(id, registered.group); continue; }
 			const file = fileByPath(path);
-			if (!file) continue;
+			if (!file) { register(path, id, path); continue; }
 			const cache = app.metadataCache?.getFileCache?.(file);
 			const title = cache?.frontmatter?.title;
-			register(path, id, (typeof title === "string" && title.trim()) || cache?.headings?.find(h => h.level === 1)?.heading || file.basename, "论文原文");
+			register(path, id, (typeof title === "string" && title.trim()) || cache?.headings?.find(h => h.level === 1)?.heading || file.basename);
 		}
 	} else {
 		for (const f of markdownFiles()) {
 			if (isAnnotationFile(app, f.path)) annotations.add(f.path);
-			else if ((f.path.startsWith(noteDirectory(app) + "/") || f.path.startsWith("wiki/")) && !documents.has(f.path)) register(f.path, f.path, f.basename, "知识笔记");
+			else if (!documents.has(f.path) && inTopicNoteFolder(app, f.path)) register(f.path, f.path, f.basename);
 		}
 		// Verified packages already expose article.md. Never bypass package checks via _source/article.xml.
 		for (const f of app.vault.getFiles?.() || []) {
-			if (/\.xml$/i.test(f.path) && !/(^|\/)_source\//.test(f.path) && parseTopicFileRef("file:" + f.path) && !documents.has(f.path)) register(f.path, f.path, f.basename, "论文原文");
+			if (/\.xml$/i.test(f.path) && parseTopicFileRef("file:" + f.path) && !documents.has(f.path)) register(f.path, f.path, f.basename);
 		}
 	}
 
 	const dir = clipperDirectory(app);
-	for (const [source, { group }] of documents) {
+	const mirrors = new Map<string, string>();
+	for (const source of owners.keys()) {
 		signal.throwIfAborted();
 		if (!/\.(md|pdf)$/i.test(source)) continue;
 		if (!selected) continue;
@@ -141,19 +146,41 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		if (isClipperPath(source) && dir) {
 			try {
 				annotationSource = await dir.vaultFile(source);
-				owners.set(annotationSource, group);
+				mirrors.set(annotationSource, source);
 			} catch { signal.throwIfAborted(); }
 		}
 		for (const path of articleAnnotationNames(annotationSource)) {
 			if (isClipperPath(path) || fileByPath(path)) annotations.add(path);
 		}
 	}
-	const paths = selected ? [...documents.keys()].filter(path => /\.md$/i.test(path)) : undefined;
-	const ranks = await rankedNotes(search, query.expanded, question.split("\n")[0], paths, signal);
-	for (const [source, { title, kind, group }] of documents) {
+	const pending = new Map<string, PendingAnnotation[]>();
+	for (const path of annotations) {
 		signal.throwIfAborted();
 		scanStats.files++;
+		try {
+			const file = fileByPath(path);
+			const raw = file ? await app.vault.cachedRead(file) : isClipperPath(path) ? await readAnnotationDocument(app, path) : null;
+			if (raw) collectAnnotations(pending, path, raw, owners, mirrors, selected);
+		} catch { signal.throwIfAborted(); }
+	}
+	const paths = selected ? [...documents.keys()].filter(path => /\.md$/i.test(path)) : undefined;
+	const ranks = await rankedNotes(search, query.expanded, question.split("\n")[0], paths, signal);
+	for (const source of new Set([...documents.keys(), ...pending.keys()])) {
+		signal.throwIfAborted();
+		if (learningRecords.has(source)) continue;
+		const doc = documents.get(source), rows = pending.get(source) ?? [];
+		pending.delete(source);
+		const current: AnnotationSource = {};
+		// A vault-wide annotation can reference a standalone file outside the document index.
+		// Read it only for anchor verification, without adding its body to the search scope.
+		if (!doc && (!rows.some(row => row.excerpt) || !parseTopicFileRef("file:" + source) || !resolve(source) || !fileByPath(source))) {
+			offerAnnotations(rows, current, scanStats, offer);
+			continue;
+		}
+		scanStats.files++;
 		const scan = (passages: ReturnType<typeof textPassages>, digest: string, page?: number) => {
+			if (!doc) return;
+			const { title, kind, group } = doc;
 			const ranked = ranks.get(source)?.filter(({ hit }) => hit.hash === digest);
 			// One indexed chunk may span many paragraphs. Apply its rank only once.
 			const matches = new Map<number, Candidate>();
@@ -176,20 +203,31 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		};
 		try {
 			if (/\.pdf$/i.test(source)) {
-				const { pages, digest } = await topicPdfText(app, source, signal, size => {
+				const anchorPages = new Set(rows.flatMap(r => r.excerpt?.pdfExcerpt ? [r.excerpt.pdfExcerpt.page] : []));
+				current.pdf = await topicPdfText(app, source, signal, (size, digest) => {
 					scanStats.pdfReads++; scanStats.pdfBytes += size;
-				});
+					current.bytes = size; current.digest = digest;
+				}, "all", anchorPages);
+				const { pages, digest } = current.pdf;
 				pages.forEach((text, index) => scan(textPassages(text, false), digest, index + 1));
 			} else if (/\.(md|xml)$/i.test(source)) {
 				const file = fileByPath(source);
-				const raw = file ? await app.vault.cachedRead(file) : isClipperPath(source) ? await dir?.text(source) : undefined;
-				if (!raw) continue;
-				if (/\.xml$/i.test(source)) scan(jatsPassages(raw), contentHash(raw));
-				else if (isLearningRecord(source, undefined, raw)) learningRecords.add(source);
-				// Mask before scoring and hybrid merging. Anchors and digests still refer to the original file.
-				else scan(textPassages(maskLearningBlocks(raw), true), contentHash(raw));
+				const raw = file ? (rows.length && app.vault.read ? await app.vault.read(file) : await app.vault.cachedRead(file))
+					: isClipperPath(source) ? await dir?.text(source) : undefined;
+				if (raw !== undefined) {
+					if (/\.xml$/i.test(source)) scan(jatsPassages(raw), contentHash(raw));
+					else if (isLearningRecord(source, undefined, raw)) learningRecords.add(source);
+					else {
+						if (doc?.kind === "论文原文" && resolve(source, raw)?.kind === "知识笔记") doc.kind = "知识笔记";
+						// Mask before scoring and verifying selections. Offsets refer to the original file.
+						current.digest = contentHash(raw);
+						current.markdown = maskLearningBlocks(raw);
+						scan(textPassages(current.markdown, true), current.digest);
+					}
+				}
 			}
 		} catch { signal.throwIfAborted(); }
+		if (!learningRecords.has(source)) offerAnnotations(rows, current, scanStats, offer);
 	}
 	if (selected) for (const ref of refs) {
 		const path = parseTopicFileRef(ref);
@@ -199,26 +237,6 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	if (selected && refs.size > 1) for (const id of refs) {
 		const path = parseTopicFileRef(id);
 		if (path && !previews.has(path)) throw new Error(`未能从「${path}」读取可引用的正文，请检查文件或调整所选资料。`);
-	}
-	for (const path of annotations) {
-		signal.throwIfAborted();
-		scanStats.files++;
-		try {
-			const file = fileByPath(path);
-			const raw = file ? await app.vault.cachedRead(file) : isClipperPath(path) ? await readAnnotationDocument(app, path) : null;
-			if (!raw) continue;
-			const digest = contentHash(raw);
-			for (const r of readAnnotationRecords(raw, path).records) {
-				if (learningRecords.has(r.sourcePath) || isLearningRecord(r.sourcePath)) continue;
-				const owner = owners.get(r.sourcePath);
-				if (selected && !owner) continue;
-				const at = raw.indexOf("<!-- agent-dashboard:annotation-start " + r.id + " -->");
-				if (at < 0) continue;
-				const ref = { source: path, title: (r.section || r.sourcePath).slice(0, 500), digest, at, ...(r.section ? { section: r.section.slice(-500) } : {}) };
-				if (listedExcerpt(r)) offer(owner || path, { ...ref, kind: "原句摘录", text: r.selectedText.slice(0, 1200) });
-				for (const { text } of textPassages(r.manualText, false)) offer(owner || path, { ...ref, kind: "个人批注", text });
-			}
-		} catch { signal.throwIfAborted(); }
 	}
 	signal.throwIfAborted();
 	// Verify only packages that can win a slot, then refill from the remaining candidates.
@@ -261,13 +279,17 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	}
 	signal.throwIfAborted();
 	const ranked = [...chosen].sort(byScore);
+	const groups = new Map<string, Document["kind"]>();
+	for (const { group, kind } of documents.values()) if (groups.get(group) !== "论文原文") groups.set(group, kind);
 	const coverage: TopicCoverage[] = selected && report ? [...refs].map(id => {
 		const group = aliases.get(id) ?? id;
 		const title = (titles.get(group) || parseTopicFileRef(id) || id).slice(0, 500);
 		const numbers = ranked.flatMap((hit, i) => hit.group === group ? [i + 1] : []);
 		const hits = [...(best.get(group) ?? []), ...(byDimension.get(group)?.values() ?? [])];
 		const failed = !readable.has(group) || (hits.length && hits.every(hit => checked.get(hit.row.source) === false));
-		return { id, title, numbers, status: numbers.length ? "included" : failed ? "failed" : hits.length ? "limit" : "miss" };
+		const kind = groups.get(group);
+		return { id, title, numbers, ...(kind && kind !== "论文原文" ? { supplement: kind } : {}),
+			status: numbers.length ? "included" : failed ? "failed" : hits.length ? "limit" : "miss" };
 	}) : [];
 	const result: TopicSearchHit[] = ranked.map(hit => hit.row);
 	if (requested.length && coverage.length) {
@@ -276,11 +298,12 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		let remaining = Math.min(128 * 1024, 368 * 1024 - Buffer.byteLength(JSON.stringify([scope, coverage, result])));
 		const filled = coverage.map(paper => new Set(paper.numbers.flatMap(n =>
 			matchingPassages(result[n - 1]).map(match => match.name))));
-		for (const paper of coverage) paper.comparison = { checks: {}, local: [] };
+		for (const paper of coverage) if (!paper.supplement) paper.comparison = { checks: {}, local: [] };
 		for (const name of requested) for (const [index, paper] of coverage.entries()) {
+			if (!paper.comparison) continue;
 			signal.throwIfAborted();
 			const group = aliases.get(paper.id) ?? paper.id;
-			const { checks, local } = paper.comparison!;
+			const { checks, local } = paper.comparison;
 			if (!originals.has(group) || paper.status === "failed") continue;
 			checks[name] = "scanned";
 			if (filled[index].has(name)) continue;
