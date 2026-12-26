@@ -17,7 +17,8 @@ interface HistoryTarget { route?: string; nodeId?: string; editor?: true }
 type LiveDraft = { topicId: string; route: string; nodeId?: string };
 export interface TopicUsage { state: "running" | "returned" | "failed" | "cancelled"; provider: string; model: string; input?: number; output?: number; cachedInput?: number; }
 const blank = (): TopicDraft => ({ id: "", base: "", intent: { topic: "", goal: "", background: "" } });
-const fromRevision = (r: TopicRevision): TopicDraft => ({ id: r.session.id, base: r.digest, intent: structuredClone(r.session.intent), ...(r.session.plan ? { plan: structuredClone(r.session.plan) } : {}) });
+const revisionFields = (r: TopicRevision): TopicDraft => ({ id: r.session.id, base: r.digest, intent: r.session.intent, ...(r.session.plan ? { plan: r.session.plan } : {}) });
+const fromRevision = (r: TopicRevision): TopicDraft => structuredClone(revisionFields(r));
 const safeText = (v: unknown, size: number): string => typeof v === "string" ? v.slice(0, size) : "";
 export function restoreTopicDraft(raw: unknown): TopicDraft {
 	if (!raw || typeof raw !== "object") return blank();
@@ -35,6 +36,7 @@ export class TopicWorkspaceController {
 	private readonly index: TopicHomeIndex;
 	private repairingSearch = false;
 	private catalog: TopicListItem[] = [];
+	private catalogReady = false;
 	loadingTotal = 0;
 	get items(): TopicListItem[] { return this.catalog.slice(0, this.limit); }
 	get total(): number { return this.catalog.length; }
@@ -97,7 +99,7 @@ export class TopicWorkspaceController {
 		if (missing.size && !this.busy && !this.closed && !this.repairingSearch) {
 			this.repairingSearch = true;
 			queueMicrotask(async () => {
-				try { await this.operation("loading", () => this.readList(undefined, missing)); }
+				try { await this.operation("loading", () => this.readList({ missing })); }
 				finally { this.repairingSearch = false; }
 			});
 		}
@@ -113,12 +115,12 @@ export class TopicWorkspaceController {
 		this.catalog.sort(recentFirst);
 	}
 	get busy(): boolean { return this.phase !== "idle"; }
-	get dirty(): boolean { return topicDigest(this.draft) !== topicDigest(this.current ? fromRevision(this.current) : { ...blank(), id: this.draft.id }); }
+	get dirty(): boolean { return topicDigest(this.draft) !== topicDigest(this.current ? revisionFields(this.current) : { ...blank(), id: this.draft.id }); }
 	get intentDirty(): boolean { return !this.current || topicDigest(this.draft.intent) !== topicDigest(this.current.session.intent); }
 	get stale(): boolean { return Boolean(this.draft.id && (!this.current || this.history?.errors.length || this.current.digest !== this.draft.base)); }
 	get editable(): boolean { return !this.busy && !this.stale; }
 	private notify(): void { if (!this.closed) this.changed(); }
-	setDraft(raw: unknown): void { if (!this.busy && !this.closed) { this.preview = undefined; this.draft = restoreTopicDraft(raw); this.notify(); } }
+	setDraft(raw: unknown, notify = true): void { if (!this.busy && !this.closed) { this.preview = undefined; this.draft = restoreTopicDraft(raw); if (notify) this.notify(); } }
 	private async operation(phase: typeof this.phase, run: () => Promise<void>): Promise<void> {
 		if (this.busy || this.closed) return;
 		this.phase = phase; this.message = ""; this.notify();
@@ -133,17 +135,26 @@ export class TopicWorkspaceController {
 		this.preview = undefined;
 		return selected?.stamp;
 	}
+	async ensureCatalog(): Promise<void> {
+		if (!this.catalogReady) await this.refresh();
+	}
 	async refresh(): Promise<void> {
 		await this.operation("loading", async () => {
 			const stamp = await this.readSelected();
-			await this.readList(stamp);
+			await this.readList({ selectedStamp: stamp });
 		});
 	}
-	private async readList(selectedStamp?: string, missing?: Set<TopicListItem | Activity>): Promise<void> {
+	private async readList({ selectedStamp, savedId, missing }: {
+		selectedStamp?: string; savedId?: string; missing?: Set<TopicListItem | Activity>;
+	}): Promise<void> {
 		if (this.closed) return;
-		const ids = await this.service.store.list(), items: TopicListItem[] = [];
+		// After a local edit only this topic needs to be merged into a complete catalog.
+		// Explicit refresh, reopening and search repair still discover external edits.
+		const local = this.catalogReady && savedId;
+		const ids = local ? [local] : await this.service.store.list();
+		const items: TopicListItem[] = local ? this.catalog.filter(item => item.id !== local) : [];
 		if (this.closed) return;
-		const first = !this.catalog.length;
+		const first = !this.catalogReady && !this.catalog.length;
 		const cached = new Map((first ? this.index.load() : this.catalog).map(item => [item.id, item]));
 		let changed = cached.size !== ids.length;
 		// Check recent topics first, but never publish an unchecked row or drop older search hits.
@@ -192,6 +203,7 @@ export class TopicWorkspaceController {
 		await Promise.all(Array.from({ length: Math.min(4, ids.length) }, worker));
 		if (this.closed) return;
 		this.catalog = items.sort(recentFirst);
+		this.catalogReady = true;
 		if (changed) this.index.save(this.catalog);
 	}
 	async select(id: string, discard = false): Promise<void> {
@@ -212,7 +224,8 @@ export class TopicWorkspaceController {
 		if (this.closed) return;
 		this.current = revision; this.draft = fromRevision(revision);
 		const stamp = await this.readSelected();
-		try { await this.readList(stamp); } catch { this.message += "；内容已保存，历史列表刷新失败，可稍后重新读取。"; }
+		try { await this.readList({ selectedStamp: stamp, savedId: revision.session.id }); }
+		catch { this.message += "；内容已保存，历史列表刷新失败，可稍后重新读取。"; }
 	}
 	async saveIntent(materials?: TopicMaterials, passage?: import("../learning/entry").TopicPassage): Promise<void> {
 		await this.operation("saving", async () => {

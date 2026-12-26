@@ -62,9 +62,8 @@ export class TopicStudyService {
 	async start(topicId: string, revision: string): Promise<string> {
 		if (this.closed) throw new Error("主题学习服务已关闭");
 		const r = await this.topics.get(topicId, revision); if (!r.session.confirmation) throw new Error("请先确认主题路线");
-		const route = topicPlanDigest(r.session), history = await this.store.read(topicId, route);
-		if (history.errors.length) throw new Error(history.errors.join("；"));
-		if (!history.study) await this.store.append(topicId, route, null, { type: "start", session: r.session, revision });
+		const route = topicPlanDigest(r.session);
+		if (!await this.store.hasStudy(topicId, route)) await this.store.append(topicId, route, null, { type: "start", session: r.session, revision });
 		return route;
 	}
 	async get(topicId: string, route: string, expected?: string): Promise<TopicStudy> {
@@ -164,9 +163,15 @@ export class TopicStudyService {
 			}) : undefined;
 			const evidence: TopicEvidence = saved ? { ...saved } : { materials, citations: [], ...(imageReceipts ? { images: imageReceipts } : {}) };
 			const emit = (phase: TopicGenerationPhase, raw = "") => {
-				if (controller.signal.aborted) return;
-				const preview = raw ? parseStreamingTopicTeaching(raw, defaultTitle) : { title: defaultTitle, content: "" };
-				opts.onProgress?.({ topicId, route, node: spec, phase, title: preview.title || defaultTitle, content: preview.content, raw, ...evidence });
+				if (!opts.onProgress || controller.signal.aborted) return;
+				// The view consumes the newest snapshot per frame. Keep every delta available
+				// immediately, but parse only snapshots actually read by a consumer.
+				let parsed: ReturnType<typeof parseStreamingTopicTeaching> | undefined;
+				const preview = () => parsed ??= parseStreamingTopicTeaching(raw, defaultTitle);
+				opts.onProgress({ topicId, route, node: spec, phase, raw, ...evidence,
+					get title() { return preview().title || defaultTitle; },
+					get content() { return preview().content; },
+				});
 			};
 			if (!saved && materials.mode !== "free" && this.lookup) {
 				emit("retrieving");

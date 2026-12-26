@@ -254,6 +254,7 @@ async function interactions() {
 	assert.equal(card("third").dataset.status, "failed");
 	assert(card("third").action("quick-retry"));
 	assert(!card("third").action("quick-ask")); assert(!card("tail").action("collapse"));
+	const unaffected = card("parallel");
 	card("a").action("collapse").click(); assert(!card("c"));
 	assert.equal(card("a").dataset.collapsed, "true");
 	assert.equal(card("a").action("collapse").text, "展开 (+3)");
@@ -262,8 +263,18 @@ async function interactions() {
 	assert(card("b").fire("click", { target: card("b") }) === false);
 	assert.equal(c.ui.selectedId, "b");
 	assert(card("b").classes.has("is-inline-expanded"));
+	assert.equal(card("parallel"), unaffected, "folding and selecting another branch should reuse the card");
+	assert.equal(card("a").dataset.lineage, "ancestor");
 	card("b").action("map-select").click();
 	assert(!root.byClass("is-inline-expanded"));
+	c.ui.drafts.parallel = "draft";
+	c.select("a");
+	assert.match(card("parallel").textContent, /草稿/);
+	delete c.ui.drafts.parallel;
+	c.select("main");
+	assert.doesNotMatch(card("parallel").textContent, /草稿/);
+	assert.equal(card("a").dataset.lineage, undefined);
+	assert.equal(card("a").action("map-select").attrs["aria-current"], "false");
 	for (const [id, fork, key] of [["main", false, null], ["c", false, "metaKey"], ["a", true, "ctrlKey"]]) {
 		card(id).action("quick-ask").click();
 		assert.equal(c.ui.selectedId, id);

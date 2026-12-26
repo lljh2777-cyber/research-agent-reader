@@ -123,8 +123,14 @@ export function projectStudy(commits: TopicStudyCommit[]): TopicStudy {
 	return applyStudyEvents(study, commits.slice(1));
 }
 
-/** Apply only the suffix of a verified chain to a private projection. */
-export function applyStudyEvents(study: TopicStudy, commits: TopicStudyCommit[]): TopicStudy {
+/** Fork the mutable projection only. Committed evidence, results and session data are immutable. */
+export function applyStudyEvents(base: TopicStudy, commits: TopicStudyCommit[]): TopicStudy {
+	const study: TopicStudy = {
+		...base,
+		nodes: base.nodes.map(node => ({ ...node, attempts: node.attempts.slice() })),
+		graph: { ...base.graph, mainIds: base.graph.mainIds.slice(),
+			branches: base.graph.branches.map(branch => ({ ...branch, nodeIds: branch.nodeIds.slice() })) },
+	};
 	const requests = new Map<string, TopicStudyNode>();
 	for (const node of study.nodes) {
 		const attempt = node.attempts.slice(-1)[0];
@@ -160,7 +166,8 @@ export function applyStudyEvents(study: TopicStudy, commits: TopicStudyCommit[])
 		} else if (e.type === "result") {
 			const node = requests.get(e.requestId), attempt = node?.attempts.slice(-1)[0];
 			if (!node || !attempt || attempt.requestId !== e.requestId || attempt.result) throw new Error("讲解返回缺少唯一且仍有效的请求");
-			attempt.result = e; node.status = e.status; if (e.status === "done") { node.title = e.title; node.content = e.content; }
+			node.attempts[node.attempts.length - 1] = { ...attempt, result: e };
+			node.status = e.status; if (e.status === "done") { node.title = e.title; node.content = e.content; }
 		} else {
 			const node = study.nodes.find(n => n.id === e.nodeId), answer = node?.attempts.slice(-1)[0];
 			if (!node || node.status !== "done" || answer?.requestId !== e.answerRequestId) throw new Error("理解标记必须对应已返回的当前回答");

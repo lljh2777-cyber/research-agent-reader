@@ -808,6 +808,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	studyAction("back-topics").click();
 	await until(() => view.getState().screen === "home" && !view.controller.busy);
 	assert.match(el.textContent, /已有主题/);
+	const searchInput = field("history-search"), homeInput = composer();
 	field("history-search").value = "no-match-123"; field("history-search").oninput();
 	assert.equal(topicAction("open-map"),null);
 	field("history-search").value = question; field("history-search").oninput();
@@ -815,6 +816,8 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	field("history-filter").value = "question"; field("history-filter").onchange();
 	assert.equal(topicAction("open-map"),null);
 	field("history-filter").value = "all"; field("history-filter").onchange();
+	assert.equal(field("history-search"), searchInput);
+	assert.equal(composer(), homeInput, "filtering must preserve the question composer and its native undo history");
 	field("history-search").value = ""; field("history-search").oninput();
 	el.all(node => node.dataset.topicAction === "open-map" && node.dataset.topicId === mapState.study.topicId)[0].click();
 	await until(() => view.getState().screen === "map" && view.studyController.study?.nodes.length === 1);
@@ -828,6 +831,13 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	await until(() => view.getState().screen === "route" && !view.controller.busy);
 	assert.equal(view.controller.current.digest, edited.digest);
 	field("goal").value = "还未保存的编辑"; field("goal").oninput();
+	const editingGoal = field("goal"), routeSearch = field("history-search");
+	routeSearch.value = "no-match-123"; routeSearch.oninput();
+	assert.equal(topicAction("select"), null);
+	routeSearch.value = ""; routeSearch.oninput();
+	assert(topicAction("select"));
+	assert.equal(field("goal"), editingGoal);
+	assert.equal(field("history-search"), routeSearch);
 	const routeState = structuredClone(view.getState());
 	await plugin.activateLearningSpace({ kind: "topic", contextTitle: "另一篇" });
 	assert.match(notices.at(-1), /当前路线修改/);
@@ -846,6 +856,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	topicAction("back-home").click(); await until(() => view.getState().screen === "home" && !view.controller.busy);
 	await plugin.activateTopicStudy(draft.session.id, view.controller.current.digest);
 	assert.equal(leaves.length, 1); assert.equal(view.getState().screen, "map");
+	const linkedRoute = view.studyController.route;
 	await plugin.startLibraryTopic([{ title: "已有标题", objects: [{ kind: "record", id: "metadata-a" }] }, { title: "另一篇", objects: [{ kind: "record", id: "metadata-b" }] }], signal);
 	assert.equal(view.getState().contextTitle, "已选 2 篇文献");
 	assert.equal(composer().value, "");
@@ -874,6 +885,27 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	assert.equal(view.studyController.study.nodes.length, 0); assert.equal(backendCalls, 1);
 	await until(() => !view.studyController.busy);
 	await view.onClose();
+	leaves.shift();
+	// An excerpt link can open a map before any home has been loaded in this tab.
+	scans = 0;
+	topics.store.list = async () => { scans++; return list(); };
+	await plugin.activateLearningSpace({ kind:"topic", screen:"map", sessionId:draft.session.id, route:linkedRoute });
+	const direct = leaves[0].view;
+	assert.equal(direct.studyController.study.routeDigest, linkedRoute);
+	assert.equal(scans, 0);
+	direct.contentEl.querySelector('[data-study-action="edit-route"]').click();
+	await until(() => direct.getState().screen === "route" && !direct.busy);
+	assert.equal(scans, 1);
+	assert(direct.controller.total > 1);
+	assert.equal(direct.controller.current.session.id, draft.session.id);
+	await direct.onClose();
+	leaves.shift();
+	await plugin.activateTopicStudy(draft.session.id, "0".repeat(64));
+	assert.equal(leaves[0].view.getState().screen, "home");
+	assert.match(leaves[0].view.controller.message, /已变化/);
+	assert(leaves[0].view.controller.total > 1);
+	topics.store.list = list;
+	await leaves[0].view.onClose();
 }
 
 (async () => {

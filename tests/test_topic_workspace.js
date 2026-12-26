@@ -68,6 +68,17 @@ async function initial(f) { f.c.draft.intent = structuredClone(intent); await f.
       assert(!f.c.items.some(item=>item.id===id));
       assert.equal(f.c.reviewCount,43);
       assert.deepEqual(f.c.reviewQueue().slice(0,2),reviewBefore,"reviews span all pages");
+      await f.c.select(id);
+      const list = f.storage.list, paths = [];
+      f.storage.list = async path => { paths.push(path); return list(path); };
+      f.c.draft.intent.goal = "单个主题编辑";
+      await f.c.saveIntent();
+      assert.equal(f.c.total,80); assert.equal(f.c.items[0].id,id); assert.equal(f.c.reviewCount,43);
+      assert.equal(f.c.page("单个主题编辑").count,1);
+      assert(paths.length && paths.every(path => path.split("/")[1] === id), "saving must not scan unrelated topics");
+      await f.service.create({ ...intent, topic:"另一窗口保存" });
+      await f.c.refresh();
+      assert.equal(f.c.total,81); assert.equal(f.c.page("另一窗口保存").count,1);
     } finally { global.Date = RealDate; }
   }
   // Startup is read-only; invalid/partial editor drafts are bounded and restorable.

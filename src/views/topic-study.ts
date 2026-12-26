@@ -95,6 +95,11 @@ function activeTreeLineage(nodes: readonly TopicStudyNode[], id: string): TopicS
 }
 
 type TopicSource = Pick<TopicLearningEntry, "origin" | "passage">;
+interface MapCard {
+	node: TopicStudyNode; element: HTMLElement;
+	ancestor: boolean; draft: boolean; busy: boolean; locked: boolean;
+	mark?: string; hasChildren: boolean; hiddenCount: number;
+}
 
 export async function openTopicSource(host: TopicStudyHost, { origin, passage }: TopicSource): Promise<void> {
 	if (passage?.digest && (passage.page !== undefined || passage.at !== undefined)) {
@@ -310,6 +315,7 @@ export class TopicStudyPanel {
 	private closed = false; private renderer?: Component; private renderId = 0;
 	private streamComp?: Component; private streamFrame = 0; private pendingLive?: TopicLiveNodeState; private mountedLiveId = "";
 	private mapSelection?: string; private focusMap = false;
+	private cards = new Map<string, MapCard>();
 	private mapSplit = 0.5;
 	private pendingImages: Record<string, TopicPendingImage[]> = {};
 	private webDrafts: Record<string, boolean> = {};
@@ -392,6 +398,7 @@ export class TopicStudyPanel {
 		this.render();
 	}
 	hide(): void {
+		this.cards.clear();
 		const win = this.contentEl.doc?.defaultView;
 		if (this.streamFrame && win?.cancelAnimationFrame) win.cancelAnimationFrame(this.streamFrame);
 		this.streamFrame = 0; this.pendingLive = undefined; this.mountedLiveId = "";
@@ -467,12 +474,13 @@ export class TopicStudyPanel {
 			this.render();
 			return;
 		}
-		const card = this.contentEl.querySelector?.(`[data-study-node="${live.node.id}"]`);
-		if (card && phaseChanged && !card.querySelector?.('[data-badge="live"]')) {
-			this.render();
-			return;
+		if (phaseChanged) {
+			const card = this.contentEl.querySelector?.(`[data-study-node="${live.node.id}"]`);
+			if (card && !card.querySelector?.('[data-badge="live"]')) {
+				this.render();
+				return;
+			}
 		}
-		if (!card && this.controller.ui.selectedId !== live.node.id) return;
 		this.pendingLive = live;
 		const win = this.contentEl.doc?.defaultView;
 		if (!win?.requestAnimationFrame) {
@@ -608,6 +616,7 @@ export class TopicStudyPanel {
 		this.streamFrame = 0; this.pendingLive = undefined; this.mountedLiveId = "";
 		this.streamComp?.unload(); this.streamComp = undefined;
 		this.renderer?.unload(); this.renderer = new Component(); this.renderer.load(); this.contentEl.empty(); this.contentEl.addClass("rar-study");
+		if (!s?.nodes.length) this.cards.clear();
 		if (s) { this.renderTopicMap(); return; }
 		this.mountedLiveId = "";
 		const header = this.contentEl.createDiv("rar-study-header"), title = header.createDiv(); title.createEl("h1", { text: "主题学习" });
@@ -1115,9 +1124,9 @@ export class TopicStudyPanel {
 		const tools = card.createDiv("rar-study-card-tools");
 		if (point.hasChildren) {
 			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => {
-				if (!point.hiddenCount && this.expanded && this.host.getTopicLayout() === "inline" && c.ui.selectedId !== node.id
-					&& (nodes || []).some(n => n.id === c.ui.selectedId) && activeTreeLineage(nodes || [], c.ui.selectedId).some(n => n.id === node.id)) {
-					this.expanded = false;
+				if (!point.hiddenCount && this.expanded && this.host.getTopicLayout() === "inline" && c.ui.selectedId !== node.id) {
+					const current = this.displayStudy().nodes;
+					if (current.some(n => n.id === c.ui.selectedId) && activeTreeLineage(current, c.ui.selectedId).some(n => n.id === node.id)) this.expanded = false;
 				}
 				c.toggle(node.id);
 			}, c.locked);
@@ -1174,9 +1183,27 @@ export class TopicStudyPanel {
 		const byId = new Map(nodes.map(n => [n.id, n]));
 		const lineageIds = new Set(activeTreeLineage(nodes, c.ui.selectedId).map(n => n.id));
 		const paths = layout.edges.map(() => svg.appendChild(doc.createElementNS("http://www.w3.org/2000/svg", "path")));
-		const cards = new Map(layout.nodes.map(point => [
-			point.id, this.renderCard(canvas, byId.get(point.id)!, point, inline?.id === point.id, lineageIds.has(point.id) && point.id !== c.ui.selectedId, live?.node.id === point.id ? live : undefined, nodes),
-		]));
+		// Reuse only passive, completed cards from the last frame. The selected answer,
+		// live output and retry controls always belong to the current renderer.
+		const previous = this.cards;
+		this.cards = new Map();
+		const cards = new Map<string, HTMLElement>();
+		for (const point of layout.nodes) {
+			const node = byId.get(point.id)!, selected = node.id === c.ui.selectedId;
+			const ancestor = !selected && lineageIds.has(node.id);
+			const stream = live?.node.id === node.id ? live : undefined;
+			if (selected || stream || node.status !== "done") {
+				cards.set(node.id, this.renderCard(canvas, node, point, inline?.id === node.id, ancestor, stream, nodes));
+				continue;
+			}
+			const old = previous.get(node.id), draft = c.hasDraft(node.id), mark = node.understanding?.state;
+			const { hasChildren, hiddenCount } = point;
+			const reuse = old?.node === node && old.ancestor === ancestor && old.draft === draft && old.mark === mark &&
+				old.busy === c.busy && old.locked === c.locked && old.hasChildren === hasChildren && old.hiddenCount === hiddenCount;
+			const element = reuse ? canvas.appendChild(old.element) : this.renderCard(canvas, node, point, false, ancestor);
+			this.cards.set(node.id, { node, element, ancestor, draft, mark, busy: c.busy, locked: c.locked, hasChildren, hiddenCount });
+			cards.set(node.id, element);
+		}
 
 		const iconButton = (name: string, icon: string, action: string, run: () => void, disabled = false) => {
 			const button = this.button(actions, "", action, run, disabled);

@@ -77,6 +77,8 @@ async function diskJournal(parent) {
 	const snapshot = await store.read(id,route), expected = structuredClone(snapshot);
 	snapshot.study.nodes[0].content = "caller mutation";
 	snapshot.commits[0].event.session.intent.topic = "mutated";
+	snapshot.study.nodes[0].attempts[0].result.content = "changed result";
+	snapshot.study.graph.branches[0].nodeIds.push("changed branch");
 	assert.deepEqual(await store.read(id,route),expected);
 	assert.deepEqual(await new TopicStudyStore(storage).read(id,route),expected);
 	const { stamp } = await store.readForList(id,route);
@@ -126,12 +128,30 @@ async function routePicker(backend) {
 	const c = new TopicStudyController(new TopicStudyService(new TopicStudyStore(io), topics), () => {});
 	const target = routes.sort()[0];
 	io.reads = io.lists = 0;
+	const read = io.read.bind(io);
+	let active = 0, peak = 0;
+	io.read = async path => {
+		peak = Math.max(peak, ++active);
+		try { return await read(path); } finally { active--; }
+	};
 	await c.open(id, target);
+	assert(peak > 1 && peak <= 4, "parallel reads must stay bounded on cold open");
 	assert.equal(c.study.nodes.length, 10, c.message);
 	assert.equal(io.reads, 42); assert.equal(io.lists, 1); assert.deepEqual(c.routes, []);
 	io.reads = io.lists = 0;
 	await c.refresh();
 	assert.equal(io.reads, 0); assert.equal(io.lists, 1);
+	const clone = global.structuredClone;
+	let fullCopies = 0;
+	global.structuredClone = (value, ...args) => {
+		if (value?.study?.nodes || value?.nodes) fullCopies++;
+		return clone(value, ...args);
+	};
+	try {
+		await c.generate({ kind:"ask", parentId:c.study.nodes[0].id, question:"更多细节", newBranch:true }, backend);
+		assert.equal(c.study.nodes.length, 11, c.message);
+		assert(fullCopies <= 2, "only the input and final public snapshots need a deep copy");
+	} finally { global.structuredClone = clone; }
 	await c.open(id, "");
 	assert.deepEqual(c.routes.map(r => r.digest), routes);
 	assert(c.routes.every(r => r.title === "多路线"));
@@ -142,4 +162,14 @@ async function routePicker(backend) {
 	io.reads = 0;
 	await c.refresh();
 	assert.equal(io.reads, 42, "without versions only the chosen route is reverified");
+	// Several damaged events may finish out of order. Report every error, deterministically.
+	const broken = [...io.files.keys()].filter(p => p.includes("/" + target + "/") && p.endsWith(".ready")).sort().slice(0, 3);
+	for (const path of broken) io.change(path, Buffer.from("0".repeat(64)));
+	io.read = async path => {
+		if (path === broken[0]) await new Promise(resolve => setImmediate(resolve));
+		return read(path);
+	};
+	const damaged = await c.service.store.read(id, target);
+	assert.equal(damaged.study, undefined);
+	assert.deepEqual(damaged.errors.map(e => e.split("：")[0]), broken.map(path => path.split("/").at(-1).slice(0, -6)));
 }

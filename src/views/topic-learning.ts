@@ -9,6 +9,7 @@ import { restoreTopicDraft, TopicWorkspaceController, type TopicFilter } from ".
 import { openTopicSource, topicCurrentModel, topicModelControl, topicProfileId, attachTopicComposerExtras, TopicStudyPanel, type TopicPendingImage, type TopicStudyHost } from "./topic-study";
 
 export const TOPIC_LEARNING_VIEW_TYPE = "research-topic-learning";
+let homeDate: Intl.DateTimeFormat | undefined, routeDate: Intl.DateTimeFormat | undefined;
 export interface TopicLearningHost extends TopicStudyHost {
 	getTopicLearning(): TopicLearningService;
 	previewTopicPapers(scope: TopicMaterials, signal: AbortSignal): Promise<TopicPlanPreview[]>;
@@ -42,6 +43,7 @@ export class TopicLearningView extends ItemView {
 	constructor(leaf: WorkspaceLeaf, private readonly host: TopicLearningHost) {
 		super(leaf);
 		this.controller = new TopicWorkspaceController(host.getTopicLearning(), () => {
+			if (this.screen === "map") return;
 			if (this.controller.loadingTotal) { this.paintHistory?.(); return; }
 			this.render(); this.persist();
 		}, host.getTopicStudy().store, this.app);
@@ -85,8 +87,15 @@ export class TopicLearningView extends ItemView {
 			this.contextTopic = typeof state?.contextTopic === "string" ? state.contextTopic : draft.id;
 			this.question = typeof state?.question === "string" ? state.question.slice(0, 500) : this.screen === "home" ? (draft.intent.goal || draft.intent.topic).slice(0, 500) : "";
 			this.query = typeof state?.query === "string" ? state.query.slice(0, 160) : "";
+			this.controller.setDraft(!screen && this.screen === "home" ? undefined : draft, false);
+			// A restored map paints itself when its route is verified.
+			if (this.screen === "map") {
+				this.paintHistory = undefined;
+				this.contentEl.dataset.topicScreen = "map";
+				this.contentEl.removeClass("rar-topic");
+			}
 			await this.map.restore(state?.study, this.screen === "map");
-			this.controller.setDraft(!screen && this.screen === "home" ? undefined : draft);
+			if (this.screen === "map" && this.studyController.topicId) return;
 			if (this.screen !== "map" && !(this.screen === "home" && state?.deferHistory)) await this.controller.refresh();
 			else this.render();
 		}); await this.restoring;
@@ -187,6 +196,8 @@ export class TopicLearningView extends ItemView {
 	private async openRoute(id: string, context?: TopicLearningEntry): Promise<void> {
 		if (id !== this.contextTopic && this.protectHomeDraft()) return;
 		const c = this.controller;
+		await c.ensureCatalog();
+		if (this.closed) return;
 		if (c.draft.id !== id || !c.dirty) {
 			await c.select(id);
 			if (c.draft.id !== id) return;
@@ -229,31 +240,39 @@ export class TopicLearningView extends ItemView {
 		input.value = value; input.maxLength = max; input.dataset.topicField = key; input.disabled = disabled;
 		let composing = false;
 		input.addEventListener("compositionstart", () => { composing = true; });
-		input.addEventListener("compositionend", () => { composing = false; update(input.value); if (key === "history-search") this.render(); else this.refreshDraftControls(); this.persist(); });
-		input.oninput = () => { update(input.value); if (key === "history-search" && !composing) this.render(); else this.refreshDraftControls(); this.persist(); };
+		const onInput = () => {
+			update(input.value);
+			if (key !== "history-search") this.refreshDraftControls();
+			else if (!composing) this.paintHistory?.();
+			this.persist();
+		};
+		input.addEventListener("compositionend", () => { composing = false; onInput(); });
+		input.oninput = onInput;
 	}
 	/** Keep input elements alive while typing, including IME composition and native undo history. */
 	private refreshDraftControls(): void {
 		const c = this.controller, root = this.contentEl;
 		const disable = (action: string, disabled: boolean) => root.querySelectorAll<HTMLButtonElement>(`[data-topic-action="${action}"]`).forEach(b => { b.disabled = disabled; });
-		const intent = c.draft.intent, resets = c.intentDirty && Boolean(c.draft.plan || c.current?.session.plan);
+		const { dirty, intentDirty, editable } = c;
+		const intent = c.draft.intent, resets = intentDirty && Boolean(c.draft.plan || c.current?.session.plan);
 		const saveIntent = root.querySelector<HTMLButtonElement>('[data-topic-action="save-intent"]');
 		saveIntent?.setText(resets ? "保存目标并重置路线" : "保存目标");
-		disable("save-intent", !c.editable || !c.intentDirty || !intent.topic.trim() || !intent.goal.trim());
+		disable("save-intent", !editable || !intentDirty || !intent.topic.trim() || !intent.goal.trim());
 		const resetHint = root.querySelector<HTMLElement>("[data-topic-reset-hint]"); if (resetHint) resetHint.hidden = !resets;
-		const discard = root.querySelector<HTMLButtonElement>('[data-topic-action="discard"]'); if (discard) { discard.hidden = !c.dirty && !c.stale; discard.disabled = c.busy; }
-		disable("save-plan", !this.canSaveRoute());
-		disable("confirm", !c.editable || c.dirty || !!c.preview || !c.current?.session.plan || Boolean(c.current?.session.confirmation));
-		disable("study", !c.editable || c.dirty || !c.current?.session.confirmation || this.studyController.hasDrafts);
-		disable("generate", !c.editable || c.dirty || Boolean(c.current?.session.confirmation) || !this.map.modelReady);
-		disable("plan-preview", !c.editable || c.dirty || Boolean(c.current?.session.confirmation));
-		disable("plan-send", !this.canSendPlan());
-		disable("add-unit", !c.editable || c.intentDirty || (c.draft.plan?.modules.length || 0) >= 12);
-		disable("copy-revision", c.busy || c.dirty); disable("copy-draft", c.busy || !intent.topic.trim() || !intent.goal.trim());
-		const hint = root.querySelector<HTMLElement>("[data-topic-dirty-hint]"); if (hint) hint.hidden = !c.dirty;
+		const discard = root.querySelector<HTMLButtonElement>('[data-topic-action="discard"]'); if (discard) { discard.hidden = !dirty && !c.stale; discard.disabled = c.busy; }
+		disable("save-plan", !this.canSaveRoute(dirty, intentDirty));
+		disable("confirm", !editable || dirty || !!c.preview || !c.current?.session.plan || Boolean(c.current?.session.confirmation));
+		disable("study", !editable || dirty || !c.current?.session.confirmation || this.studyController.hasDrafts);
+		disable("generate", !editable || dirty || Boolean(c.current?.session.confirmation) || !this.map.modelReady);
+		disable("plan-preview", !editable || dirty || Boolean(c.current?.session.confirmation));
+		disable("plan-send", !this.canSendPlan(dirty));
+		disable("add-unit", !editable || intentDirty || (c.draft.plan?.modules.length || 0) >= 12);
+		disable("copy-revision", c.busy || dirty); disable("copy-draft", c.busy || !intent.topic.trim() || !intent.goal.trim());
+		const hint = root.querySelector<HTMLElement>("[data-topic-dirty-hint]"); if (hint) hint.hidden = !dirty;
+		const cards = new Map([...root.querySelectorAll<HTMLElement>("[data-unit-id]")].map(card => [card.dataset.unitId, card]));
+		const disabled = !editable || intentDirty;
 		for (const [index, unit] of (c.draft.plan?.modules || []).entries()) {
-			const card = [...root.querySelectorAll<HTMLElement>("[data-unit-id]")].find(el => el.dataset.unitId === unit.id); if (!card) continue;
-			const disabled = !c.editable || c.intentDirty;
+			const card = cards.get(unit.id); if (!card) continue;
 			card.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLFieldSetElement>("input,textarea,fieldset").forEach(el => { el.disabled = disabled; });
 			card.querySelectorAll<HTMLButtonElement>("button").forEach(b => { b.disabled = disabled || b.dataset.topicAction === "up" && index === 0 || b.dataset.topicAction === "down" && index === c.draft.plan!.modules.length - 1; });
 			for (const check of card.querySelectorAll<HTMLInputElement>("[data-prerequisite]")) {
@@ -313,7 +332,7 @@ export class TopicLearningView extends ItemView {
 		return ["从零梳理核心概念与直觉", "对比常见方法与适用边界"];
 	}
 	private renderHome(): void {
-		const c = this.controller;
+		const c = this.controller, dirty = c.dirty;
 		const home = this.contentEl.createDiv("rar-topic-home");
 		const header = home.createDiv("rar-topic-page-heading");
 		setIcon(header.createSpan({ cls: "rar-topic-emblem", attr: { "aria-hidden": "true" } }), "git-branch");
@@ -362,8 +381,8 @@ export class TopicLearningView extends ItemView {
 			onWebChange: next => { this.requestWeb = next; this.render(); },
 			onError: msg => this.reportError(msg),
 		});
-		this.button(actions, c.dirty ? "继续编辑路线" : "规划多单元路线", "plan-route", () => { void this.navigate(() => this.beginRoute()); }, this.busy);
-		const blocked = this.busy || c.dirty || this.studyController.hasDrafts;
+		this.button(actions, dirty ? "继续编辑路线" : "规划多单元路线", "plan-route", () => { void this.navigate(() => this.beginRoute()); }, this.busy);
+		const blocked = this.busy || dirty || this.studyController.hasDrafts;
 		const visionBlocked = this.pendingImages.length > 0 && topicCurrentModel(this.host)?.vision === false;
 		const start = this.button(actions, "开始学习", "start-map", () => {
 			const question = input.value.trim();
@@ -413,7 +432,7 @@ export class TopicLearningView extends ItemView {
 			event.preventDefault(); start.click();
 		};
 		const status = home.createDiv({ cls: "rar-topic-status", attr: { role: "status" } });
-		const statusText = c.message || (this.opening ? "正在打开主题…" : c.busy ? "正在读取已有主题…" : c.dirty ? "请先完成当前路线的修改，再开始新主题。" : "");
+		const statusText = c.message || (this.opening ? "正在打开主题…" : c.busy ? "正在读取已有主题…" : dirty ? "请先完成当前路线的修改，再开始新主题。" : "");
 		const progress = statusText ? status.createSpan({ text: statusText }) : undefined;
 		if (this.studyController.hasDrafts) this.button(status, "返回未发送的追问", "resume-map", () => {
 			const { topicId, route } = this.studyController;
@@ -422,7 +441,7 @@ export class TopicLearningView extends ItemView {
 				const id = task.firstDraft;
 				if (this.screen === "map" && id && id !== "__root__") this.map.revealNode(id);
 			});
-		}, this.busy || c.dirty);
+		}, this.busy || dirty);
 
 		const history = home.createEl("section", { cls: "rar-topic-recent" });
 		history.createEl("h2", { text: "已有主题" });
@@ -432,8 +451,9 @@ export class TopicLearningView extends ItemView {
 		const state = filters.createEl("select", { attr: { "aria-label": "按学习状态筛选", "data-topic-field": "history-filter" } });
 		for (const [value,text] of Object.entries({all:"全部主题", draft:"有草稿", question:"仍有疑问", revisit:"还想再看"})) state.createEl("option", { value, text });
 		state.value = this.filter;
-		state.onchange = () => { this.filter = state.value as TopicFilter; c.limit = 40; this.render(); };
+		state.onchange = () => { this.filter = state.value as TopicFilter; c.limit = 40; this.paintHistory?.(); };
 		const list = history.createDiv("rar-topic-recent-list");
+		const more = this.moreButton(history);
 		// Leave the composer and search input intact during incremental loading, including IME composition.
 		this.paintHistory = () => {
 			if (c.loadingTotal) {
@@ -441,18 +461,23 @@ export class TopicLearningView extends ItemView {
 				review.setText("待复习 " + c.reviewCount + " 题");
 			}
 			list.empty();
-			this.renderHistoryRows(list, history, blocked);
+			this.renderHistoryRows(list, more, blocked);
 		};
 		this.paintHistory();
 	}
-	private renderHistoryRows(list: HTMLElement, history: HTMLElement, blocked: boolean): void {
+	private moreButton(parent: HTMLElement): HTMLButtonElement {
+		const c = this.controller;
+		return this.button(parent, "显示更多主题", "more", () => { c.limit += 40; this.paintHistory?.(); }, c.busy || this.opening);
+	}
+	private renderHistoryRows(list: HTMLElement, more: HTMLButtonElement, blocked: boolean): void {
 		const c = this.controller, task = this.studyController;
 		const page = c.page(this.query, this.filter, task.hasDrafts ? { topicId: task.topicId, route: task.route, nodeId: task.firstDraft } : undefined);
-		const dates = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
+		const dirty = this.filter === "draft" && c.dirty;
+		homeDate ??= new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
 		for (const item of page.items) {
 			const { route, nodeId, editor } = item.match ?? {};
-			const resume = this.filter === "draft" && !this.busy && (editor ? c.dirty && c.draft.id === item.id
-				: !c.dirty && task.hasDrafts && task.topicId === item.id && task.route === route);
+			const resume = this.filter === "draft" && !this.busy && (editor ? dirty && c.draft.id === item.id
+				: !dirty && task.hasDrafts && task.topicId === item.id && task.route === route);
 			const row = this.button(list, "", "open-map", () => { void this.navigate(async () => {
 				await this.openSavedSession(item.id, editor ? "route" : undefined, route);
 				if (this.screen !== "map" || !nodeId || nodeId === "__root__") return;
@@ -470,18 +495,21 @@ export class TopicLearningView extends ItemView {
 			if (item.activity.some(a => a.revisit)) flags.push("还想再看");
 			if (item.draft || item.activity.some(a => a.draft) || task.hasDrafts && task.topicId === item.id) flags.push("有草稿");
 			info.createSpan({ text: flags.join(" · "), cls: "rar-topic-row-meta" });
-			if (item.updatedAt) row.createEl("time", { text: dates.format(new Date(item.updatedAt)), attr: { datetime: item.updatedAt, title: "最近活动日期" } });
+			if (item.updatedAt) row.createEl("time", { text: homeDate.format(new Date(item.updatedAt)), attr: { datetime: item.updatedAt, title: "最近活动日期" } });
 			setIcon(row.createSpan({ cls: "rar-topic-row-arrow", attr: { "aria-hidden": "true" } }), "chevron-right");
 		}
 		if (page.pending) list.createEl("p", { cls: "rar-topic-muted", text: "正在核对搜索记录…" });
 		else if (!page.count && !c.busy && !c.message) list.createEl("p", { cls: "rar-topic-empty", text: c.total ? "没有符合条件的主题。" : "还没有保存的主题。" });
-		if (!c.loadingTotal && page.items.length < page.count) this.button(history, "显示更多主题", "more", () => { c.limit += 40; this.render(); }, c.busy || this.opening);
+		more.hidden = !!c.loadingTotal || page.items.length >= page.count;
 	}
 	private async navigate(run: () => Promise<void>): Promise<void> {
 		if (this.closed || this.busy) return;
 		this.opening = true; this.controller.message = ""; this.render();
 		try { await run(); }
-		catch (error) { this.reportError(error); }
+		catch (error) {
+			if (this.screen === "home") await this.controller.ensureCatalog();
+			this.reportError(error);
+		}
 		finally { this.opening = false; this.render(); this.persist(); }
 	}
 	private renderRoute(): void {
@@ -508,19 +536,25 @@ export class TopicLearningView extends ItemView {
 		this.button(historyActions, "新建主题", "new", () => { void this.navigate(() => this.openRoute("")); }, this.busy);
 		this.button(historyActions, "重新读取", "refresh", () => { void c.refresh(); }, c.busy);
 		this.field(sidebar, "搜索主题、问题或论文名", "history-search", this.query, 160, value => { this.query = value; c.limit = 40; });
-		sidebar.createEl("p", { text: `已读取 ${c.items.length} / ${c.total} 个主题`, cls: "rar-topic-muted" });
-		const list = sidebar.createDiv("rar-topic-history");
-		const page = c.page(this.query), matches = page.items;
-		for (const item of matches) {
-			const b = this.button(list, "", "select", () => { void this.navigate(() => this.openRoute(item.id)); }, this.busy); b.dataset.topicId = item.id; b.setAttribute("aria-pressed", String(item.id === c.draft.id));
-			b.createEl("strong", { text: item.title }); b.createSpan({ text: item.status });
-			b.createSpan({ text: item.goal.length > 90 ? item.goal.slice(0, 90) + "…" : item.goal });
-			if (item.updatedAt) b.createSpan({ text: new Date(item.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) });
-		}
-		if (page.pending) list.createEl("p", { text: "正在核对搜索记录…" });
-		else if (!c.items.length && !c.busy) list.createEl("p", { text: "还没有保存的主题，从右侧填写目标开始。", cls: "rar-topic-muted" });
-		else if (!matches.length && !c.busy) list.createEl("p", { text: "没有匹配的主题，可修改关键词或读取更多主题。", cls: "rar-topic-muted" });
-		if (matches.length < page.count) this.button(sidebar, "显示更多主题", "more", () => { c.limit += 40; this.render(); }, c.busy);
+		const count = sidebar.createEl("p", { cls: "rar-topic-muted" });
+		const list = sidebar.createDiv("rar-topic-history"), more = this.moreButton(sidebar);
+		this.paintHistory = () => {
+			routeDate ??= new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+			count.setText(`已读取 ${c.items.length} / ${c.total} 个主题`);
+			list.empty();
+			const page = c.page(this.query), matches = page.items;
+			for (const item of matches) {
+				const b = this.button(list, "", "select", () => { void this.navigate(() => this.openRoute(item.id)); }, this.busy); b.dataset.topicId = item.id; b.setAttribute("aria-pressed", String(item.id === c.draft.id));
+				b.createEl("strong", { text: item.title }); b.createSpan({ text: item.status });
+				b.createSpan({ text: item.goal.length > 90 ? item.goal.slice(0, 90) + "…" : item.goal });
+				if (item.updatedAt) b.createSpan({ text: routeDate.format(new Date(item.updatedAt)) });
+			}
+			if (page.pending) list.createEl("p", { text: "正在核对搜索记录…" });
+			else if (!c.items.length && !c.busy) list.createEl("p", { text: "还没有保存的主题，从右侧填写目标开始。", cls: "rar-topic-muted" });
+			else if (!matches.length && !c.busy) list.createEl("p", { text: "没有匹配的主题，可修改关键词或读取更多主题。", cls: "rar-topic-muted" });
+			more.hidden = matches.length >= page.count;
+		};
+		this.paintHistory();
 		if (c.stale) editor.createEl("p", { text: "已保存版本变化或历史需要处理。本地草稿仍保留；可查看历史、恢复已保存内容，或将本地目标另存为新主题。", cls: "rar-topic-warning" });
 		if (c.history?.pending.length) editor.createEl("p", { text: `${c.history.pending.length} 次未完成的保存已保留，不作为当前版本。`, cls: "rar-topic-warning" });
 		for (const error of c.history?.errors || []) editor.createEl("p", { text: error, cls: "rar-topic-warning" });
@@ -550,14 +584,14 @@ export class TopicLearningView extends ItemView {
 		await c.saveIntent(this.materials.mode === "free" ? undefined : this.materials, this.passage);
 		if (!id && c.draft.id) { this.contextTopic = c.draft.id; this.persist(); }
 	}
-	private canSaveRoute(): boolean {
+	private canSaveRoute(dirty = this.controller.dirty, intentDirty = this.controller.intentDirty): boolean {
 		const c = this.controller;
 		const minimum = c.current?.session.plan?.modules.length === 1 ? 1 : 2;
-		return c.editable && !c.intentDirty && c.dirty && (c.draft.plan?.modules.length || 0) >= minimum;
+		return c.editable && !intentDirty && dirty && (c.draft.plan?.modules.length || 0) >= minimum;
 	}
-	private canSendPlan(): boolean {
+	private canSendPlan(dirty = this.controller.dirty): boolean {
 		const c = this.controller;
-		if (!c.preview || !c.editable || c.dirty || c.current?.session.confirmation || !this.map.modelReady) return false;
+		if (!c.preview || !c.editable || dirty || c.current?.session.confirmation || !this.map.modelReady) return false;
 		try { return c.approvedPapers(c.preview).length > 0; } catch { return false; }
 	}
 	private planPaperText(root: HTMLElement, paper: TopicPlanPaper): void {
@@ -671,13 +705,14 @@ export class TopicLearningView extends ItemView {
 	private renderHistory(parent: HTMLElement): void {
 		const c = this.controller; if (!c.history?.revisions.length) return;
 		const history = parent.createEl("details", { cls: "rar-topic-revisions" }); history.createEl("summary", { text: `查看 ${c.history.revisions.length} 个已保存版本` });
+		const disabled = c.busy || c.dirty;
 		for (const r of [...c.history.revisions].sort((a, b) => b.session.updatedAt.localeCompare(a.session.updatedAt) || a.id.localeCompare(b.id))) {
 			const entry = history.createEl("details"); entry.createEl("summary", { text: `${r.session.updatedAt.replace("T", " ").replace(".000Z", " UTC")} · ${r.session.intent.topic}${r.digest === c.current?.digest ? " · 当前版本" : ""}` });
 			entry.createEl("p", { text: "目标：" + r.session.intent.goal }); entry.createEl("p", { text: "基础：" + (r.session.intent.background || "未填写") });
 			this.planOrigin(entry, r.session.planOrigin);
 			for (const unit of r.session.plan?.modules || []) entry.createEl("p", { text: `${unit.title}：${unit.question}；目标：${unit.objective}；先修：${unit.prerequisites.map(id => r.session.plan!.modules.find(m => m.id === id)?.title || id).join("、") || "无"}` });
 			entry.createEl("p", { text: "复制将创建新主题，保留原历史，清除副本中的路线确认。", cls: "rar-topic-muted" });
-			this.button(entry, "从此版本创建副本", "copy-revision", () => { void c.copyRevision(r.digest); }, c.busy || c.dirty);
+			this.button(entry, "从此版本创建副本", "copy-revision", () => { void c.copyRevision(r.digest); }, disabled);
 		}
 	}
 }

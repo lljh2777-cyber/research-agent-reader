@@ -8,12 +8,26 @@ const REVISION_ID = /^v-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]
 const LIMIT = 128 * 1024;
 export interface TopicRevision { version: 1; id: string; parent: string | null; session: TopicSession; digest: string; }
 export interface TopicHistory { revisions: TopicRevision[]; current?: TopicRevision; pending: string[]; errors: string[]; }
+interface CheckedRevision { body: string; marker: string; revision: TopicRevision; size: number }
 const decode = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
 
 /** Reuse a verified summary only while every body and publication marker is unchanged. */
 export function historyStamp(entries: StorageEntry[]): string | undefined {
 	if (!entries.length || !entries.every(e => !e.directory && e.version)) return;
 	return topicDigest(entries.map(e => [e.name, e.version] as const).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+/** Limit open files even on a cold route. Report failures in file order, regardless of IO order. */
+export async function readHistoryBatch<T>(ids: string[], read: (id: string) => Promise<T>, errors: string[]): Promise<T[]> {
+	const records: T[] = [];
+	for (let i = 0; i < ids.length; i += 4) {
+		const batch = await Promise.allSettled(ids.slice(i, i + 4).map(read));
+		batch.forEach((result, offset) => {
+			if (result.status === "fulfilled") records.push(result.value);
+			else errors.push(ids[i + offset] + "：" + String(result.reason));
+		});
+	}
+	return records;
 }
 
 function validateRevision(raw: unknown, sessionId: string, revisionId: string): TopicRevision {
@@ -29,6 +43,8 @@ function validateRevision(raw: unknown, sessionId: string, revisionId: string): 
 
 /** Reuses fixed-root create-only IO, not paper identity/storage semantics. No startup writes. */
 export class TopicSessionStore {
+	// One active editor only. A home scan must not populate this cache with unrelated topics.
+	private active?: { id: string; files: Map<string, CheckedRevision> };
 	constructor(readonly storage: SourceStorage) {}
 	async list(): Promise<string[]> {
 		const entries = await this.storage.list(TOPIC_DIRECTORY);
@@ -54,25 +70,39 @@ export class TopicSessionStore {
 	private async verified(id: string, listed?: StorageEntry[]): Promise<TopicHistory> {
 		if (!TOPIC_ID.test(id)) throw new Error("主题会话标识无效");
 		const history: TopicHistory = { revisions: [], pending: [], errors: [] }, root = `${TOPIC_DIRECTORY}/${id}`;
+		const previous = this.active?.id === id ? this.active.files : undefined;
+		const files = !listed || previous ? new Map<string, CheckedRevision>() : undefined;
+		let size = 0;
 		try {
-			const entries = listed ?? await this.storage.list(root);
+			const entries = listed ?? await this.storage.list(root, true);
 			if (entries.length > 256) throw new Error("主题路线历史超过 128 次保存上限");
-			const names = new Set(entries.map(entry => entry.name)), attempts = new Set<string>();
+			const versions = new Map(entries.map(entry => [entry.name, entry.version])), attempts = new Set<string>();
 			for (const entry of entries) {
 				const revisionId = entry.name.replace(/\.(json|ready)$/, "");
 				if (entry.directory || !/\.(json|ready)$/.test(entry.name) || !REVISION_ID.test(revisionId)) history.errors.push("无法识别的主题历史条目：" + entry.name);
 				else attempts.add(revisionId);
 			}
+			const published: string[] = [];
 			for (const revisionId of [...attempts].sort()) {
-				if (!names.has(revisionId + ".ready")) { history.pending.push(revisionId); continue; }
-				try {
-					const bytes = await this.storage.read(root + "/" + revisionId + ".json", LIMIT), marker = await this.storage.read(root + "/" + revisionId + ".ready", 64);
-					if (!bytes || !marker || bytes.length > LIMIT || marker.length !== 64) throw new Error("主题提交正文或标记缺失／无效");
-					const revision = validateRevision(JSON.parse(decode(bytes)), id, revisionId);
-					if (decode(marker) !== revision.digest) throw new Error("主题提交标记不一致");
-					history.revisions.push(revision);
-				} catch (error) { history.errors.push(revisionId + "：" + String(error)); }
+				(versions.has(revisionId + ".ready") ? published : history.pending).push(revisionId);
 			}
+			history.revisions = await readHistoryBatch(published, async revisionId => {
+				const body = versions.get(revisionId + ".json"), ready = versions.get(revisionId + ".ready");
+				const cached = previous?.get(revisionId);
+				if (files && cached && cached.body === body && cached.marker === ready) {
+					files.set(revisionId, cached); size += cached.size;
+					return cached.revision;
+				}
+				const bytes = await this.storage.read(root + "/" + revisionId + ".json", LIMIT), marker = await this.storage.read(root + "/" + revisionId + ".ready", 64);
+				if (!bytes || !marker || bytes.length > LIMIT || marker.length !== 64) throw new Error("主题提交正文或标记缺失／无效");
+				const revision = validateRevision(JSON.parse(decode(bytes)), id, revisionId);
+				if (decode(marker) !== revision.digest) throw new Error("主题提交标记不一致");
+				if (files && body && ready) {
+					files.set(revisionId, { body, marker: ready, revision, size: bytes.byteLength });
+					size += bytes.byteLength;
+				}
+				return revision;
+			}, history.errors);
 			const byDigest = new Map(history.revisions.map(revision => [revision.digest, revision])), parents = new Set<string>();
 			const processed = new Set<string>();
 			for (const revision of history.revisions) {
@@ -92,7 +122,9 @@ export class TopicSessionStore {
 			if (!history.errors.length && heads.length === 1) history.current = heads[0];
 		} catch (error) { history.errors.push(String(error)); }
 		history.errors = [...new Set(history.errors)];
-		return history;
+		if (files && !history.errors.length) this.active = files.size && size <= 4 * 1024 * 1024 ? { id, files } : undefined;
+		// Even a failed history can contain revisions shared with the last verified snapshot.
+		return files?.size ? structuredClone(history) : history;
 	}
 
 	async append(raw: TopicSession, expected: string | null, signal?: AbortSignal): Promise<TopicRevision> {

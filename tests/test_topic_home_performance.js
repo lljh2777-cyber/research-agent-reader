@@ -89,6 +89,48 @@ function vault() {
 	};
 }
 
+async function editorReads() {
+	const io = journal(), read = io.read;
+	let reads = 0;
+	io.read = async path => { reads++; return read(path); };
+	const topics = new TopicLearningService(new TopicSessionStore(io));
+	let revision = await topics.createMap("路线编辑", { mode:"free", papers:[] });
+	const id = revision.session.id;
+	for (let i = 1; i < 25; i++) {
+		revision = await topics.editPlan(id, revision.digest, { ...revision.session.plan,
+			modules:[{ ...revision.session.plan.modules[0], question:"问题 " + i }] });
+	}
+	const editor = new TopicWorkspaceController(topics, () => {});
+	await editor.refresh();
+	await editor.select(id);
+	editor.draft.intent.goal = "新目标";
+	reads = 0;
+	await editor.saveIntent();
+	assert.equal(editor.history.revisions.length, 26, editor.message);
+	assert.equal(reads, 2, "read only the new revision and its marker");
+	const clean = structuredClone(editor.history);
+	editor.current.session.intent.goal = "caller mutation";
+	assert.deepEqual(await topics.store.read(id), clean);
+	for (const ext of [".json", ".ready"]) {
+		const path = [...io.files.keys()].find(p => p.endsWith(ext)), bytes = io.files.get(path);
+		const broken = Buffer.from(bytes); broken[0] ^= 1; io.change(path, broken);
+		const failed = await topics.store.read(id);
+		assert(failed.errors.length && !failed.current);
+		failed.revisions[0].session.intent.goal = "failed history mutation";
+		io.change(path, bytes);
+		assert.deepEqual(await topics.store.read(id), clean);
+	}
+	const other = new TopicLearningService(new TopicSessionStore(io));
+	await other.editIntent(id, clean.current.digest, { ...clean.current.session.intent, goal:"其他窗口" });
+	await editor.refresh();
+	assert(editor.stale);
+	assert.equal(editor.current.session.intent.goal, "其他窗口");
+	io.versions = false;
+	reads = 0;
+	await editor.refresh();
+	assert.equal(reads, 54, "without versions every revision and marker must be checked");
+}
+
 (async () => {
 	const memory = journal(), { topics, study, sessions } = await seed(memory);
 	const disk = process.argv[2] === "--files";
@@ -139,6 +181,7 @@ function vault() {
 	console.log(JSON.stringify(metrics));
 	if (disk) { console.log("TOPIC_HOME_FILE_PERFORMANCE_OK"); return; }
 
+	await editorReads();
 	// A second window appends one mark and edits another topic. Nothing else should be replayed.
 	const before = await study.get(id,route);
 	await study.mark(id,route,before.head,before.nodes[0].id,"understood");

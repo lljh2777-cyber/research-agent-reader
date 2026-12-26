@@ -867,6 +867,18 @@ async function testCollapseDuringInlineAndSideStreaming() {
 	assert.equal(c.ui.selectedId, liveId);
 	assert(!c.ui.collapsed.includes(rootId));
 	assert(root.querySelector(`[data-study-node="${liveId}"]`).classes.has("is-inline-expanded"));
+	const early = c.live;
+	const querySelector = root.querySelector;
+	let lookups = 0;
+	root.querySelector = function(selector) { lookups++; return querySelector.call(this, selector); };
+	for (let i = 0; i < 200; i++) liveDelta("续");
+	assert.equal(lookups, 0, "a burst of deltas should not query the map before paint");
+	assert.equal(frames.size, 1);
+	assert.equal(early.content, "初始增量");
+	assert.equal(c.live.content, "初始增量" + "续".repeat(200));
+	root.querySelector = querySelector;
+	flushFrames();
+	assert.match(root.querySelector(`[data-answer-node="${liveId}"]`).textContent, /续{200}/);
 
 	// Collapse root mid-stream: must not throw offsetHeight, fallback selection to rootId, and allow fit-map.
 	const rootCard = root.querySelector(`[data-study-node="${rootId}"]`);
