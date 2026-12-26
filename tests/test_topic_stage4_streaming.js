@@ -509,13 +509,24 @@ async function testAnswerSources() {
 	assert.match(root.textContent,/已检索但未引用/); assert.match(root.textContent,/正文引用 0 条/);
 	const table = root.byClass("rar-paper-comparison");
 	assert.equal(table.tree.filter(el=>el.tag==="tr").length,6);
-	assert.equal(table.tree.filter(el=>el.tag==="td" && el.textContent==="未找到证据").length,99);
+	assert.equal(table.tree.filter(el=>el.tag==="td" && el.textContent.includes("未检索此项")).length,79);
+	assert.equal(table.tree.filter(el=>el.tag==="td" && el.textContent==="超出本轮上限").length,20);
+	assert.match(table.textContent,/16\/20（80%）.*1\/100（1%）/);
 	assert.match(table.textContent,/\[4\].*Results.*第 19 页.*正文未引用/);
 	table.action("compare-source").click(); assert.deepEqual(opened,hits[3]);
 	assert(!root.action("web-source")); root.action("select-batch").click();
 	assert.deepEqual(panel.materials.papers, selected.papers.slice(16));
 	assert.equal(panel.controller.ui.drafts[rootNode.id],"逐篇比较");
 	assert.equal(root.byClass("rar-paper-comparison").tree.filter(el=>el.tag==="td").length,100);
+	root.action("compare-batch").click();
+	assert.deepEqual(panel.materials.papers,selected.papers.slice(16));
+	assert.equal(panel.controller.ui.drafts[rootNode.id],"逐篇比较");
+	assert.match(root.textContent,/先发送或清空/);
+	panel.controller.clearDrafts();
+	root.action("compare-batch").click();
+	assert.match(panel.controller.ui.drafts[rootNode.id],/^逐篇比较研究问题/);
+	assert.deepEqual(panel.materials.papers,selected.papers.slice(0,16));
+	assert.equal((await service.get(id,route)).head,study.head);
 	panel.dispose();
 	const ask = {kind:"ask", parentId:rootNode.id, newBranch:true, question:"再核对"};
 	const tavily = () => ({name:"mock", model:"mock", images:true,topicStreaming:true,
@@ -530,6 +541,35 @@ async function testAnswerSources() {
 	assert(!report.includes("data:image"));
 	const usage = citationUsage("[2] [2] [8] [网络 W1]",2);
 	assert.deepEqual([...usage.used],[2]); assert.deepEqual([...usage.invalid],["8"]);
+}
+
+function testMergedTable() {
+	const {renderTopicComparison}=loadReading("views/topic-comparison.ts");
+	const doc={}, root=new MockElement(doc,"div");
+	const hit=(source,section,text,page)=>({source,section,at:0,kind:"论文原文",title:source,digest:"a".repeat(64),text,page});
+	const a=hit("A.pdf","Methods","Trial A",3), b=hit("A.pdf","Results","Value A",4), c=hit("B.pdf","Results","Value B",8);
+	const local=hit("A.pdf","Sample","Volunteers A",5);
+	const scope=hits=>({mode:"selected",papers:hits.map(c=>"file:"+c.source)});
+	const evidence=hits=>({materials:scope(hits),citations:hits,coverage:hits.map((c,i)=>({
+		id:"file:"+c.source,title:c.title,status:"included",numbers:[i+1],comparison:{checks:{},local:[]}
+	}))});
+	const first=evidence([a]),second=evidence([b,c]);
+	first.coverage[0].comparison.local.push(local);
+	const nodes=[first,second].map((evidence,i)=>({id:"n-"+i,status:"done",title:"对照",content:"原文 [1]",attempts:[{evidence}]}));
+	let opened;
+	renderTopicComparison(root,nodes,nodes[1],second,new Set([1]),cite=>{opened=cite;},()=>assert.fail(),false);
+	assert(!root.textContent.includes("Trial A"));
+	const toggle=root.action("compare-round");
+	toggle.checked=true;toggle.onchange();
+	assert.match(root.textContent,/汇总 2 轮.*3\/10.*4\/10/);
+	assert.match(root.textContent,/问答 1 · \[1\] · Methods · 第 3 页 · 正文已引用/);
+	assert.match(root.textContent,/本轮 · \[1\] · Results · 第 4 页 · 正文已引用/);
+	assert.match(root.textContent,/仅本地补查 · Sample · 第 5 页 · 未发送/);
+	const buttons=root.tree.filter(n=>n.attrs["data-study-action"]==="compare-source");
+	assert.equal(buttons.length,4);
+	for(const [i,source] of [local,a,b,c].entries()){buttons[i].click();assert.equal(opened,source);}
+	toggle.checked=false;toggle.onchange();
+	assert(!root.textContent.includes("Trial A"));assert.equal(root.tree.filter(n=>n.tag==="td").length,10);
 }
 
 async function testCodexStreamingOpenAIAndPersistence() {
@@ -750,6 +790,7 @@ async function testCollapseDuringInlineAndSideStreaming() {
 	await testAssessmentDoesNotSubmitDraft();
 	await testPinnedContinuation();
 	await testAnswerSources();
+	testMergedTable();
 	await testCollapseDuringInlineAndSideStreaming();
 	await testTruncationContinueWebAndImages();
 	await testCodexStreamingOpenAIAndPersistence();

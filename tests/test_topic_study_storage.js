@@ -20,7 +20,15 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
   const {id,route}=JSON.parse(await fs.readFile(path.join(process.argv[3],'comparison.json'),'utf8'));
   const catalog=new TopicWorkspaceController(f.topics,()=>{},f.store);
   await catalog.refresh();
-  assert.equal(catalog.reviewCount,2);
+  assert.equal(catalog.reviewCount,3);
+  const quiz=catalog.reviewQueue().find(row=>row.interaction==='feedback');
+  assert.equal(quiz.question,'样本有多少人？');
+  const pairedStudy=await f.service.get(quiz.topicId,quiz.route);
+  const reply=pairedStudy.nodes.find(n=>n.id===quiz.nodeId);
+  assert.equal(reply.question,'我认为有 57 人');
+  assert.equal(pairedStudy.nodes.find(n=>n.id===reply.parentId).interaction,'assessment');
+  await f.service.mark(quiz.topicId,quiz.route,pairedStudy.head,quiz.nodeId,'understood');
+  await catalog.refresh();
   const item=catalog.reviewQueue().find(row=>row.state==='question');
   const reviewed=await f.service.get(item.topicId,item.route);
   assert.equal(reviewed.session.planOrigin.kind,'selected-papers');
@@ -28,6 +36,8 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
   const columns=comparisonColumns(reviewed.nodes[0].attempts[0].evidence);
   assert.deepEqual(columns.map(c=>c.cells.get('结果')[0].quote),['Result A','Result B']);
   assert.equal(columns[1].cells.get('结果')[0].number,2);
+  assert.equal(columns[0].cells.get('样本')[0].cite.text,'Local sample A');
+  assert.equal(columns[0].cells.get('样本')[0].number,undefined);
   await f.service.mark(item.topicId,item.route,reviewed.head,item.nodeId,'understood');
   await catalog.refresh(); assert.equal(catalog.reviewCount,1);
   assert.equal(catalog.reviewQueue()[0].topicId,expected.session.id);
@@ -89,12 +99,18 @@ const open=root=>{const io=new FileSourceStorage(root),topics=new TopicLearningS
  const plan=await f.topics.plan(pairId,draft.digest,{name:'Mock',model:'outline',complete:async()=>JSON.stringify(confirmed.session.plan)},undefined,undefined,approved);
  const pairReady=await f.topics.confirmPlan(pairId,plan.digest);
  const pairService=new TopicStudyService(f.store,f.topics,async(scope,q,signal,query,report)=>{
-  report(scope.papers.map((ref,i)=>({id:ref,title:approved[i].title,status:'included',numbers:[i+1]})));
+  report(scope.papers.map((ref,i)=>({id:ref,title:approved[i].title,status:'included',numbers:[i+1],
+   comparison:{checks:{样本:'scanned',结果:'scanned'},local:[{title:approved[i].title,source:ref.slice(5),kind:'论文原文',at:10,
+    section:'Sample',text:'Local sample '+approved[i].title,digest:'a'.repeat(64)}]}})));
   return approved.map(({title})=>({title,source:title+'.md',kind:'论文原文',at:0,section:'Results',text:'Result '+title,digest:'a'.repeat(64)}));
  });
  const pairRoute=await pairService.start(pairId,pairReady.digest);
  const resultHistory=await pairService.generate(pairId,pairRoute,(await pairService.get(pairId,pairRoute)).head,{kind:'next'},compare);
- await pairService.mark(pairId,pairRoute,resultHistory.study.head,resultHistory.study.nodes[0].id,'question');
+ const marked=await pairService.mark(pairId,pairRoute,resultHistory.study.head,resultHistory.study.nodes[0].id,'question');
+ const mock=content=>()=>({name:'Mock',model:'quiz',complete:async()=>JSON.stringify({title:'自测',content})});
+ const test=await f.service.generate(pairId,pairRoute,marked.study.head,{kind:'assessment',parentId:marked.study.nodes[0].id,quote:'共 72 人。'},mock('样本有多少人？'));
+ const feedback=await f.service.generate(pairId,pairRoute,test.study.head,{kind:'ask',parentId:test.study.nodes.at(-1).id,question:'我认为有 57 人',newBranch:false},mock('应为 72 人'));
+ await f.service.mark(pairId,pairRoute,feedback.study.head,feedback.study.nodes.at(-1).id,'revisit');
  const names=await fs.readdir(folder),snapshot=await Promise.all(names.map(n=>fs.readFile(path.join(folder,n))));
  const result=execFileSync(process.execPath,[__filename,'probe',root],{encoding:'utf8',windowsHide:true});assert(result.includes('STUDY_RESTART_OK'));
  for(let i=0;i<names.length;i++)assert.deepEqual(await fs.readFile(path.join(folder,names[i])),snapshot[i]);

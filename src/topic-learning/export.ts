@@ -3,6 +3,7 @@ import { learningAncestors } from "../learning/graph";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb } from "./teaching";
 import { scopeNames } from "./materials";
+import { comparisonColumns, comparisonSummary } from "./comparison";
 import type { SourceStorage } from "../sources/storage";
 import { topicDigest } from "./contracts";
 import { assessmentPassage, assessmentQuestion, isAssessment, isFeedback, UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "./study";
@@ -52,6 +53,12 @@ export function topicExportContent(study: TopicStudy, scope: TopicExportScope, n
 				"检索片段 " + citations.length + " 条 · " + usage.summary, "", "AI 生成，结论及来源未经独立核验。", "");
 			if (evidence?.coverage) for (const row of evidence.coverage) body.push("- " + line(row.title) + " · " + coverageLabel(row, usage.used, true));
 			else if (materials?.mode === "selected") for (const id of materials.papers) body.push("- " + line(id));
+			if (evidence?.coverage?.some(r => r.comparison)) {
+				body.push("", comparisonSummary(comparisonColumns(evidence)), "");
+				for (const row of evidence.coverage) for (const cite of row.comparison?.local || []) {
+					body.push("- 仅本地补查（未发送） · " + [row.title, cite.source, cite.section, cite.page && "第 " + cite.page + " 页", "偏移 " + cite.at].filter(Boolean).map(s => line(String(s))).join(" · "));
+				}
+			}
 			for (const [i,c] of citations.entries()) body.push("- [" + (i+1) + "] " + c.kind + " · " + line(c.title) + (c.page ? " · 第 " + c.page + " 页" : "") + " · " + (usage.used.has(i+1) ? "已引用" : "未引用"));
 			for (const image of evidence?.images || []) body.push("- 附图 · " + line(image.label));
 			if (web) {

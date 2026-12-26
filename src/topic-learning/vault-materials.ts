@@ -50,7 +50,8 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const markdownFiles = () => app.vault.getMarkdownFiles?.() || [];
 	const fileByPath = (path: string) => app.vault.getFileByPath ? app.vault.getFileByPath(path) : markdownFiles().find(file => file.path === path);
 	const best = new Map<string, Candidate[]>();
-	const requested = selected && refs.size > 1 ? requestedRows(question) : [];
+	const requested = selected && (refs.size > 1 || question.startsWith("逐篇比较")) ? requestedRows(question) : [];
+	const originals = new Set<string>();
 	const byDimension = new Map<string, Map<ComparisonRow, Candidate>>();
 	const previews = new Map<string, TopicSearchHit>();
 	const byScore = (a: Candidate, b: Candidate) => b.score - a.score;
@@ -158,6 +159,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			const matches = new Map<number, Candidate>();
 			for (const part of passages) {
 				if (selected) readable.add(group);
+				if (requested.length && kind === "论文原文") originals.add(group);
 				const row = { source, title, kind, digest, ...part, ...(page ? { page } : {}) };
 				if (selected && refs.has("file:" + source) && !previews.has(source)) previews.set(source, { ...row, previewOnly: true });
 				const match = ranked?.find(({ hit }) => part.at < hit.end && part.at + part.text.length > hit.start);
@@ -224,7 +226,7 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	const priority = new Set([...byDimension.values()].flatMap(rows => [...rows.values()]));
 	const ordered = [...priority].sort(byScore).concat([...best.values()].flat().filter(c => !priority.has(c)).sort(byScore));
 	const chosen = new Set<Candidate>();
-	async function choose(hit: Candidate) {
+	async function verified(hit: Candidate) {
 		const { source, digest } = hit.row;
 		if (mineru.has(source)) {
 			if (!checked.has(source)) {
@@ -234,9 +236,12 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 					checked.set(source, !!file && contentHash(await app.vault.read(file)) === digest);
 				} catch { signal.throwIfAborted(); checked.set(source, false); }
 			}
-			if (!checked.get(source)) return;
+			return checked.get(source) === true;
 		}
-		chosen.add(hit);
+		return true;
+	}
+	async function choose(hit: Candidate) {
+		if (await verified(hit)) chosen.add(hit);
 	}
 	if (selected && refs.size > 1) {
 		const counts = new Map<string, number>();
@@ -256,15 +261,43 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 	}
 	signal.throwIfAborted();
 	const ranked = [...chosen].sort(byScore);
-	if (report) report(selected ? [...refs].map(id => {
+	const coverage: TopicCoverage[] = selected && report ? [...refs].map(id => {
 		const group = aliases.get(id) ?? id;
 		const title = (titles.get(group) || parseTopicFileRef(id) || id).slice(0, 500);
 		const numbers = ranked.flatMap((hit, i) => hit.group === group ? [i + 1] : []);
 		const hits = [...(best.get(group) ?? []), ...(byDimension.get(group)?.values() ?? [])];
 		const failed = !readable.has(group) || (hits.length && hits.every(hit => checked.get(hit.row.source) === false));
 		return { id, title, numbers, status: numbers.length ? "included" : failed ? "failed" : hits.length ? "limit" : "miss" };
-	}) : [], scanStats);
+	}) : [];
 	const result: TopicSearchHit[] = ranked.map(hit => hit.row);
+	if (requested.length && coverage.length) {
+		// Reuse the scan, keeping extra passages separate from numbered model inputs.
+		// Reserve room in the 512 KiB request event for web sources, attachments and metadata.
+		let remaining = Math.min(128 * 1024, 368 * 1024 - Buffer.byteLength(JSON.stringify([scope, coverage, result])));
+		const filled = coverage.map(paper => new Set(paper.numbers.flatMap(n =>
+			matchingPassages(result[n - 1]).map(match => match.name))));
+		for (const paper of coverage) paper.comparison = { checks: {}, local: [] };
+		for (const name of requested) for (const [index, paper] of coverage.entries()) {
+			signal.throwIfAborted();
+			const group = aliases.get(paper.id) ?? paper.id;
+			const { checks, local } = paper.comparison!;
+			if (!originals.has(group) || paper.status === "failed") continue;
+			checks[name] = "scanned";
+			if (filled[index].has(name)) continue;
+			const candidate = byDimension.get(group)?.get(name);
+			if (!candidate) continue;
+			const file = parseTopicFileRef(paper.id);
+			if (file && file !== candidate.row.source) { checks[name] = "failed"; continue; }
+			const size = Buffer.byteLength(JSON.stringify(candidate.row)) + 1;
+			if (size > remaining) { checks[name] = "limit"; continue; }
+			if (!await verified(candidate)) { checks[name] = "failed"; continue; }
+			local.push(candidate.row);
+			remaining -= size;
+			for (const match of matchingPassages(candidate.row)) filled[index].add(match.name);
+		}
+	}
+	signal.throwIfAborted();
+	report?.(coverage, scanStats);
 	// Preserve the standalone temporary-file preview API. Previews never enter study evidence.
 	if (selected && refs.size === 1 && result.length < limit) for (const preview of previews.values()) {
 		if (!result.some(row => row.source === preview.source && row.page === preview.page && row.at === preview.at)) result.push(preview);

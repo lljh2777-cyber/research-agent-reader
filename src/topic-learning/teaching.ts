@@ -2,6 +2,7 @@ import type { ReadingBackendRequest, ReadingImage } from "../reading/types";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { finishReadingWeb, readingWebInstruction } from "../reading/web";
 import { topicObject } from "./contracts";
+import { comparisonColumns, comparisonStats } from "./comparison";
 import type { TopicCoverage, TopicEvidence, TopicWebEvidence } from "./materials";
 import { isAssessment, isFeedback, studyContext, type TopicNodeSpec, type TopicStudy, type TopicStudyNode } from "./study";
 import { STUDY_PROMPT_VERSION, topicTeachingRules, type TopicTeachingPromptVersion } from "./teaching-rules";
@@ -72,6 +73,11 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 	if (evidence?.coverage?.some(row => !row.numbers.length)) {
 		const count = evidence.coverage.filter(row => row.numbers.length).length;
 		system += "\n已选 " + evidence.coverage.length + " 篇，本轮片段覆盖 " + count + " 篇。仅比较有证据的文献，说明缺口，不推测其余论文的内容。";
+	}
+	if (evidence?.coverage?.some(row => row.comparison)) {
+		const { sent, total } = comparisonStats(comparisonColumns(evidence));
+		system += "\n本轮提供的论文原文按研究问题、样本、方法、结果和局限匹配了 " + sent + "/" + total
+			+ " 个比较项。只比较本轮片段支持的内容，缺少依据的项目明确标为本轮证据不足，不推断原文未报告。";
 	}
 	if (options?.images?.length) system += "\n已附带用户提供的图像，仅结合图像实际可见信息分析；不清晰或未显示处如实说明，不臆测细节。";
 	if (options?.web) {

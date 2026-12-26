@@ -1,6 +1,6 @@
 import { topicScopeControl } from "./topic-scope";
-import { comparisonColumns, comparisonRows } from "../topic-learning/comparison";
-import { continuationIssue, parseMaterials, retrievalSummary, scopeNames, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicEvidence } from "../topic-learning/materials";
+import { renderTopicComparison } from "./topic-comparison";
+import { continuationIssue, parseMaterials, retrievalSummary, scopeNames, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation } from "../topic-learning/materials";
 import type { TopicPassage } from "../learning/entry";
 import { learningAncestors } from "../learning/graph";
 import { readingWebQuery } from "../reading/web";
@@ -848,19 +848,25 @@ export class TopicStudyPanel {
 		const hasBranchChildren = c.study!.nodes.some(n => n.parentId === node.id && n.branchId);
 		if (evidence?.coverage?.length) {
 			const rows = evidence.coverage, covered = rows.filter(row => row.numbers.length).length;
+			const prepare = (papers: string[], question: string) => {
+				if (c.busy) return;
+				if (c.hasDraft(node.id)) { this.showError("请先发送或清空此节点的草稿，再切换补查范围。"); return; }
+				this.materials = { mode: "selected", papers };
+				c.ui.drafts[node.id] = question;
+				this.render(); this.persist();
+			};
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
-			details.createEl("summary", { text: "已选 " + rows.length + " 篇，本轮覆盖 " + covered + " 篇" + (covered < rows.length ? " · 存在无法比较的文献" : "") });
+			details.createEl("summary", { text: "已选 " + rows.length + " 篇，本轮覆盖 " + covered + " 篇" + (covered < rows.length ? " · 部分文献没有片段发给模型" : "") });
 			for (const row of rows) details.createEl("p", { text: row.title + " · " + coverageLabel(row, usage.used, true), cls: row.numbers.length ? "rar-study-muted" : "rar-study-fallback" });
-			const remaining = rows.filter(row => row.status === "limit");
+			const remaining = quiz ? [] : rows.filter(row => row.status === "limit");
 			for (let i = 0; i < remaining.length; i += TOPIC_CITATION_LIMIT) {
 				const batch = remaining.slice(i, i + TOPIC_CITATION_LIMIT);
 				this.button(details, "选择未覆盖的第 " + (1 + i / TOPIC_CITATION_LIMIT) + " 批（" + batch.length + " 篇）", "select-batch", () => {
-					this.materials = { mode: "selected", papers: batch.map(r => r.id) };
-					if (!c.ui.drafts[node.id]?.trim()) c.ui.drafts[node.id] = primaryQ;
-					this.render(); this.persist();
+					prepare(batch.map(r => r.id), primaryQ);
 				}, c.busy);
 			}
-			if (rows.length > 1) this.renderComparison(article, evidence, usage.used);
+			if (rows.length > 1 || rows[0].comparison) renderTopicComparison(article, c.study!.nodes, node, evidence, usage.used,
+				cite => { void this.host.openTopicCitation(cite).catch(error => this.showError(error)); }, quiz ? undefined : prepare, c.busy);
 		}
 		const field = article.createEl("label", { cls: "rar-study-field" });
 		const fieldHead = field.createDiv({ cls: "rar-study-field-head" });
@@ -904,40 +910,6 @@ export class TopicStudyPanel {
 			follow.click();
 		};
 		if (content && !c.busy) this.selectionAsk(content, input, updateDraft);
-	}
-	private renderComparison(root: HTMLElement, evidence: TopicEvidence, used: Set<number>): void {
-		const box = root.createEl("details", { cls: "rar-paper-comparison" });
-		box.createEl("summary", { text: "逐篇比较 · 核对原文" });
-		box.createEl("p", { cls: "rar-study-muted", text: "按本轮论文原文的章节和中英文关键词归类。展开格子查看完整片段。“未找到证据”仅指本轮没有匹配片段。" });
-		const scroll = box.createDiv({ cls: "rar-comparison-scroll", attr: { tabindex: "0", role: "region", "aria-label": "横向滚动查看各篇论文" } });
-		const table = scroll.createEl("table", { attr: { "aria-label": "逐篇比较原文证据" } });
-		const head = table.createEl("thead").createEl("tr"), body = table.createEl("tbody");
-		head.createEl("th", { text: "核对项", attr: { scope: "col" } });
-		const columns = comparisonColumns(evidence);
-		for (const [index, { paper }] of columns.entries()) {
-			const col = head.createEl("th", { attr: { scope: "col", title: paper.title + " · " + paper.id } });
-			col.createEl("strong", { text: (index + 1) + ". " + paper.title });
-			col.createEl("div", { cls: "rar-study-muted", text: coverageLabel(paper, used, true) });
-		}
-		for (const name of comparisonRows) {
-			const tr = body.createEl("tr");
-			tr.createEl("th", { attr: { scope: "row" }, text: name });
-			for (const { cells } of columns) {
-				const cell = tr.createEl("td"), entries = cells.get(name);
-				if (!entries?.length) { cell.createSpan({ cls: "rar-study-muted", text: "未找到证据" }); continue; }
-				const details = cell.createEl("details");
-				const quote = entries[0].quote;
-				details.createEl("summary", { text: (quote.length > 100 ? quote.slice(0, 100) + "…" : quote) + " · " + entries.length + " 条" });
-				for (const { number, cite } of entries) {
-					const page = cite.page && "第 " + cite.page + " 页";
-					details.createEl("p", { cls: "rar-study-muted", text: ["[" + number + "]", cite.section, page, used.has(number) ? "正文已引用" : "正文未引用"].filter(Boolean).join(" · ") });
-					details.createEl("blockquote", { text: cite.text });
-					this.button(details, "打开原文 [" + number + "]", "compare-source", () => {
-						void this.host.openTopicCitation(cite).catch(error => this.showError(error));
-					});
-				}
-			}
-		}
 	}
 	private linkCitations(root: HTMLElement, citations: TopicCitation[]): void {
 		const doc = root.ownerDocument;

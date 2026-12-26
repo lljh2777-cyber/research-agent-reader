@@ -1,4 +1,5 @@
 import type { LibraryPaper } from "../library/types";
+import { comparisonRows, type ComparisonRow } from "./comparison";
 export const scopeNames = { free: "自由讨论", selected: "选定文献", vault: "整个知识库" } as const;
 export interface TopicMaterials { mode: keyof typeof scopeNames; papers: string[] }
 export interface TopicCitation { kind: "论文原文" | "中文译文" | "原句摘录" | "个人批注" | "知识笔记" | "仅书目"; title: string; source: string; at: number; digest: string; text: string; page?: number; section?: string }
@@ -12,6 +13,11 @@ export interface TopicCoverage {
 	title: string;
 	status: "included" | "miss" | "failed" | "limit";
 	numbers: number[];
+	/** These local-only passages never receive a model citation number. */
+	comparison?: {
+		checks: Partial<Record<ComparisonRow, "scanned" | "limit" | "failed">>;
+		local: TopicCitation[];
+	};
 }
 export interface TopicScan { files: number; pdfReads: number; pdfBytes: number }
 export interface TopicEvidence {
@@ -37,13 +43,16 @@ export function parseMaterials(raw: unknown): TopicMaterials {
 	if (!v || !Object.prototype.hasOwnProperty.call(scopeNames, v.mode) || !Array.isArray(v.papers) || v.papers.length > 100 || !v.papers.every(id => typeof id === "string" && id.length <= 800 && (/^(source|record|note):./.test(id) || isSafeTopicFileRef(id)))) throw new Error("资料范围无效");
 	return { mode: v.mode, papers: [...new Set(v.papers)] };
 }
-export function parseEvidence(raw: unknown): TopicEvidence {
-	const v = raw as TopicEvidence, materials = parseMaterials(v?.materials);
-	if (!Array.isArray(v.citations) || v.citations.length > TOPIC_CITATION_LIMIT) throw new Error("来源数量无效");
-	for (const c of v.citations) {
+function validateCitations(citations: TopicCitation[]): void {
+	for (const c of citations) {
 		if (c?.section !== undefined && (typeof c.section !== "string" || c.section.length > 500)) throw new Error("引用章节无效");
 		if (!c || !["论文原文","中文译文","原句摘录","个人批注","知识笔记","仅书目"].includes(c.kind) || typeof c.title !== "string" || c.title.length > 500 || typeof c.source !== "string" || c.source.length > 900 || !Number.isSafeInteger(c.at) || c.at < 0 || !/^[a-f0-9]{64}$/.test(c.digest) || typeof c.text !== "string" || c.text.length > 1200 || (c.page !== undefined && (!Number.isSafeInteger(c.page) || c.page < 1))) throw new Error("引用片段无效");
 	}
+}
+export function parseEvidence(raw: unknown): TopicEvidence {
+	const v = raw as TopicEvidence, materials = parseMaterials(v?.materials);
+	if (!Array.isArray(v.citations) || v.citations.length > TOPIC_CITATION_LIMIT) throw new Error("来源数量无效");
+	validateCitations(v.citations);
 	let images: TopicImageReceipt[] | undefined;
 	if (v.images !== undefined) {
 		if (!Array.isArray(v.images) || v.images.length > 4) throw new Error("附图回执数量无效");
@@ -60,6 +69,14 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 				|| !["included","miss","failed","limit"].includes(entry.status) || !Array.isArray(entry.numbers)
 				|| entry.numbers.length > v.citations.length || Boolean(entry.numbers.length) !== (entry.status === "included")
 				|| entry.numbers.some(n => !Number.isInteger(n) || n < 1 || n > v.citations.length)) throw new Error("逐篇覆盖记录无效");
+			if (entry.comparison !== undefined) {
+				const { checks, local } = entry.comparison ?? {};
+				if (!checks || typeof checks !== "object" || Array.isArray(checks) || Object.entries(checks).some(([name, state]) =>
+					!comparisonRows.includes(name as ComparisonRow) || !["scanned", "limit", "failed"].includes(state)) ||
+					!Array.isArray(local) || local.length > comparisonRows.length || local.some(c => c?.kind !== "论文原文" ||
+						(entry.id.startsWith("file:") && c.source !== parseTopicFileRef(entry.id)))) throw new Error("逐篇比较记录无效");
+				validateCitations(local);
+			}
 		}
 	}
 	if (v.scan !== undefined && (!v.scan || ![v.scan.files, v.scan.pdfReads, v.scan.pdfBytes].every(n => Number.isSafeInteger(n) && n >= 0)

@@ -1,4 +1,4 @@
-import type { TopicCitation, TopicEvidence } from "./materials";
+import type { TopicCitation, TopicCoverage, TopicEvidence } from "./materials";
 
 // Use the source's own section or wording. A match is a passage to inspect, never a generated finding.
 const dimensions = [
@@ -17,7 +17,7 @@ const dimensions = [
 export const comparisonRows = dimensions.map(d => d.name);
 export type ComparisonRow = typeof comparisonRows[number];
 
-/** Only broaden retrieval for explicit multi-paper comparisons, using the current question. */
+/** Broaden retrieval for explicit comparisons, including the last paper in a batch. */
 export function requestedRows(question: string): ComparisonRow[] {
 	const first = question.split("\n", 1)[0];
 	if (!/比较|对比|异同|分歧|\b(?:compar(?:e|ing|ison)|contrast|differences?)\b/i.test(first)) return [];
@@ -35,18 +35,74 @@ export function matchingPassages(cite: TopicCitation) {
 	});
 }
 
-export function comparisonColumns(evidence: TopicEvidence) {
-	if (evidence.materials.mode !== "selected" || !evidence.coverage || evidence.coverage.length < 2) return [];
-	return evidence.coverage.map(paper => {
-		const cells = new Map<ComparisonRow, { number: number; cite: TopicCitation; quote: string }[]>();
-		for (const number of new Set(paper.numbers)) {
-			const cite = evidence.citations[number - 1];
-			for (const { name, quote } of matchingPassages(cite)) {
-				const entries = cells.get(name) || [];
-				entries.push({ number, cite, quote });
-				cells.set(name, entries);
+export interface ComparisonRound { label: string; evidence: TopicEvidence; used: Set<number> }
+interface ComparisonEntry { label: string; number?: number; cited: boolean; cite: TopicCitation; quote: string }
+export interface ComparisonColumn {
+	paper: TopicCoverage;
+	records: { label: string; paper: TopicCoverage; used: Set<number> }[];
+	versions: Map<string, string>;
+	versionConflict?: boolean;
+	cells: Map<ComparisonRow, ComparisonEntry[]>;
+}
+
+/** Only combine explicitly selected snapshots. The same [1] can mean a different source on each turn. */
+export function mergeComparisons(rounds: ComparisonRound[]): ComparisonColumn[] {
+	const groups = new Map<string, ComparisonColumn[]>();
+	for (const { label, evidence, used } of rounds) {
+		if (evidence.materials.mode !== "selected") continue;
+		for (const paper of evidence.coverage ?? []) {
+			const sources: { cite: TopicCitation; number?: number }[] = [...new Set(paper.numbers)]
+				.map(number => ({ number, cite: evidence.citations[number - 1] }));
+			for (const cite of paper.comparison?.local ?? []) sources.push({ cite });
+			const originals = sources.filter(entry => entry.cite.kind === "论文原文");
+			const versions = groups.get(paper.id) ?? [];
+			let column = versions.find(c => originals.every(({ cite }) =>
+				!c.versions.has(cite.source) || c.versions.get(cite.source) === cite.digest));
+			if (!column) {
+				column = { paper, records: [], versions: new Map(), cells: new Map() };
+				versions.push(column);
+				if (versions.length > 1) for (const c of versions) c.versionConflict = true;
+				groups.set(paper.id, versions);
+			}
+			column.records.push({ label, paper, used });
+			for (const { cite, number } of originals) {
+				column.versions.set(cite.source, cite.digest);
+				for (const { name, quote } of matchingPassages(cite)) {
+					const entries = column.cells.get(name) ?? [];
+					entries.push({ label, number, cited: number !== undefined && used.has(number), cite, quote });
+					column.cells.set(name, entries);
+				}
 			}
 		}
-		return { paper, cells };
-	});
+	}
+	return [...groups.values()].flat();
+}
+
+export function comparisonColumns(evidence: TopicEvidence): ComparisonColumn[] {
+	return mergeComparisons([{ label: "本轮", evidence, used: new Set() }]);
+}
+
+export function comparisonStats(columns: ComparisonColumn[]) {
+	let covered = 0, sent = 0, filled = 0;
+	for (const { records, cells } of columns) {
+		if (records.some(r => r.paper.numbers.length)) covered++;
+		filled += cells.size;
+		for (const entries of cells.values()) if (entries.some(e => e.number !== undefined)) sent++;
+	}
+	return { papers: columns.length, covered, total: columns.length * comparisonRows.length, sent, filled };
+}
+export function comparisonSummary(columns: ComparisonColumn[]): string {
+	const { papers, covered, total, sent, filled } = comparisonStats(columns);
+	if (!papers) return "无逐篇覆盖记录";
+	const ratio = (n: number, d: number) => n + "/" + d + "（" + Math.round(n * 100 / d) + "%）";
+	return "片段覆盖文献 " + ratio(covered, papers) + " · 发给模型的原文覆盖 " + ratio(sent, total) + " 格 · 含本地补查 " + ratio(filled, total) + " 格";
+}
+export function comparisonGap(column: ComparisonColumn, row: ComparisonRow): string {
+	if (column.cells.has(row)) return "";
+	const checks = column.records.map(r => r.paper.comparison?.checks[row]);
+	if (checks.includes("limit")) return "超出本地补查上限";
+	if (checks.includes("scanned")) return "原文未找到匹配片段";
+	if (checks.includes("failed") || column.records.some(r => r.paper.status === "failed")) return "原文读取失败";
+	if (column.records.some(r => r.paper.status === "limit")) return "超出本轮上限";
+	return "未检索此项或无检索记录";
 }

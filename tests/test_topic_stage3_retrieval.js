@@ -6,7 +6,7 @@ const { loadReading } = require("./reading-test-helpers");
 const { parseEvidence, retrievalSummary } = loadReading("topic-learning/materials.ts");
 const { topicTeachingRequest } = loadReading("topic-learning/teaching.ts");
 const { topicRetrievalQuery } = loadReading("topic-learning/retrieval-query.ts");
-const { comparisonColumns, comparisonRows, requestedRows } = loadReading("topic-learning/comparison.ts");
+const { comparisonColumns, comparisonRows, requestedRows, comparisonStats, mergeComparisons, comparisonGap } = loadReading("topic-learning/comparison.ts");
 const { TopicSessionStore } = loadReading("topic-learning/store.ts");
 const { TopicLearningService } = loadReading("topic-learning/service.ts");
 const { TopicStudyStore } = loadReading("topic-learning/study-store.ts");
@@ -135,6 +135,7 @@ async function passagesAndQuotas() {
 	assert(prompt.excerpts[0].section); assert.equal(prompt.context.length, 9); assert.equal(prompt.question, spec.question);
 }
 async function comparison() {
+	await comparisonCoverage();
 	const a = "# Objectives\nWhy choose A?\n# Sample\nWe enrolled 53 volunteers.\n# Methods\n" +
 		Array.from({length:25}, (_,i)=>"We used methods " + i + ".").join("\n\n") +
 		"\n# Results\nA was faster.\n# Limitations\nOne country.";
@@ -152,6 +153,8 @@ async function comparison() {
 	assert.deepEqual(columns.map(c=>c.paper.id),materials.papers);
 	assert.deepEqual(columns.map(c=>c.paper.status),["included","included","miss","failed"]);
 	assert.deepEqual(columns.map(c=>c.cells.size),[4,5,0,0]);
+	assert.match(comparisonGap(columns[0],"局限"),/未找到匹配/);
+	assert.match(comparisonGap(columns[3],"样本"),/读取失败/);
 	assert.equal(columns[0].cells.get("样本")[0].quote,"纳入 30 人。");
 	assert.equal(columns[1].cells.get("局限")[0].quote,"One country.");
 	for (const {paper, cells} of columns) for (const entries of cells.values()) for (const {number,cite,quote} of entries) {
@@ -162,6 +165,61 @@ async function comparison() {
 	for (const kind of ["仅书目", "中文译文", "个人批注", "原句摘录", "知识笔记"]) {
 		assert(comparisonColumns({...evidence,citations:citations.map(c=>({...c, kind}))}).every(c=> !c.cells.size));
 	}
+}
+async function comparisonCoverage() {
+	const paths=Array.from({length:8},(_,i)=>"Paper"+i+".md");
+	const docs=Object.fromEntries(paths.map((path,i)=>[path,"# Objectives\nEvaluate transfer "+i+".\n# Sample\nWe enrolled "+(30+i)+" volunteers.\n# Methods\nControlled trial "+i+".\n# Results\nScore "+i+".\n# Limitations\nOne city "+i+"."]));
+	const question="逐篇比较研究问题、样本、方法、结果和局限";
+	async function retrieve(q,files=paths,data=docs) {
+		const materials=selected(...files.map(p=>"file:"+p));let coverage,scan;
+		const hits=await search(fixture(data),[],materials,q,signal,undefined,(r,s)=>{coverage=r;scan=s;});
+		assert.equal(scan.files,files.length);
+		return parseEvidence({materials,citations:hits.filter(c=>!c.previewOnly),coverage});
+	}
+	const evidence=await retrieve(question);
+	assert.equal(evidence.citations.length,16);
+	const cols=comparisonColumns(evidence);
+	assert.deepEqual(cols.map(c=>c.cells.size),Array(8).fill(5));
+	assert.deepEqual(comparisonStats(cols),{papers:8,covered:8,total:40,sent:16,filled:40});
+	const local=evidence.coverage.flatMap(r=>r.comparison.local);
+	assert.equal(local.length,24);
+	for(const c of local) {
+		assert.equal(c.kind,"论文原文"); assert.equal(c.digest,hash(docs[c.source]));
+		assert(docs[c.source].startsWith(c.text,c.at));
+	}
+	const storage=memoryStorage(),topics=new TopicLearningService(new TopicSessionStore(storage));
+	const rev=await topics.createMap(question,evidence.materials),id=rev.session.id;
+	const service=new TopicStudyService(new TopicStudyStore(storage),topics,async (_s,_q,_a,_t,report)=>{
+		report(evidence.coverage);return evidence.citations;
+	});
+	const route=await service.start(id,rev.digest);
+	let request;
+	const result=await service.generate(id,route,(await service.get(id,route)).head,{kind:"next"},()=>({name:"mock",model:"test",
+		complete:async r=>{request=r;return JSON.stringify({title:"测试",content:"方法 [1]"});}}));
+	assert.equal(JSON.parse(request.prompt).excerpts.length,16);
+	assert(local.every(c=>!request.prompt.includes(c.text)));
+	assert.match(request.system,/16\/40/);
+	const reopened=await new TopicStudyService(new TopicStudyStore(storage),topics).get(id,route);
+	assert.deepEqual(reopened.nodes[0].attempts[0].evidence,evidence);
+	assert.match(topicExportContent(result.study,"session","").text,/16\/40.*40\/40/);
+	const invalid=structuredClone(evidence);invalid.coverage[0].comparison.local[0].kind="个人批注";
+	assert.throws(()=>parseEvidence(invalid),/比较/);
+	const a=await retrieve("比较方法",paths.slice(0,2)), b=await retrieve("比较样本",paths.slice(1,3));
+	const last=await retrieve("逐篇比较样本，请根据所选论文原文核对并标明出处。",paths.slice(-1));
+	assert.equal(comparisonColumns(last)[0].cells.get("样本")[0].number,1);
+	assert.match(comparisonGap(comparisonColumns(a)[0],"样本"),/未检索/);
+	const round=(label,evidence)=>({label,evidence,used:new Set([1])});
+	const merged=mergeComparisons([round("A",a),round("B",b)]);
+	assert.equal(merged.length,3);assert.equal(merged[1].paper.id,"file:Paper1.md");
+	assert.equal(merged[1].cells.get("样本")[0].label,"B");
+	assert.equal(merged[1].cells.get("方法")[0].label,"A");
+	const different=await retrieve("比较方法",paths.slice(0,2),{...docs,"Paper0.md":docs["Paper0.md"]+"\n\nDifferent version."});
+	const changed=mergeComparisons([round("A",a),round("C",different)]);
+	assert.equal(changed.length,3);assert.equal(changed.filter(c=>c.versionConflict).length,2);
+	const bigPaths=Array.from({length:60},(_,i)=>"Big"+i+".md");
+	const large=await retrieve(question,bigPaths,Object.fromEntries(bigPaths.map(path=>[path,comparisonRows.map(row=>"# "+row+"\n"+"文".repeat(1000)).join("\n")])));
+	assert(Buffer.byteLength(JSON.stringify(large)) < 400*1024);
+	assert(comparisonColumns(large).some(col=>comparisonRows.some(row=>/上限/.test(comparisonGap(col,row)))));
 }
 async function planOutlines() {
 	const raw = "# Study\n## 摘要\n原文\n" + literalLearningBlock("学习记录泄漏") + "\n## 方法\n不应提供的正文";
