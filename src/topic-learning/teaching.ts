@@ -3,7 +3,7 @@ import { safeLearningMarkdown } from "../learning/presentation";
 import { finishReadingWeb, readingWebInstruction } from "../reading/web";
 import { topicObject } from "./contracts";
 import type { TopicCoverage, TopicEvidence, TopicWebEvidence } from "./materials";
-import { studyContext, type TopicNodeSpec, type TopicStudy, type TopicStudyNode } from "./study";
+import { isAssessment, isFeedback, studyContext, type TopicNodeSpec, type TopicStudy, type TopicStudyNode } from "./study";
 import { STUDY_PROMPT_VERSION, topicTeachingRules, type TopicTeachingPromptVersion } from "./teaching-rules";
 
 export const TOPIC_TEACHING_RULES = topicTeachingRules(STUDY_PROMPT_VERSION);
@@ -63,6 +63,11 @@ export function topicTeachingRequest(study: TopicStudy, spec: TopicNodeSpec, sig
 		system = grounded
 			? system.replace('用中文返回 JSON {"title":"短标题","content":"Markdown 回答"}。', MARKDOWN_FORMAT_RULE)
 			: system.replace('只返回 JSON {"title":"短标题","content":"Markdown 讲解"}。', MARKDOWN_FORMAT_RULE);
+	}
+	if (isAssessment(spec)) {
+		system += "\n本轮只出一道可独立作答的理解题。正文只写一行以问号结尾的题目，不附选段、答案、提示或解释。";
+	} else if (isFeedback(spec, study.nodes.find(n => n.id === spec.parentId))) {
+		system += "\n本轮 question 是学习者的作答。请对照上一轮出的题和选段给出反馈，指出依据与需要修正的部分，不代替用户标记理解状态。";
 	}
 	if (evidence?.coverage?.some(row => !row.numbers.length)) {
 		const count = evidence.coverage.filter(row => row.numbers.length).length;

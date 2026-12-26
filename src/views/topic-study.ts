@@ -11,7 +11,7 @@ import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb, topi
 import type { ReadingBackend } from "../reading/types";
 import { TopicStudyController } from "../topic-learning/study-workspace";
 import type { TopicGenerateAction, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "../topic-learning/study-service";
-import { STUDY_PROMPT_VERSION, topicWebInput, UNDERSTANDING_LABELS, type TopicStudyNode } from "../topic-learning/study";
+import { assessmentPassage, assessmentQuestion, isAssessment, isFeedback, STUDY_PROMPT_VERSION, topicWebInput, UNDERSTANDING_LABELS, type TopicStudyNode } from "../topic-learning/study";
 import type { TopicStudyExports } from "../topic-learning/export";
 import { TopicExportModal } from "./topic-export";
 import { topicAnswerSnapshot, type AnswerSnapshot } from "../learning/answer-snapshot";
@@ -707,10 +707,17 @@ export class TopicStudyPanel {
 		const title = mapTitle(node.title, node.question);
 		heading.createEl("h3", { text: title.text, attr: { tabindex: "-1" } }).title = title.full;
 		this.button(heading, "收起问答", "close-answer", () => this.toggleNode(node.id), c.locked);
+		const parent = nodeList?.find(n => n.id === node.parentId);
+		const quiz = isAssessment(node), feedback = parent && isFeedback(node, parent);
 		const sepIdx = node.question.indexOf("\n\n参考选段");
 		const primaryQ = (sepIdx >= 0 ? node.question.slice(0, sepIdx) : node.question).trim();
-		const passageRef = sepIdx >= 0 ? node.question.slice(sepIdx + 2).trim() : "";
-		if (primaryQ && primaryQ !== title.full) article.createEl("p", { text: "问题：" + primaryQ, cls: "rar-study-question" });
+		const passageRef = quiz ? assessmentPassage(node) : sepIdx >= 0 ? node.question.slice(sepIdx + 2).trim() : "";
+		if (feedback) {
+			article.createEl("p", { text: "自测题：" + assessmentQuestion(parent), cls: "rar-study-question" });
+			article.createEl("p", { text: "我的作答：" + node.question });
+			article.createEl("strong", { text: "AI 反馈" });
+		} else if (quiz) article.createEl("strong", { text: "AI 自测题" });
+		else if (primaryQ && primaryQ !== title.full) article.createEl("p", { text: "问题：" + primaryQ, cls: "rar-study-question" });
 		if (passageRef) {
 			const refBox = article.createEl("details", { cls: "rar-study-passage-ref" });
 			refBox.createEl("summary", { text: "附带参考选段" });
@@ -857,12 +864,12 @@ export class TopicStudyPanel {
 		}
 		const field = article.createEl("label", { cls: "rar-study-field" });
 		const fieldHead = field.createDiv({ cls: "rar-study-field-head" });
-		fieldHead.createSpan({ text: "沿此节点追问" });
+		fieldHead.createSpan({ text: quiz ? "我的作答" : "沿此节点追问" });
 		fieldHead.createSpan({
 			text: (newBranch || (!node.branchId && hasBranchChildren) ? "将分出新支线" : node.branchId ? "继续当前支线" : "开启追问支线") + " · Ctrl/⌘ + Enter 发送",
 			cls: "rar-study-field-hint",
 		});
-		const input = field.createEl("textarea", { attr: { placeholder: "写下想继续探讨的问题…", rows: "3", maxlength: "2000", "aria-label": "主题追问" } }); input.value = c.ui.drafts[node.id] || ""; input.disabled = c.busy;
+		const input = field.createEl("textarea", { attr: { placeholder: quiz ? "写下答案，请 AI 给出反馈…" : "写下想继续探讨的问题…", rows: "3", maxlength: "2000", "aria-label": quiz ? "自测作答" : "主题追问" } }); input.value = c.ui.drafts[node.id] || ""; input.disabled = c.busy;
 		const actions = article.createDiv("rar-study-tools");
 		const chipsRoot = article.createDiv("rar-study-compose-extras");
 		this.renderScope(actions);
@@ -876,14 +883,18 @@ export class TopicStudyPanel {
 			onError: msg => this.showError(msg),
 		});
 		const disabled = () => c.busy || !this.modelReady || !input.value.trim() || !this.canSendImages(nodeImgs);
-		const follow = this.button(actions, "追问", "ask", () => this.generate({
+		const follow = this.button(actions, quiz ? "提交作答" : "追问", "ask", () => this.generate({
 			kind: "ask", parentId: node.id, question: input.value, newBranch,
+		}), disabled());
+		const clarify = quiz && this.button(actions, "作为普通追问", "clarify", () => this.generate({
+			kind: "ask", parentId: node.id, question: input.value, newBranch: true, followup: true,
 		}), disabled());
 		follow.addClass("mod-cta");
 		const updateDraft = () => {
 			c.ui.drafts[node.id] = input.value;
 			extras.updatePreview();
 			follow.disabled = disabled();
+			if (clarify) clarify.disabled = follow.disabled;
 			this.persist();
 		};
 		input.oninput = updateDraft;

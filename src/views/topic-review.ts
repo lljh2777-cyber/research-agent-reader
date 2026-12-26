@@ -1,5 +1,5 @@
 import { Component, MarkdownRenderer, type App } from "obsidian";
-import { UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "../topic-learning/study";
+import { assessmentPassage, isAssessment, isFeedback, UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "../topic-learning/study";
 import { citationUsage, topicAnswerMarkdown, topicAnswerWeb } from "../topic-learning/teaching";
 import type { TopicReviewItem, TopicWorkspaceController } from "../topic-learning/workspace";
 import type { TopicStudyHost } from "./topic-study";
@@ -101,7 +101,8 @@ export class TopicReviewPanel {
 		for (const item of items.slice(0, this.limit)) {
 			const row = this.button(list, "", "start", () => this.select(item));
 			const progress = this.drafts.has(item.markId) ? " · 作答中" : this.seen.has(item.markId) ? " · 本次已核对" : "";
-			row.createSpan({ cls: "rar-topic-muted", text: [UNDERSTANDING_LABELS[item.state], item.topic, new Date(item.date).toLocaleDateString("zh-CN")].join(" · ") + progress });
+			const kind = item.interaction === "assessment" ? "自测题" : item.interaction === "feedback" ? "作答反馈" : "";
+			row.createSpan({ cls: "rar-topic-muted", text: [UNDERSTANDING_LABELS[item.state], kind, item.topic, new Date(item.date).toLocaleDateString("zh-CN")].filter(Boolean).join(" · ") + progress });
 			row.createEl("strong", { text: item.question });
 		}
 		if (items.length > this.limit) this.button(page, "显示更多题目", "more", () => { this.limit += 40; this.render(); });
@@ -116,7 +117,7 @@ export class TopicReviewPanel {
 		input.value = this.drafts.get(item.markId) || ""; input.readOnly = !!this.revealed || this.busy;
 		if (!this.revealed) {
 			const actions = page.createDiv("rar-topic-actions");
-			const reveal = this.button(actions, "核对旧解释与原文", "reveal", () => this.reveal(item));
+			const reveal = this.button(actions, item.interaction ? "核对作答与原文" : "核对旧解释与原文", "reveal", () => this.reveal(item));
 			reveal.addClass("mod-cta");
 			const skip = this.button(actions, "暂时想不起来，直接核对", "skip", () => this.reveal(item));
 			const update = () => {
@@ -129,15 +130,46 @@ export class TopicReviewPanel {
 		}
 		const { node, study } = this.revealed;
 		const grid = page.createDiv("rar-review-columns"), answer = grid.createEl("section"), sources = grid.createEl("section");
-		answer.createEl("h3", { text: "旧解释 · AI 学习记录" });
-		const body = answer.createDiv("rar-study-answer");
 		const renderer = this.renderer = new Component(); renderer.load();
+		const quiz = isAssessment(node) ? node : item.interaction === "feedback" ? study.nodes.find(n => n.id === node.parentId) : undefined;
+		if (quiz) {
+			const feedback = quiz !== node ? [node] : study.nodes.filter(n => n.parentId === quiz.id &&
+				n.status === "done" && isFeedback(n, quiz) && (n.interaction === "feedback" || n.branchId === quiz.branchId));
+			if (!feedback.length) answer.createEl("p", { text: "这道题尚无已保存的作答反馈，可对照选段自行核对。" });
+			for (const [i, reply] of feedback.entries()) {
+				const label = feedback.length > 1 ? " " + (i + 1) : "";
+				answer.createEl("h3", { text: "当时我的作答" + label });
+				answer.createEl("blockquote", { text: reply.question });
+				answer.createEl("h3", { text: "AI 反馈" + label });
+				this.renderAnswer(answer, reply, renderer);
+				this.renderSources(sources, study, reply, "反馈" + label + "的资料");
+			}
+			const original = answer.createEl("details");
+			original.createEl("summary", { text: "当时的出题记录" });
+			this.renderAnswer(original, quiz, renderer);
+			this.renderSources(sources, study, quiz, "出题时的选段与资料");
+		} else {
+			answer.createEl("h3", { text: "旧解释 · AI 学习记录" });
+			this.renderAnswer(answer, node, renderer);
+			this.renderSources(sources, study, node, "当轮原文与其他资料");
+		}
+		page.createEl("h3", { text: "核对后，自己确认理解状态" });
+		const actions = page.createDiv("rar-topic-actions");
+		for (const state of ["understood", "revisit", "question"] as const) {
+			this.button(actions, UNDERSTANDING_LABELS[state], state, () => this.mark(item, state));
+		}
+	}
+	private renderAnswer(answer: HTMLElement, node: TopicStudyNode, renderer: Component): void {
+		const body = answer.createDiv("rar-study-answer");
 		try {
 			void MarkdownRenderer.render(this.app, topicAnswerMarkdown(node), body, "", renderer).catch(() => {
 				if (this.renderer === renderer) body.setText(node.content);
 			});
 		} catch { body.setText(node.content); }
-		sources.createEl("h3", { text: "当轮原文与其他资料" });
+	}
+	private renderSources(sources: HTMLElement, study: TopicStudy, node: TopicStudyNode, label: string): void {
+		sources.createEl("h3", { text: label });
+		if (isAssessment(node)) sources.createEl("blockquote", { text: assessmentPassage(node) });
 		const evidence = node.attempts[node.attempts.length - 1].evidence;
 		const citations = evidence?.citations || [], usage = citationUsage(node.content, citations.length);
 		const passage = node.question.indexOf("\n\n参考选段");
@@ -160,10 +192,5 @@ export class TopicReviewPanel {
 		const web = topicAnswerWeb(study, node);
 		for (const [i, source] of (web?.sources || []).entries()) sources.createEl("p", { text: "[网络 W" + (i + 1) + "] " + source.title + " · " + source.url });
 		if (web?.warning) sources.createEl("p", { cls: "rar-topic-warning", text: web.warning });
-		page.createEl("h3", { text: "核对后，自己确认理解状态" });
-		const actions = page.createDiv("rar-topic-actions");
-		for (const state of ["understood", "revisit", "question"] as const) {
-			this.button(actions, UNDERSTANDING_LABELS[state], state, () => this.mark(item, state));
-		}
 	}
 }

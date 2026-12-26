@@ -18,7 +18,39 @@ export function topicWebInput(session: TopicSession, question: string, moduleId:
 		? TOPIC_ASSESSMENT_PROMPT : question.split(/\r?\n\r?\n参考选段/, 1)[0];
 	return { question: plain, title: session.intent.topic };
 }
-export interface TopicNodeSpec { id: string; parentId: string | null; branchId: string | null; moduleId: string | null; question: string; }
+type TopicInteraction = "assessment" | "feedback" | "followup";
+export interface TopicNodeSpec {
+	id: string; parentId: string | null; branchId: string | null; moduleId: string | null; question: string;
+	interaction?: TopicInteraction;
+}
+/** Infer older assessment requests without changing their original event digests. */
+export function isAssessment(node?: TopicNodeSpec): boolean {
+	return !!node?.branchId && (node.interaction ? node.interaction === "assessment" : node.question.startsWith(TOPIC_ASSESSMENT_PROMPT + "\n"));
+}
+export function isFeedback(node: TopicNodeSpec, parent?: TopicNodeSpec): boolean {
+	return node.interaction ? node.interaction === "feedback" : !isAssessment(node) && isAssessment(parent);
+}
+export function originalRequest({ id, parentId, branchId, moduleId, question, interaction }: TopicNodeSpec): TopicNodeSpec {
+	return { id, parentId, branchId, moduleId, question, ...(interaction ? { interaction } : {}) };
+}
+export function assessmentPassage(node: TopicNodeSpec): string {
+	return isAssessment(node) ? node.question.slice(TOPIC_ASSESSMENT_PROMPT.length + 1).trim() : "";
+}
+/** Keep explanations, passages and a previous attempt out of the recall prompt. */
+export function assessmentQuestion(node: TopicStudyNode): string {
+	const passage = assessmentPassage(node);
+	const lines = node.content.split(/\r?\n/).map(s => s.replace(/\*\*/g, "").replace(/^[\s#>*-]*(?:(?:理解题|自测题|问题|题目|Question)\s*[:：]\s*)?/i, "").trim()).filter(Boolean);
+	for (const line of [...lines, node.title]) {
+		if (passage && line.includes(passage)) continue;
+		const question = line.match(/^.*?[？?]/)?.[0].trim();
+		if (!question || question.length > 2000 || /(?:答案|解析|反馈|answer|solution)\s*[:：]/i.test(question)) continue;
+		if (!question.includes(TOPIC_ASSESSMENT_PROMPT)) return question;
+	}
+	const first = lines[0];
+	if (first && /^(请|试|简述|解释|比较|指出|说明|描述|Explain\b|Describe\b)/i.test(first) && first.length <= 500 &&
+		!first.includes(TOPIC_ASSESSMENT_PROMPT) && (!passage || !first.includes(passage)) && !/答案|解析|反馈|answer:|solution:/i.test(first)) return first;
+	return "未能单独识别自测题，请核对原记录。";
+}
 export interface TopicStudyUsage { input?: number; output?: number; cachedInput?: number; }
 export const UNDERSTANDING_LABELS = { unmarked: "未标记", understood: "已理解", revisit: "还想再看", question: "仍有疑问" } as const;
 export type TopicUnderstanding = keyof typeof UNDERSTANDING_LABELS;
@@ -45,9 +77,16 @@ export function validateStudyEvent(raw: unknown): TopicStudyEvent {
 		return { type, session, revision: identifier(v.revision, TOPIC_HASH) };
 	}
 	if (type === "request") {
-		const v = topicObject(raw, ["type", "node", "provider", "model", "promptVersion", "contextIds", "omitted", "evidence"]), n = topicObject(v.node, ["id", "parentId", "branchId", "moduleId", "question"]);
+		const v = topicObject(raw, ["type", "node", "provider", "model", "promptVersion", "contextIds", "omitted", "evidence"]), n = topicObject(v.node, ["id", "parentId", "branchId", "moduleId", "question", "interaction"]);
+		const interaction = n.interaction;
+		if (interaction !== undefined && (n.branchId === null || !["assessment", "feedback", "followup"].includes(String(interaction)) || typeof interaction !== "string")) throw new Error("无效的主题互动类型");
+		if (interaction === "assessment" && !text(n.question, 2000).startsWith(TOPIC_ASSESSMENT_PROMPT + "\n")) throw new Error("自测请求缺少选段");
 		if (!isTopicTeachingPromptVersion(v.promptVersion) || !Array.isArray(v.contextIds) || v.contextIds.length > 9 || new Set(v.contextIds).size !== v.contextIds.length || !Number.isSafeInteger(v.omitted) || (v.omitted as number) < 0 || (v.omitted as number) > 192) throw new Error("主题讲解上下文记录无效");
-		return { type, ...(v.evidence !== undefined ? { evidence: parseEvidence(v.evidence) } : {}), node: { id: identifier(n.id, NODE), parentId: n.parentId === null ? null : identifier(n.parentId, NODE), branchId: n.branchId === null ? null : identifier(n.branchId, BRANCH), moduleId: n.moduleId === null ? null : identifier(n.moduleId, /^unit-[a-z0-9-]{1,35}$/), question: text(n.question, 2000) }, provider: text(v.provider, 160), model: text(v.model, 200), promptVersion: v.promptVersion, contextIds: v.contextIds.map(id => identifier(id, NODE)), omitted: v.omitted as number };
+		return { type, ...(v.evidence !== undefined ? { evidence: parseEvidence(v.evidence) } : {}), node: {
+			id: identifier(n.id, NODE), parentId: n.parentId === null ? null : identifier(n.parentId, NODE), branchId: n.branchId === null ? null : identifier(n.branchId, BRANCH),
+			moduleId: n.moduleId === null ? null : identifier(n.moduleId, /^unit-[a-z0-9-]{1,35}$/), question: text(n.question, 2000),
+			...(interaction ? { interaction: interaction as TopicInteraction } : {}),
+		}, provider: text(v.provider, 160), model: text(v.model, 200), promptVersion: v.promptVersion, contextIds: v.contextIds.map(id => identifier(id, NODE)), omitted: v.omitted as number };
 	}
 	if (type === "understanding") {
 		const v = topicObject(raw, ["type", "nodeId", "answerRequestId", "actor", "state"]);
@@ -96,8 +135,9 @@ export function applyStudyEvents(study: TopicStudy, commits: TopicStudyCommit[])
 		const e = commit.event; if (e.type === "start") throw new Error("主题讲解路线不能在同一记录中替换");
 		if (e.type === "request") {
 			const spec = e.node, parent = study.nodes.find(n => n.id === spec.parentId), existing = study.nodes.find(n => n.id === spec.id);
+			if (spec.interaction === "feedback" && !isAssessment(parent)) throw new Error("作答反馈必须对应自测题");
 			if (existing) {
-				if (existing.status === "done" || topicDigest(spec) !== topicDigest({ id: existing.id, parentId: existing.parentId, branchId: existing.branchId, moduleId: existing.moduleId, question: existing.question })) throw new Error("重试不能覆盖已返回正文或改变节点问题");
+				if (existing.status === "done" || topicDigest(spec) !== topicDigest(originalRequest(existing))) throw new Error("重试不能覆盖已返回正文或改变节点问题");
 			} else {
 				if (study.nodes.length >= 192) throw new Error("主题学习达到 192 个节点上限");
 				if (!spec.branchId) {

@@ -438,6 +438,70 @@ async function paperPlanning() {
 	assert(button("plan-preview").disabled); await view.onClose();
 }
 
+async function assessmentReview() {
+	const { TOPIC_ASSESSMENT_PROMPT, validateStudyEvent } = loadReading("topic-learning/study.ts");
+	const { topicExportContent } = loadReading("topic-learning/export.ts");
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const study = new TopicStudyService(new TopicStudyStore(storage),topics);
+	const quote="The study enrolled 72 participants.", question="研究纳入了多少人？";
+	const rev=await topics.createMap("研究设计", {mode:"free",papers:[]},{quote}), id=rev.session.id;
+	const route=await study.start(id,rev.digest);
+	let current=await study.get(id,route), calls=0;
+	async function turn(action,content) {
+		let request;
+		const result=await study.generate(id,route,current.head,action,()=>({name:"mock",model:"test",complete:async req=>{
+			calls++;request=req;return JSON.stringify({title:"模拟",content});
+		}}));
+		current=result.study;
+		return {node:current.nodes.at(-1),request};
+	}
+	const first=await turn({kind:"next"},"论文介绍");
+	const quiz=await turn({kind:"assessment",parentId:first.node.id,quote},question+"\n\n参考答案：72 人");
+	assert.equal(quiz.node.interaction,"assessment"); assert.match(quiz.request.system,/只出一道/);
+	const answer=await turn({kind:"ask",parentId:quiz.node.id,question:"我选 57 人",newBranch:false},"应为 72 人");
+	assert.equal(answer.node.interaction,"feedback"); assert.match(answer.request.system,/学习者的作答/);
+	const follow=await turn({kind:"ask",parentId:quiz.node.id,question:"如何理解纳入？",newBranch:true,followup:true},"无关支线");
+	assert.equal(follow.node.interaction,"followup");
+	const ask=await turn({kind:"ask",parentId:first.node.id,question:"普通追问",newBranch:true},"一般解释");
+	assert.equal(ask.node.interaction,undefined);
+	for(const n of [quiz.node,answer.node,follow.node]) current=(await study.mark(id,route,current.head,n.id,"revisit")).study;
+	const text=topicExportContent(current,"node",answer.node.id).text;
+	assert.match(text,/自测题.*研究纳入了多少人？.*我的作答.*57 人.*反馈.*应为 72 人/s);
+	const app={workspace:{requestSaveLayout(){}}},plugin=new Plugin(app);
+	const reopened=new TopicStudyService(new TopicStudyStore(storage),topics);
+	plugin.getTopicStudy=()=>reopened; plugin.getTopicLearning=()=>topics;
+	plugin.getTopicModels=()=>[];plugin.getTopicDefaultProfileId=()=>"";
+	const view=new TopicLearningView({app},plugin),el=view.contentEl;
+	await view.setState({screen:"home"});
+	const queue=view.controller.reviewQueue(), rows=()=>el.all(n=>n.dataset.topicAction==="review-start");
+	assert.equal(queue.length,3);
+	assert.equal(queue.find(r=>r.nodeId===follow.node.id).question,"如何理解纳入？");
+	assert.doesNotMatch(JSON.stringify(queue),/72 participants|72 人|57 人|选段|无关支线/);
+	const click=async key=>{el.querySelector('[data-topic-action="review-'+key+'"]').click();await until(()=>!view.busy);};
+	await click("queue");
+	for(const id of [quiz.node.id,answer.node.id]){
+		const i=queue.findIndex(r=>r.nodeId===id);
+		assert.equal(queue[i].question,question);
+		rows()[i].click();
+		assert.match(el.textContent,/研究纳入了多少人/);
+		assert.doesNotMatch(el.textContent,/72|57|选段|无关支线/);
+		await click("skip");
+		assert.match(el.textContent,/我的作答.*57 人.*反馈.*应为 72 人/s);
+		assert(el.textContent.includes(quote));assert(!el.textContent.includes("无关支线"));
+		await click("list");
+	}
+	// Old journals have no explicit roles. Retain their original request bytes and infer the pair locally.
+	const old=structuredClone(current);
+	for(const n of old.nodes) delete n.interaction;
+	assert(old.nodes[1].question.startsWith(TOPIC_ASSESSMENT_PROMPT));
+	view.controller.recordActivity(old,"2099-01-01T00:00:00.000Z");
+	assert.equal(view.controller.reviewQueue().find(r=>r.nodeId===answer.node.id).question,question);
+	assert.doesNotMatch(JSON.stringify(view.controller.reviewQueue()),/72 participants|72 人|57 人|选段/);
+	const event=(await reopened.store.read(id,route)).commits.find(c=>c.event.node?.id===quiz.node.id).event;
+	assert.throws(()=>validateStudyEvent({...event,node:{...event.node,interaction:"invalid"}}));
+	assert.equal(calls,5);await view.onClose();
+}
+
 async function crossTopicReview() {
 	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
 	const citation = {source:"A.pdf",page:5,at:15,title:"Paper A",text:"ORIGINAL EVIDENCE",digest:"a".repeat(64),kind:"论文原文"};
@@ -726,6 +790,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	await topicWebSettings();
 	await protectDrafts();
 	await paperPlanning();
+	await assessmentReview();
 	await crossTopicReview();
 	await backgroundAndFigures();
 	await fileRefsAndPassages(topics, vault, md);

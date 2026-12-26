@@ -5,7 +5,7 @@ import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb } fro
 import { scopeNames } from "./materials";
 import type { SourceStorage } from "../sources/storage";
 import { topicDigest } from "./contracts";
-import { UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "./study";
+import { assessmentPassage, assessmentQuestion, isAssessment, isFeedback, UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "./study";
 import type { TopicStudyService } from "./study-service";
 export { TOPIC_EXPORT_ROOT } from "./export-path";
 
@@ -33,9 +33,13 @@ export function topicExportContent(study: TopicStudy, scope: TopicExportScope, n
 			if (!parent.branchId) return `主线第 ${study.graph.mainIds.indexOf(parent.id) + 1} 单元`;
 			const index = study.graph.branches.findIndex(b => b.id === parent.branchId); return `支线 ${index + 1} 第 ${study.graph.branches[index].nodeIds.indexOf(parent.id) + 1} 轮`;
 		}).join(" → "), mark = n.understanding;
-		body.push("## " + line(n.title), "", "学习位置：" + trail, "", "本轮问题：" + line(n.question), "",
+		const parent = study.nodes.find(p => p.id === n.parentId);
+		const quiz = isAssessment(n), feedback = parent && isFeedback(n, parent);
+		body.push("## " + line(n.title), "", "学习位置：" + trail, "",
+			...(feedback ? ["自测题：" + line(assessmentQuestion(parent)), "", "我的作答：" + line(n.question)] :
+				[quiz ? "出题选段：" + line(assessmentPassage(n)) : "本轮问题：" + line(n.question)]), "",
 			"用户理解标记：" + UNDERSTANDING_LABELS[mark?.state || "unmarked"] + (mark ? "（用户手动标记，" + mark.date + "）" : ""), "",
-			"### 讲解", "", topicAnswerMarkdown(n).trim(), "");
+			feedback ? "### AI 反馈" : quiz ? "### AI 自测题" : "### 讲解", "", topicAnswerMarkdown(n).trim(), "");
 		const evidence = n.attempts.slice(-1)[0]?.evidence;
 		if (detailed) {
 			const citations = evidence?.citations || [], usage = citationUsage(n.content, citations.length);

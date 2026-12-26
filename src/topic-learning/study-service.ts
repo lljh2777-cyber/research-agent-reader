@@ -3,7 +3,7 @@ import { bytesDigest } from "../papers/identity";
 import { prepareReadingWeb } from "../reading/web";
 import { topicPlanDigest } from "./contracts";
 import type { TopicLearningService } from "./service";
-import { nextTopicNode, STUDY_PROMPT_VERSION, studyContext, TOPIC_ASSESSMENT_PROMPT, topicQuestion, topicWebInput, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
+import { isAssessment, nextTopicNode, originalRequest, STUDY_PROMPT_VERSION, studyContext, TOPIC_ASSESSMENT_PROMPT, topicQuestion, topicWebInput, type TopicNodeSpec, type TopicStudy, type TopicStudyEvent, type TopicStudyUsage, type TopicUnderstanding } from "./study";
 import { TopicStudyStore, type TopicStudyHistory } from "./study-store";
 import { checkedTopicWeb, parseStreamingTopicTeaching, parseTopicTeaching, topicPartialDraft, topicTeachingRequest } from "./teaching";
 import { topicRetrievalQuery } from "./retrieval-query";
@@ -32,7 +32,7 @@ export interface TopicGenerateOptions {
 }
 export type TopicGenerateAction =
 	| { kind: "next" }
-	| { kind: "ask"; parentId: string; question: string; newBranch: boolean }
+	| { kind: "ask"; parentId: string; question: string; newBranch: boolean; followup?: boolean }
 	| { kind: "assessment"; parentId: string; quote: string }
 	| { kind: "retry"; nodeId: string; continueFrom?: string };
 
@@ -84,13 +84,18 @@ export class TopicStudyService {
 			let spec: TopicNodeSpec;
 			let saved: TopicEvidence | undefined;
 			if (action.kind === "next") spec = nextTopicNode(study);
-			else if (action.kind === "ask") spec = topicQuestion(study, action.parentId, action.question, action.newBranch);
+			else if (action.kind === "ask") {
+				spec = topicQuestion(study, action.parentId, action.question, action.newBranch);
+				if (isAssessment(study.nodes.find(n => n.id === action.parentId))) spec.interaction = action.followup ? "followup" : "feedback";
+				else if (isAssessment(spec)) spec.interaction = "followup";
+			}
 			else if (action.kind === "assessment") {
 				if (opts.images?.length || opts.requestWeb) throw new Error("自测仅使用选段与当前资料范围，不发送追问附件或联网。");
 				spec = topicQuestion(study, action.parentId, TOPIC_ASSESSMENT_PROMPT + "\n" + action.quote, true);
+				spec.interaction = "assessment";
 			} else {
 				const n = study.nodes.find(n => n.id === action.nodeId); if (!n || n.status === "done") throw new Error("此节点没有可重试的失败请求");
-				spec = { id: n.id, parentId: n.parentId, branchId: n.branchId, moduleId: n.moduleId, question: n.question };
+				spec = originalRequest(n);
 				if (action.continueFrom !== undefined) {
 					// A draft's [n] and Wn are meaningful only within the same committed attempt.
 					const previous = n.attempts.slice(-1)[0];

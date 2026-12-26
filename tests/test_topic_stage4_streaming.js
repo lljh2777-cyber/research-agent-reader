@@ -248,6 +248,8 @@ async function testAssessmentDoesNotSubmitDraft() {
 	assert.equal(c.selected.status, "failed"); verify();
 	await root.action("retry").click();
 	assert.equal(c.selected.status, "done"); verify();
+	assert.equal(c.selected.interaction, "assessment");
+	assert.equal(root.action("ask").textContent, "提交作答"); assert(root.action("clarify"));
 	c.select(parent);
 	const stopped = root.action("ask-assessment").click();
 	await new Promise(resolve => setImmediate(resolve));

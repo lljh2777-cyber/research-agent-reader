@@ -6,7 +6,7 @@ import type { TopicHistory, TopicRevision } from "./store";
 import type { TopicIntent, TopicModule, TopicPlan, TopicPlanPaper, TopicPlanPreview } from "./types";
 import type { TopicMaterials } from "./materials";
 import { TopicStudyStore } from "./study-store";
-import type { TopicStudy } from "./study";
+import { assessmentQuestion, isAssessment, isFeedback, type TopicStudy } from "./study";
 
 export interface TopicDraft { id: string; base: string; intent: TopicIntent; plan?: TopicPlan; }
 export interface PlanPreview { base: string; rows: TopicPlanPreview[]; included: Set<number>; titlesOnly: boolean }
@@ -14,6 +14,7 @@ export type TopicFilter = "all" | "draft" | "question" | "revisit";
 export interface TopicReviewItem {
 	topicId: string; route: string; nodeId: string; markId: string;
 	topic: string; question: string; parentQuestion?: string; state: "question" | "revisit"; date: string;
+	interaction?: "assessment" | "feedback";
 }
 interface Activity { route: string; date: string; stamp?: string; search: string; draft: boolean; question: boolean; revisit: boolean; reviews: TopicReviewItem[] }
 export interface TopicListItem {
@@ -24,14 +25,20 @@ function summarize(study: TopicStudy, date: string): Activity {
 	const terms = new Set<string>();
 	const reviews: TopicReviewItem[] = [];
 	const questions = new Map<string, string>();
+	const nodes = new Map(study.nodes.map(node => [node.id, node]));
 	for (const node of study.nodes) {
 		terms.add(node.question); terms.add(node.title);
-		questions.set(node.id, node.question.split("\n\n参考选段", 1)[0].trim());
+		const parent = node.parentId ? nodes.get(node.parentId) : undefined;
+		const quiz = isAssessment(node) ? node : isFeedback(node, parent) ? parent : undefined;
+		const question = quiz ? assessmentQuestion(quiz) : node.question.split("\n\n参考选段", 1)[0].trim();
+		questions.set(node.id, question);
+		if (quiz) terms.add(question);
 		const mark = node.understanding;
 		if (node.status === "done" && mark && (mark.state === "question" || mark.state === "revisit")) {
 			reviews.push({ topicId: study.session.id, topic: study.session.intent.topic, route: study.routeDigest,
-				nodeId: node.id, markId: mark.commitId, question: questions.get(node.id)!,
-				parentQuestion: node.branchId && node.parentId ? questions.get(node.parentId) : undefined, date: mark.date, state: mark.state });
+				nodeId: node.id, markId: mark.commitId, question,
+				interaction: quiz ? node === quiz ? "assessment" : "feedback" : undefined,
+				parentQuestion: !quiz && node.branchId && node.parentId ? questions.get(node.parentId) : undefined, date: mark.date, state: mark.state });
 		}
 		for (const { evidence } of node.attempts) {
 			if (evidence?.materials.mode === "selected") for (const id of evidence.materials.papers) terms.add(id);
