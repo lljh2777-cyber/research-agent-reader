@@ -34,10 +34,29 @@ export type TopicGenerateAction =
 	| { kind: "next" }
 	| { kind: "ask"; parentId: string; question: string; newBranch: boolean; followup?: boolean }
 	| { kind: "assessment"; parentId: string; quote: string }
-	| { kind: "retry"; nodeId: string; continueFrom?: string };
+	| { kind: "retry"; nodeId: string; continueFrom?: string; draftRequestId?: string };
+
+type StudyResult = Extract<TopicStudyEvent, { type: "result" }>;
+interface Unpublished {
+	topicId: string; route: string; requestDigest: string; node: TopicNodeSpec;
+	evidence: TopicEvidence; result: StudyResult;
+}
+export interface TopicRecovery {
+	requestId: string; nodeId: string; question: string; text: string; evidence: TopicEvidence; canSave: boolean;
+}
+
+/** Only user marks can intervene. The original immutable request binds the prompt and evidence. */
+function canRecover(entry: Unpublished, history: TopicStudyHistory): boolean {
+	if (history.errors.length || history.pending.length || !history.study) return false;
+	const index = history.commits.findIndex(c => c.id === entry.result.requestId && c.digest === entry.requestDigest);
+	return index >= 0 && history.commits.slice(index + 1).every(c => c.event.type === "understanding")
+		&& history.study.nodes.some(n => n.id === entry.node.id && n.status === "interrupted" && n.attempts.slice(-1)[0]?.requestId === entry.result.requestId);
+}
 
 export class TopicStudyService {
 	private active = new Map<string, { controller: AbortController; promise: Promise<unknown> }>();
+	// Keep unpublished responses out of the verified journal, exports, and Obsidian layout state.
+	private unpublished = new Map<string, Unpublished>();
 	private closed = false;
 	constructor(readonly store: TopicStudyStore, private readonly topics: TopicLearningService, private readonly lookup?: Lookup) {}
 	async start(topicId: string, revision: string): Promise<string> {
@@ -68,6 +87,31 @@ export class TopicStudyService {
 		});
 		this.active.set(key, { controller, promise }); try { return await promise; } finally { this.active.delete(key); }
 	}
+	recoveries(topicId: string, route: string, history: TopicStudyHistory): TopicRecovery[] {
+		const items: TopicRecovery[] = [];
+		for (const [requestId, entry] of this.unpublished) {
+			if (entry.topicId !== topicId || entry.route !== route) continue;
+			const { node, result, evidence } = entry;
+			items.push({ requestId, nodeId: node.id, question: node.question, text: "# " + result.title + "\n\n" + result.content,
+				evidence: structuredClone({ ...evidence, ...(result.web ? { web: result.web } : {}) }), canSave: canRecover(entry, history) });
+		}
+		return items;
+	}
+	async saveUnpublished(topicId: string, route: string, expected: string, requestId: string): Promise<TopicStudyHistory> {
+		const key = topicId + "/" + route, entry = this.unpublished.get(requestId);
+		if (this.closed || this.active.has(key)) throw new Error("正在处理当前学习记录，请稍后再试");
+		if (!entry || entry.topicId !== topicId || entry.route !== route) throw new Error("找不到本路线的待保存回答");
+		const controller = new AbortController(), promise = Promise.resolve().then(async () => {
+			const history = await this.store.read(topicId, route);
+			this.checkedStudy(history, expected);
+			if (!canRecover(entry, history)) throw new Error("原请求或后续问答已变化，不能补交，请复制保留回答。");
+			const saved = await this.store.appendVerified(topicId, route, expected, entry.result, controller.signal);
+			this.unpublished.delete(requestId);
+			return saved;
+		});
+		this.active.set(key, { controller, promise });
+		try { return await promise; } finally { this.active.delete(key); }
+	}
 	async generate(topicId: string, route: string, expected: string, action: TopicGenerateAction, makeBackend: () => ReadingBackend, signal?: AbortSignal, scopeOrOptions?: TopicMaterials | TopicGenerateOptions): Promise<TopicStudyHistory> {
 		const key = topicId + "/" + route;
 		if (this.closed || this.active.has(key)) throw new Error("主题学习已关闭或正在生成，请等待或取消");
@@ -90,7 +134,6 @@ export class TopicStudyService {
 				else if (isAssessment(spec)) spec.interaction = "followup";
 			}
 			else if (action.kind === "assessment") {
-				if (opts.images?.length || opts.requestWeb) throw new Error("自测仅使用选段与当前资料范围，不发送追问附件或联网。");
 				spec = topicQuestion(study, action.parentId, TOPIC_ASSESSMENT_PROMPT + "\n" + action.quote, true);
 				spec.interaction = "assessment";
 			} else {
@@ -98,14 +141,18 @@ export class TopicStudyService {
 				spec = originalRequest(n);
 				if (action.continueFrom !== undefined) {
 					// A draft's [n] and Wn are meaningful only within the same committed attempt.
-					const previous = n.attempts.slice(-1)[0];
-					if (action.continueFrom !== topicPartialDraft(n)?.text) {
-						throw new Error("续写草稿与上次请求不一致，请重新打开该节点。");
+					const previous = topicPartialDraft(n);
+					if (!previous || action.continueFrom !== previous.text ||
+						(action.draftRequestId !== undefined && action.draftRequestId !== previous.requestId)) {
+						throw new Error("续写草稿与原请求不一致，请重新打开该节点。");
 					}
 					const issue = continuationIssue(previous.evidence, opts.scope, opts.images?.length || 0, opts.requestWeb);
 					if (issue) throw new Error(issue);
 					saved = previous.evidence;
 				}
+			}
+			if (isAssessment(spec) && (opts.images?.length || opts.requestWeb || saved?.web || saved?.images?.length)) {
+				throw new Error("自测仅使用选段与当前资料范围，不发送追问附件或联网。");
 			}
 			const defaultTitle = (spec.moduleId ? study.session.plan!.modules.find(m => m.id === spec.moduleId)?.title : "") || spec.question.split("\n\n参考选段", 1)[0].trim().slice(0, 160);
 			const materials = saved?.materials || opts.scope || study.session.materials || { mode: "free" as const, papers: [] };
@@ -155,7 +202,7 @@ export class TopicStudyService {
 			const context = studyContext(study, spec.parentId);
 			const committed = await this.store.append(topicId, route, expected, { type: "request", node: spec, evidence, provider: backend.name, model: backend.model, promptVersion: STUDY_PROMPT_VERSION, contextIds: context.ids, omitted: context.omitted }, controller.signal);
 			const usage: TopicStudyUsage = {}; let response = "", streamed = "", detach: (() => void) | undefined, reporting = true;
-			let result: Extract<TopicStudyEvent, { type: "result" }>;
+			let result: StudyResult;
 			try {
 				controller.signal.throwIfAborted();
 				emit("thinking");
@@ -184,6 +231,17 @@ export class TopicStudyService {
 			if (result.status === "done" && controller.signal.aborted) { result.status = "cancelled"; result.title = ""; result.content = ""; result.error = "主题讲解已取消"; }
 			try { return await this.store.appendVerified(topicId, route, committed.digest, result, result.status === "done" ? controller.signal : undefined); }
 			catch (error) {
+				// Preserve the answer even if the subsequent read fails. Never silently rebase or regenerate.
+				if (result.status === "done" && !controller.signal.aborted) {
+					const receipt = committed.event.type === "request" ? committed.event.evidence : undefined;
+					this.unpublished.set(committed.id, structuredClone({ topicId, route, requestDigest: committed.digest, node: spec, evidence: receipt ?? evidence, result }));
+					const latest = await this.store.read(topicId, route);
+					if (!latest.errors.length && latest.commits.some(c => c.event.type === "result" && c.event.requestId === committed.id && c.event.status === "done" && c.event.response === result.response)) {
+						this.unpublished.delete(committed.id);
+						return latest;
+					}
+					throw new Error("回答已返回但尚未保存，请复制或核对后补交。" + String(error));
+				}
 				const h = await this.store.read(topicId, route);
 				if (result.status !== "done" || !controller.signal.aborted || h.errors.length || h.study?.head !== committed.digest) throw error;
 				return this.store.appendVerified(topicId, route, committed.digest, { ...result, status: "cancelled", title: "", content: "", error: "提交前已取消讲解，未发布正文" });

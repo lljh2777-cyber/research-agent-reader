@@ -13,6 +13,8 @@ export { topicStatus, type TopicListItem, type TopicReviewItem } from "./home-in
 export interface TopicDraft { id: string; base: string; intent: TopicIntent; plan?: TopicPlan; }
 export interface PlanPreview { base: string; rows: TopicPlanPreview[]; included: Set<number>; titlesOnly: boolean }
 export type TopicFilter = "all" | "draft" | "question" | "revisit";
+interface HistoryTarget { route?: string; nodeId?: string; editor?: true }
+type LiveDraft = { topicId: string; route: string; nodeId?: string };
 export interface TopicUsage { state: "running" | "returned" | "failed" | "cancelled"; provider: string; model: string; input?: number; output?: number; cachedInput?: number; }
 const blank = (): TopicDraft => ({ id: "", base: "", intent: { topic: "", goal: "", background: "" } });
 const fromRevision = (r: TopicRevision): TopicDraft => ({ id: r.session.id, base: r.digest, intent: structuredClone(r.session.intent), ...(r.session.plan ? { plan: structuredClone(r.session.plan) } : {}) });
@@ -53,16 +55,37 @@ export class TopicWorkspaceController {
 		private readonly studies = new TopicStudyStore(service.store.storage), storage?: HomeIndexStorage) {
 		this.index = new TopicHomeIndex(storage);
 	}
-	page(query: string, filter: TopicFilter = "all", draftTopic = "") {
+	page(query: string, filter: TopicFilter = "all", draft?: LiveDraft | string) {
 		const term = query.trim().toLowerCase();
 		const editing = filter === "draft" && this.dirty ? this.draft.id : "";
-		const matches = this.catalog.filter(item => {
-			const text = !term || item.search.includes(term) || item.activity.some(a => a.search.includes(term));
-			if (!text || filter === "all") return text;
-			if (filter === "draft" && (item.draft || draftTopic === item.id || editing === item.id)) return true;
-			return item.activity.some(a => a[filter]);
-		});
-		return { items: matches.slice(0, this.limit), count: matches.length };
+		const items: (TopicListItem & { match?: HistoryTarget })[] = [];
+		let count = 0;
+		for (const item of this.catalog) {
+			const global = !term || item.search.includes(term);
+			const plan = global || item.planSearch.includes(term);
+			const local = typeof draft === "object" && draft.topicId === item.id ? draft : undefined;
+			let match: HistoryTarget | undefined;
+			if (filter === "all" && global) match = {};
+			else if (filter === "draft" && local && global) match = { route: local.route, nodeId: local.nodeId };
+			else if (filter === "draft" && plan && (item.draft || editing === item.id || draft === item.id)) match = { editor: true };
+			else {
+				// Paper metadata is shared within its route. A question and a state must belong to one node.
+				for (const activity of item.activity) {
+					const routeMatch = global || activity.search.includes(term);
+					const node = activity.nodes.find(n => (routeMatch || n.search.includes(term)) && (filter === "all" || n.state === filter ||
+						(filter === "draft" && activity.route === local?.route && n.id === local.nodeId)));
+					if (node || (routeMatch && filter === "all")) {
+						match = { route: activity.route, nodeId: node?.id };
+						break;
+					}
+				}
+				if (!match && filter === "all" && plan) match = { editor: true };
+			}
+			if (!match) continue;
+			count++;
+			if (items.length < this.limit) items.push({ ...item, match });
+		}
+		return { items, count };
 	}
 	recordActivity(study: TopicStudy, date: string): void {
 		const item = this.catalog.find(row => row.id === study.session.id);
@@ -175,9 +198,9 @@ export class TopicWorkspaceController {
 		const stamp = await this.readSelected();
 		try { await this.readList(stamp); } catch { this.message += "；内容已保存，历史列表刷新失败，可稍后重新读取。"; }
 	}
-	async saveIntent(materials?: TopicMaterials): Promise<void> {
+	async saveIntent(materials?: TopicMaterials, passage?: import("../learning/entry").TopicPassage): Promise<void> {
 		await this.operation("saving", async () => {
-			const r = this.draft.id ? await this.service.editIntent(this.draft.id, this.requireCurrent().digest, this.draft.intent) : await this.service.create(this.draft.intent, materials);
+			const r = this.draft.id ? await this.service.editIntent(this.draft.id, this.requireCurrent().digest, this.draft.intent) : await this.service.create(this.draft.intent, materials, passage);
 			this.message = "目标已保存。"; await this.accept(r);
 		});
 	}

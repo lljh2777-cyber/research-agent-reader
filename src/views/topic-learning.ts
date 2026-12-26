@@ -372,7 +372,7 @@ export class TopicLearningView extends ItemView {
 			const requestWeb = this.requestWeb && topicCurrentModel(this.host)?.webSearch !== false;
 			const webQuote = controls.webQuote();
 			void this.navigate(async () => {
-				const passage = this.passage && { quote: this.passage.quote, label: this.passage.page ? `PDF 第 ${this.passage.page} 页` : this.passage.source.split("/").pop() };
+				const passage = this.passage && { ...this.passage, label: this.passage.page ? `PDF 第 ${this.passage.page} 页` : this.passage.source.split("/").pop() };
 				const rev = await this.host.getTopicLearning().createMap(question, this.materials, passage);
 				const id = rev.session.id, route = await this.host.getTopicStudy().start(id, rev.digest);
 				if (this.closed) return;
@@ -447,13 +447,20 @@ export class TopicLearningView extends ItemView {
 	}
 	private renderHistoryRows(list: HTMLElement, history: HTMLElement, blocked: boolean): void {
 		const c = this.controller, task = this.studyController;
-		const page = c.page(this.query, this.filter, task.hasDrafts ? task.topicId : "");
+		const page = c.page(this.query, this.filter, task.hasDrafts ? { topicId: task.topicId, route: task.route, nodeId: task.firstDraft } : undefined);
 		const dates = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
 		for (const item of page.items) {
-			const term = this.query.trim().toLowerCase(), filter = this.filter;
-			const match = item.activity.find(a => (filter === "all" || a[filter]) && (!term || a.search.includes(term) || item.search.includes(term)));
-			const route = term || filter !== "all" ? match?.route : undefined;
-			const row = this.button(list, "", "open-map", () => { void this.navigate(() => this.openSavedSession(item.id, undefined, route)); }, blocked);
+			const { route, nodeId, editor } = item.match ?? {};
+			const resume = this.filter === "draft" && !this.busy && (editor ? c.dirty && c.draft.id === item.id
+				: !c.dirty && task.hasDrafts && task.topicId === item.id && task.route === route);
+			const row = this.button(list, "", "open-map", () => { void this.navigate(async () => {
+				await this.openSavedSession(item.id, editor ? "route" : undefined, route);
+				if (this.screen !== "map" || !nodeId || nodeId === "__root__") return;
+				if (task.topicId !== item.id || task.route !== route || !task.study?.nodes.some(n => n.id === nodeId)) {
+					throw new Error("匹配的问答已变化，请返回首页重新检索。");
+				}
+				this.map.revealNode(nodeId);
+			}); }, blocked && !resume);
 			row.dataset.topicId = item.id;
 			setIcon(row.createSpan({ cls: "rar-topic-row-icon", attr: { "aria-hidden": "true" } }), "git-branch");
 			const info = row.createSpan({ cls: "rar-topic-row-info" });
@@ -538,7 +545,7 @@ export class TopicLearningView extends ItemView {
 	private async saveRouteIntent(): Promise<void> {
 		const c = this.controller;
 		const id = c.draft.id;
-		await c.saveIntent(this.materials.mode === "free" ? undefined : this.materials);
+		await c.saveIntent(this.materials.mode === "free" ? undefined : this.materials, this.passage);
 		if (!id && c.draft.id) { this.contextTopic = c.draft.id; this.persist(); }
 	}
 	private canSaveRoute(): boolean {

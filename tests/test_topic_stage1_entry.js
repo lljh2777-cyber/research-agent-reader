@@ -587,6 +587,91 @@ async function crossTopicReview() {
 	}
 	await view.onClose();
 }
+async function reopenHistory() {
+	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
+	const study = new TopicStudyService(new TopicStudyStore(io),topics), free = {mode:"free",papers:[]};
+	const path = "Papers/A.md", copy = "Other/A.md", text = "原文".repeat(510) + "独特末尾";
+	const files = new Map([[path,new TFile(path)],[copy,new TFile(copy)],[pdfPath,new TFile(pdfPath)]]);
+	const opened = [], requests = [];
+	let raw = "前缀"+text;
+	const app = {vault:{ getAbstractFileByPath:p=>files.get(p), getFileByPath:p=>files.get(p),
+		read:async f=>f.path===path?raw:"前缀"+text,readBinary:async()=>pdf.buffer },
+		workspace:{ requestSaveLayout(){}, getLeaf:()=>({openFile:async f=>opened.push(f.path)}), openLinkText:async link=>opened.push(link) }};
+	const plugin = new Plugin(app);
+	plugin.settings = {topicAnswerLayout:"side"};
+	plugin.getTopicLearning=()=>topics; plugin.getTopicStudy=()=>study;
+	plugin.getTopicModels=()=>[{id:"m"}]; plugin.getTopicDefaultProfileId=()=>"m";
+	plugin.createTopicBackend=()=>({name:"mock",model:"mock",complete:async r=>{requests.push(JSON.parse(r.prompt));return "# 标题\n\n模拟答案";}});
+	const scope = {mode:"selected",papers:["file:"+path]};
+	const passage = {source:path,digest:hash(raw),at:"2",quote:text};
+	const rev = await topics.createMap("长选段",scope,{...passage,label:"A.md"});
+	const id=rev.session.id, route=await study.start(id,rev.digest);
+	const generate=async(r,action)=> (await study.generate(id,r,(await study.get(id,r)).head,action,plugin.createTopicBackend)).study;
+	const a=await generate(route,{kind:"next"});
+	assert.deepEqual(a.session.passage,passage);
+	assert(!JSON.stringify(requests[0]).includes(passage.digest));
+	const first = a.nodes[0].id;
+	const old=await generate(route,{kind:"ask",parentId:first,newBranch:true,question:"旧路线独特关键词"});
+	const oldNode = old.nodes[1].id;
+	const changed=await topics.editPlan(id,rev.digest,{version:1,modules:[{...rev.session.plan.modules[0],question:"新路线独特关键词"}]});
+	const confirmed=await topics.confirmPlan(id,changed.digest), next=await study.start(id,confirmed.digest);
+	const current=await generate(next,{kind:"next"});
+	await study.mark(id,next,current.head,current.nodes[0].id,"question");
+	const open = async (query,filter="all")=>{
+		const view=new TopicLearningView({app},plugin), el=view.contentEl;
+		await view.setState({screen:"home",query});
+		const menu=el.querySelector('[data-topic-field="history-filter"]'); menu.value=filter; menu.onchange();
+		const home = k=>el.querySelector('[data-topic-action="'+k+'"]');
+		const map = k=>el.querySelector('[data-study-action="'+k+'"]');
+		if (home("open-map")) { home("open-map").click(); await until(()=>!view.busy); }
+		return {view,el,map};
+	};
+	const miss=await open("旧路线独特关键词","question");
+	assert.equal(miss.view.getState().screen,"home"); assert.match(miss.el.textContent,/没有符合条件/);
+	await miss.view.onClose();
+	const hit=await open("旧路线独特关键词");
+	assert.equal(hit.view.studyController.route,route); assert.equal(hit.view.studyController.selected.id,oldNode);
+	assert(hit.map("ask-assessment")); assert(hit.map("return-passage"));
+	hit.map("return-passage").click(); await until(()=>opened.length===1); assert.equal(opened[0],path);
+	hit.view.map.revealNode(first);
+	assert.match(hit.el.textContent,/独特末尾/);
+	await hit.map("ask-assessment").click();
+	assert(requests.at(-1).question.endsWith(text)); await hit.view.onClose();
+	const more = await study.get(id,route);
+	const interrupted = await study.generate(id,route,more.head,{kind:"ask",parentId:first,question:"失败草稿定位",newBranch:true},()=>({
+		name:"mock",model:"test",complete:async r=>{r.onDelta("# 草稿\n\n可续写正文");throw Error("连接失败");}
+	}));
+	const draftNode = interrupted.study.nodes.at(-1);
+	await study.generate(id,route,interrupted.study.head,{kind:"retry",nodeId:draftNode.id},()=>({
+		name:"mock",model:"test",complete:async()=>{throw Error("无正文");}
+	}));
+	const partial=await open("失败草稿定位","draft");
+	assert.equal(partial.view.studyController.selected.id,draftNode.id);
+	assert(partial.map("continue")); assert.match(partial.el.textContent,/可续写正文/);
+	await partial.view.onClose();
+	raw += "已修改";
+	const stale=await open("长选段","question");
+	assert.equal(stale.view.studyController.route,next);
+	assert(!stale.map("ask-assessment")); assert(!stale.map("return-passage"));
+	assert.match(stale.el.textContent,/原文已变化|版本已变化/);
+	await stale.view.onClose();
+	const draft=await topics.editIntent(id,confirmed.digest,{topic:"新草案",goal:"新的目标",background:""});
+	const unconfirmed=await open("新的目标","draft");
+	assert.equal(unconfirmed.view.getState().screen,"route"); assert.equal(unconfirmed.view.controller.current.digest,draft.digest);
+	await unconfirmed.view.onClose();
+	const pdfRev=await topics.createMap("页码定位",free,{source:pdfPath,page:2,digest:hash(pdf),quote});
+	const pdfRoute=await study.start(pdfRev.session.id,pdfRev.digest);
+	const pdfView=await open("页码定位");
+	assert.equal(pdfView.view.studyController.route,pdfRoute); pdfView.map("return-passage").click();
+	await until(()=>opened.length===2); assert.equal(opened[1],pdfPath+"#page=2");
+	await pdfView.view.applyEntry({kind:"topic",sessionId:id,route});
+	assert(!pdfView.map("return-passage")); await pdfView.view.onClose();
+	const legacy=await topics.createMap("旧版选段",free,{quote:text,label:"A.md"});
+	await study.start(legacy.session.id,legacy.digest);
+	const oldView=await open("旧版选段");
+	assert(!oldView.map("return-passage")); assert(!oldView.map("ask-assessment"));
+	await oldView.view.onClose();
+}
 async function topicScreens(plugin, leaves, topics, opened) {
 	const models = [{ id: "verified-one", name: "Mock One", model: "test-1", webSearch: true, webMode: "tavily" }, { id: "verified-two", name: "Mock Two", model: "test-2" }];
 	plugin.getTopicModels = () => models;
@@ -709,6 +794,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	releaseAnswer(JSON.stringify({ title: "模型自拟标题", content: "模拟讲解" }));
 	await until(() => !view.studyController.busy);
 	assert.equal(view.studyController.study.nodes[0].title, question);
+	assert.deepEqual(view.studyController.study.session.passage,view.getState().passage);
 	assert.match(el.textContent, /模拟讲解/);
 	const mapState = structuredClone(view.getState());
 	const restored = new TopicLearningView({ app: plugin.app }, plugin);
@@ -819,6 +905,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	await paperPlanning();
 	await assessmentReview();
 	await crossTopicReview();
+	await reopenHistory();
 	await backgroundAndFigures();
 	await fileRefsAndPassages(topics, vault, md);
 	await citationsAndSettings(plugin, opened, md);

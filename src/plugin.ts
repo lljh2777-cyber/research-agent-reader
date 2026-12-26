@@ -4433,6 +4433,13 @@ export default class AgentDashboardPlugin extends Plugin {
 		} catch (error) { await this.finishTaskRun(run.id, { status: "failed", error: String(error) }); throw error; }
 	}
 	async openFinderCitation(params: Record<string,string>): Promise<void> {
+		await this.resolveFinderCitation(params, true);
+	}
+	async verifyTopicPassage(passage: TopicPassage): Promise<void> {
+		const { source, digest, page, at, quote } = passage;
+		await this.resolveFinderCitation({ source, digest, ...(page ? { page: String(page) } : { at: at ?? "" }) }, false, quote);
+	}
+	private async resolveFinderCitation(params: Record<string,string>, open: boolean, quote?: string): Promise<void> {
 		const { source, digest } = params;
 		if (!source || !/^[a-f0-9]{64}$/.test(digest)) throw new Error("引文位置无效");
 		if (!parseTopicFileRef("file:" + source) || isAnnotationFile(this.app, source)) throw new Error("引文路径无效");
@@ -4449,7 +4456,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				pdfPath = [paper.folder, ...relative].filter(Boolean).join("/");
 			}
 			if (readingHash(await readPdfBytes(this.app, pdfPath)) !== digest) throw new Error("PDF 版本已变化，请重新检索");
-			await this.app.workspace.openLinkText(pdfPath + "#page=" + page, "", true);
+			if (open) await this.app.workspace.openLinkText(pdfPath + "#page=" + page, "", true);
 			return;
 		}
 		const offset = Number(params.at);
@@ -4457,6 +4464,8 @@ export default class AgentDashboardPlugin extends Plugin {
 		const text = clipped ? await clipperDirectory(this.app)?.text(source) : file instanceof TFile ? await this.app.vault.read(file) : null;
 		if (file instanceof TFile && (file.path !== source || this.app.vault.getAbstractFileByPath(source) !== file)) throw new Error("文献在读取时已移动或替换，请重新查找引文");
 		if (!text || offset >= text.length || readingHash(text) !== digest) throw new Error("文献版本已变化或来源缺失，请重新查找引文");
+		if (quote !== undefined && !text.startsWith(quote, offset)) throw new Error("起始选段与原文位置不一致");
+		if (!open) return;
 		if (clipped) {
 			const view = await this.openClippedPaper(source.split("/")[1]);
 			await view.revealOffset(offset, source.endsWith("zh-CN.md") ? "zh-CN" : "en");

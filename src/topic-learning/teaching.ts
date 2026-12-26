@@ -240,11 +240,21 @@ export function parseStreamingTopicTeaching(raw: string, fallbackTitle = ""): { 
 	return { title: fallbackTitle.slice(0, 160), content: body };
 }
 
-export function topicPartialDraft(node: TopicStudyNode): { content: string; text: string } | undefined {
-	const response = node.attempts.slice(-1)[0]?.result?.response;
-	if (!response || node.status === "done") return;
-	const { title, content } = parseStreamingTopicTeaching(response, node.title);
-	if (content.trim()) return { content, text: "# " + (title || node.title) + "\n\n" + content };
+export function topicAttemptDraft(node: TopicStudyNode, index: number) {
+	const attempt = node.attempts[index], result = attempt?.result;
+	if (!result?.response || result.status === "done") return;
+	const { title, content } = parseStreamingTopicTeaching(result.response, node.title);
+	if (content.trim()) return { content, text: "# " + (title || node.title) + "\n\n" + content,
+		index, requestId: attempt.requestId, evidence: attempt.evidence };
+}
+
+/** Empty retries and cancellations do not replace an earlier usable draft. */
+export function topicPartialDraft(node: TopicStudyNode) {
+	if (node.status === "done") return;
+	for (let index = node.attempts.length - 1; index >= 0; index--) {
+		const draft = topicAttemptDraft(node, index);
+		if (draft) return draft;
+	}
 }
 
 export function parseTopicTeaching(raw: string, evidence?: TopicEvidence, fallbackTitle = ""): { title: string; content: string } {

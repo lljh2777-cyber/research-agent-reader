@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { parseMaterials } from "./materials";
+import { parseMaterials, parseTopicFileRef } from "./materials";
+import type { TopicPassage } from "../learning/entry";
 import type { TopicIntent, TopicPlan, TopicPlanPaper, TopicSession } from "./types";
 
 export const TOPIC_ID = /^t-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
@@ -61,17 +62,30 @@ export function validatePlanPapers(raw: unknown, materials: TopicSession["materi
 	if (Buffer.byteLength(JSON.stringify(papers)) > 24000) throw new Error("规划资料超过 24 KB，请减少勾选的文献或改用标题。");
 	return papers;
 }
-export function topicPlanDigest(session: Pick<TopicSession, "intent" | "plan" | "planOrigin">): string {
+export function validateTopicPassage(raw: unknown): TopicPassage {
+	const { source, quote, digest, page, at } = topicObject(raw, ["source", "quote", "digest", "page", "at"]);
+	if (typeof source !== "string" || !parseTopicFileRef("file:" + source) || typeof digest !== "string" || !TOPIC_HASH.test(digest)
+		|| typeof quote !== "string" || !quote.trim() || quote.length > 1200 || /[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(quote)) throw new Error("起始选段来源或内容无效");
+	if (/\.pdf$/i.test(source) && at === undefined && typeof page === "number" && Number.isSafeInteger(page) && page > 0) {
+		return { source, quote, digest, page };
+	}
+	if (/\.md$/i.test(source) && page === undefined && typeof at === "string" && /^(0|[1-9]\d*)$/.test(at) && Number.isSafeInteger(Number(at))) {
+		return { source, quote, digest, at };
+	}
+	throw new Error("起始选段页码或原文位置无效");
+}
+export function topicPlanDigest(session: Pick<TopicSession, "intent" | "plan" | "planOrigin" | "passage">): string {
 	const papers = session.planOrigin?.kind === "selected-papers" ? session.planOrigin.papers : undefined;
-	return topicDigest({ intent: session.intent, plan: session.plan, ...(papers ? { papers } : {}) });
+	return topicDigest({ intent: session.intent, plan: session.plan, ...(papers ? { papers } : {}), ...(session.passage ? { passage: session.passage } : {}) });
 }
 export function validateTopicSession(raw: unknown): TopicSession {
-	const value = topicObject(raw, ["version", "kind", "id", "intent", "evidencePolicy", "createdAt", "updatedAt", "plan", "planOrigin", "confirmation", "materials"]);
+	const value = topicObject(raw, ["version", "kind", "id", "intent", "evidencePolicy", "createdAt", "updatedAt", "plan", "planOrigin", "confirmation", "materials", "passage"]);
 	if (value.version !== 1 || value.kind !== "topic-learning" || typeof value.id !== "string" || !TOPIC_ID.test(value.id)
 		|| (value.evidencePolicy !== "general-knowledge" && value.evidencePolicy !== "per-question")) throw new Error("主题学习会话身份或知识来源策略无效");
 	const session: TopicSession = { version: 1, kind: "topic-learning", id: value.id, intent: validateTopicIntent(value.intent), evidencePolicy: value.evidencePolicy,
 		createdAt: topicDate(value.createdAt), updatedAt: topicDate(value.updatedAt) };
 	if (value.materials !== undefined) session.materials = parseMaterials(value.materials);
+	if (value.passage !== undefined) session.passage = validateTopicPassage(value.passage);
 	if (session.updatedAt < session.createdAt) throw new Error("主题学习更新时间早于创建时间");
 	if (value.plan !== undefined) {
 		session.plan = validateTopicPlan(value.plan, session.materials !== undefined);

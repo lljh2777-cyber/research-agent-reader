@@ -111,7 +111,9 @@ function vault() {
 	assert.deepEqual(warm.reviewQueue(), initial.reviewQueue());
 	const { id, route } = sessions[0];
 	assert(!warm.items.some(item => item.id === id));
-	for (const query of ["paper-0.pdf","ExampleSource.md","追问 0-9"]) assert.equal(warm.page(query,"revisit").items[0].id, id);
+	for (const query of ["paper-0.pdf","ExampleSource.md"]) assert.equal(warm.page(query,"revisit").items[0].id, id);
+	assert.equal(warm.page("追问 0-9").items[0].id,id);
+	assert.equal(warm.page("追问 0-9","revisit").count,0,"a mark on another node must not satisfy a question query");
 	assert.equal(warm.page("","question").count,79);
 	console.log(JSON.stringify(metrics));
 	if (disk) { console.log("TOPIC_HOME_FILE_PERFORMANCE_OK"); return; }

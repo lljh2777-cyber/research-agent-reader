@@ -3,16 +3,21 @@ import { TOPIC_HASH, TOPIC_ID, topicDate } from "./contracts";
 import { scopeNames, type TopicMaterials } from "./materials";
 import type { TopicHistory } from "./store";
 import { assessmentQuestion, isAssessment, isFeedback, STUDY_COMMIT_ID, type TopicStudy } from "./study";
+import { topicPartialDraft } from "./teaching";
 
 export interface TopicReviewItem {
 	topicId: string; route: string; nodeId: string; markId: string;
 	topic: string; question: string; parentQuestion?: string; state: "question" | "revisit"; date: string;
 	interaction?: "assessment" | "feedback";
 }
-export interface Activity { route: string; date: string; stamp?: string; search: string; draft: boolean; question: boolean; revisit: boolean; reviews: TopicReviewItem[] }
+interface NodeSummary { id: string; search: string; state?: "question" | "revisit" | "draft" }
+export interface Activity {
+	route: string; date: string; stamp?: string; search: string; nodes: NodeSummary[];
+	draft: boolean; question: boolean; revisit: boolean; reviews: TopicReviewItem[];
+}
 interface TopicSummary {
 	id: string; title: string; goal: string; savedAt: string; stamp?: string; status: string; scope?: TopicMaterials["mode"];
-	search: string; draft: boolean;
+	search: string; planSearch: string; draft: boolean;
 }
 export interface TopicListItem extends TopicSummary { updatedAt: string; activity: Activity[] }
 const questionText = (value: string) => value.split(/\r?\n\r?\n参考选段/, 1)[0].trim();
@@ -26,13 +31,17 @@ export function summarizeTopic(id: string, history: TopicHistory, stamp?: string
 	const planTitles = session?.planOrigin?.kind === "selected-papers" ? session.planOrigin.papers.map(p => p.title) : [];
 	const questions = session?.plan?.modules.map(m => questionText(m.question)) || [];
 	const label = session?.intent.goal.match(/\r?\n\r?\n参考选段（([^\r\n]+)）：\r?\n/)?.[1];
-	const search = [title, goal, id, label, ...planTitles, ...(session?.materials?.papers || []), ...questions].join("\n").toLowerCase();
-	return { id, title, goal, savedAt: session?.updatedAt || "", stamp, status: topicStatus(history), search,
+	const search = [title, goal, id, label, session?.passage?.source, ...planTitles, ...(session?.materials?.papers || [])].join("\n").toLowerCase();
+	return { id, title, goal, savedAt: session?.updatedAt || "", stamp, status: topicStatus(history), search, planSearch: questions.join("\n").toLowerCase(),
 		draft: !!session && !session.confirmation, scope: session?.confirmation ? session.materials?.mode : undefined };
 }
 
 export function summarizeActivity(study: TopicStudy, date: string): Activity {
 	const terms = new Set<string>();
+	if (study.session.planOrigin?.kind === "selected-papers") for (const paper of study.session.planOrigin.papers) terms.add(paper.title);
+	for (const ref of study.session.materials?.papers ?? []) terms.add(ref);
+	if (study.session.passage) terms.add(study.session.passage.source);
+	const summaries: NodeSummary[] = [];
 	const reviews: TopicReviewItem[] = [];
 	const questions = new Map<string, string>();
 	const nodes = new Map(study.nodes.map(node => [node.id, node]));
@@ -41,10 +50,13 @@ export function summarizeActivity(study: TopicStudy, date: string): Activity {
 		const quiz = isAssessment(node) ? node : isFeedback(node, parent) ? parent : undefined;
 		const question = quiz ? assessmentQuestion(quiz) : questionText(node.question);
 		questions.set(node.id, question);
-		terms.add(question);
-		if (!quiz) terms.add(questionText(node.title));
+		const title = quiz ? "" : questionText(node.title);
+		const summary: NodeSummary = { id: node.id, search: (title && title !== question ? question + "\n" + title : question).toLowerCase() };
+		if (topicPartialDraft(node)) summary.state = "draft";
+		summaries.push(summary);
 		const mark = node.understanding;
 		if (node.status === "done" && mark && (mark.state === "question" || mark.state === "revisit")) {
+			summary.state = mark.state;
 			const review: TopicReviewItem = { topicId: study.session.id, topic: study.session.intent.topic, route: study.routeDigest,
 				nodeId: node.id, markId: mark.commitId, question, date: mark.date, state: mark.state };
 			if (quiz) review.interaction = node === quiz ? "assessment" : "feedback";
@@ -57,8 +69,8 @@ export function summarizeActivity(study: TopicStudy, date: string): Activity {
 			for (const citation of evidence?.citations || []) { terms.add(citation.title); terms.add(citation.source); }
 		}
 	}
-	return { route: study.routeDigest, date, search: [...terms].join("\n").toLowerCase(),
-		draft: study.nodes.some(n => n.status !== "done" && !!n.attempts.slice(-1)[0]?.result?.response),
+	return { route: study.routeDigest, date, search: [...terms].join("\n").toLowerCase(), nodes: summaries,
+		draft: summaries.some(n => n.state === "draft"),
 		question: reviews.some(r => r.state === "question"), revisit: reviews.some(r => r.state === "revisit"), reviews };
 }
 export const recentFirst = (a: TopicListItem, b: TopicListItem) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
@@ -75,11 +87,13 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 function validRow(row: TopicListItem): boolean {
 	return TOPIC_ID.test(row.id) && !!row.stamp && TOPIC_HASH.test(row.stamp) && !!topicDate(row.savedAt) && !!topicDate(row.updatedAt)
 		&& typeof row.title === "string" && typeof row.goal === "string" && typeof row.status === "string"
-		&& typeof row.search === "string" && typeof row.draft === "boolean"
+		&& typeof row.search === "string" && typeof row.planSearch === "string" && typeof row.draft === "boolean"
 		&& (row.scope === undefined || Object.prototype.hasOwnProperty.call(scopeNames, row.scope))
 		&& Array.isArray(row.activity) && row.activity.every(a =>
 			TOPIC_HASH.test(a.route) && !!a.stamp && TOPIC_HASH.test(a.stamp) && !!topicDate(a.date)
 			&& typeof a.search === "string" && typeof a.draft === "boolean" && typeof a.question === "boolean" && typeof a.revisit === "boolean"
+			&& Array.isArray(a.nodes) && a.nodes.length <= 192 && a.nodes.every(n => typeof n.id === "string" && typeof n.search === "string"
+				&& (n.state === undefined || n.state === "draft" || n.state === "question" || n.state === "revisit"))
 			&& Array.isArray(a.reviews) && a.reviews.every(r =>
 				r.topicId === row.id && r.route === a.route && STUDY_COMMIT_ID.test(r.markId) && !!topicDate(r.date)
 				&& typeof r.nodeId === "string" && typeof r.topic === "string" && typeof r.question === "string"
@@ -95,7 +109,7 @@ export class TopicHomeIndex {
 	load(): TopicListItem[] {
 		try {
 			const data = this.storage?.loadLocalStorage(KEY) as { version: number; digest: string; payload: string } | null;
-			if (data?.version !== 1 || typeof data.payload !== "string" || data.payload.length > MAX_CHARS || hash(data.payload) !== data.digest) return [];
+			if (data?.version !== 2 || typeof data.payload !== "string" || data.payload.length > MAX_CHARS || hash(data.payload) !== data.digest) return [];
 			const rows: TopicListItem[] = JSON.parse(data.payload);
 			if (!Array.isArray(rows) || rows.length > 4096 || !rows.every(validRow)) return [];
 			this.digest = data.digest;
@@ -119,7 +133,7 @@ export class TopicHomeIndex {
 			if (!rows.length && !this.digest) return;
 			const payload = "[" + rows.join(",") + "]", digest = hash(payload);
 			if (this.digest === digest) return;
-			this.storage.saveLocalStorage(KEY, { version: 1, digest, payload });
+			this.storage.saveLocalStorage(KEY, { version: 2, digest, payload });
 			this.digest = digest;
 		} catch { /* A missing API or full local storage must not block history. */ }
 	}

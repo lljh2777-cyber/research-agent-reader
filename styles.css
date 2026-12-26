@@ -6302,6 +6302,8 @@ body.agent-dashboard-mineru-resizing {
 .rar-study { padding: 10px 14px; container-type: inline-size; overflow: auto; background: var(--rar-bg-canvas); }
 .rar-study:has(> .rar-study-page) { padding: 6px 10px 8px; }
 .rar-study-page { height: 100%; display: flex; flex-direction: column; }
+.rar-study-recovery { max-height: 38vh; overflow: auto; padding: 8px 12px; background: var(--background-secondary); border-radius: 8px; }
+.rar-study-recovery pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .rar-study-page > :not(.rar-study-body), .rar-study-map-panel > :not(.rar-study-map-scroll) { flex-shrink: 0; }
 .rar-study-map-heading {
 	display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 5px;

@@ -126,18 +126,18 @@ export function parseTopicWeb(raw: unknown): TopicWebEvidence {
 }
 
 export function continuationIssue(saved: TopicEvidence | undefined, scope: TopicMaterials | undefined, imageCount: number, requestWeb?: boolean): string {
-	if (!saved) return "缺少上次请求的资料记录，请重新生成。";
+	if (!saved) return "缺少这份草稿的资料记录，请重新生成。";
 	const original = saved.materials;
 	if (scope && (scope.mode !== original.mode || (scope.mode === "selected"
 		&& (scope.papers.length !== original.papers.length || !original.papers.every(id => scope.papers.includes(id)))))) {
-		return "资料范围已变化。请恢复上次的资料范围以继续，或按当前范围重新生成。";
+		return "资料范围已变化。请恢复这份草稿的资料范围以继续，或按当前范围重新生成。";
 	}
 	if (saved.web?.mode === "native") return "供应商原生联网没有可复用的网页快照，请重新生成。";
 	if (saved.images?.some(img => !img.digest)) return "旧记录缺少附图校验信息，请重新附图并重新生成。";
 	if (imageCount !== (saved.images?.length ?? 0)) {
-		return saved.images?.length ? "继续生成需要按原顺序附图（" + saved.images.map(img => img.label).join("、") + "）。也可按当前设置重新生成。" : "上次没有附图。请移除附图后继续，或重新生成。";
+		return saved.images?.length ? "继续生成需要按原顺序附图（" + saved.images.map(img => img.label).join("、") + "）。也可按当前设置重新生成。" : "这份草稿没有附图。请移除附图后继续，或重新生成。";
 	}
-	if (requestWeb !== undefined && requestWeb !== Boolean(saved.web)) return "联网选项已变化。请恢复上次选项以继续，或重新生成。";
+	if (requestWeb !== undefined && requestWeb !== Boolean(saved.web)) return "联网选项已变化。请恢复这份草稿的联网选项以继续，或重新生成。";
 	return "";
 }
 

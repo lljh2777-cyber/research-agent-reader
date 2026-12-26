@@ -2,7 +2,7 @@ import type { ReadingBackend } from "../reading/types";
 import { learningAncestors } from "../learning/graph";
 import { TOPIC_HASH, TOPIC_ID } from "./contracts";
 import { TOPIC_ASSESSMENT_PROMPT, UNDERSTANDING_LABELS, type TopicNodeSpec, type TopicStudy, type TopicStudyNode, type TopicUnderstanding } from "./study";
-import type { TopicGenerateAction, TopicGenerateOptions, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "./study-service";
+import type { TopicGenerateAction, TopicGenerateOptions, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService, TopicRecovery } from "./study-service";
 import type { TopicStudyHistory } from "./study-store";
 
 export interface TopicStudyUI { selectedId: string; mainFocusId: string; collapsed: string[]; drafts: Record<string, string>; zoom: number; mapX: number; mapY: number; }
@@ -12,6 +12,7 @@ export class TopicStudyController {
 	routes: { digest: string; title: string; goal: string }[] = [];
 	busy = false; generating = false; message = "";
 	live?: TopicLiveNodeState;
+	recoveries: TopicRecovery[] = [];
 	lastActivity = "";
 	private abort?: AbortController; private closed = false;
 	constructor(readonly service: TopicStudyService, private readonly changed: () => void,
@@ -36,7 +37,7 @@ export class TopicStudyController {
 	restore(raw: unknown): void {
 		if (this.busy || this.closed) return;
 		const value = raw as { topicId?: string; route?: string; ui?: TopicStudyUI } | undefined;
-		this.study = undefined; this.routes = []; this.message = ""; this.lastActivity = "";
+		this.study = undefined; this.routes = []; this.recoveries = []; this.message = ""; this.lastActivity = "";
 		this.topicId = value?.topicId && TOPIC_ID.test(value.topicId) ? value.topicId : ""; this.route = value?.route && TOPIC_HASH.test(value.route) ? value.route : "";
 		const ui = value?.ui; this.ui = blankUI();
 		if (ui && typeof ui === "object") {
@@ -65,6 +66,7 @@ export class TopicStudyController {
 	private async reload(verified?: TopicStudyHistory): Promise<void> {
 		const h = verified ?? await this.service.store.read(this.topicId, this.route); if (this.closed) return;
 		this.study = h.study;
+		this.recoveries = this.service.recoveries?.(this.topicId, this.route, h) ?? [];
 		this.lastActivity = h.commits?.slice(-1)[0]?.date ?? "";
 		if (h.errors.length) throw new Error(h.errors.join("；")); if (!h.study) throw new Error("学习记录尚未提交，请从已确认路线打开");
 		if (h.pending.length) this.message = `${h.pending.length} 次未完成保存已保留，未作为当前结果。`;
@@ -196,6 +198,21 @@ export class TopicStudyController {
 			return node;
 		} catch (e) { this.live = undefined; this.message = String(e); try { await this.reload(); } catch { /* Keep the original actionable failure. */ } }
 		finally { this.live = undefined; this.abort = undefined; this.busy = this.generating = false; this.notify(); }
+	}
+	async saveUnpublished(requestId: string): Promise<void> {
+		if (this.busy || this.closed || !this.study) return;
+		const item = this.recoveries.find(r => r.requestId === requestId && r.canSave);
+		if (!item) return;
+		const head = this.study.head;
+		this.busy = true; this.message = "正在核对原请求并保存回答…"; this.notify();
+		try {
+			await this.reload(await this.service.saveUnpublished(this.topicId, this.route, head, requestId));
+			this.message = "回答已补交，未再次请求模型。";
+			this.ui.selectedId = item.nodeId; this.reveal(item.nodeId);
+		} catch (error) {
+			try { await this.reload(); } catch { /* Retain the recovery and its error. */ }
+			this.message = String(error);
+		} finally { this.busy = false; this.notify(); }
 	}
 	cancel(): void { this.abort?.abort(); }
 	dispose(): void { this.closed = true; this.abort?.abort(); }

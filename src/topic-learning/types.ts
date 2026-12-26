@@ -1,4 +1,4 @@
-/** Topic sessions have no document identity. ReadingSession keeps its existing evidence contract. */
+/** A topic can start from a passage without becoming a document reading session. */
 export interface TopicIntent {
 	topic: string;
 	goal: string;
@@ -19,6 +19,7 @@ export type TopicPlanOrigin = { kind: "user" } | { kind: "model-knowledge"; prov
 	| { kind: "selected-papers"; provider: string; model: string; papers: TopicPlanPaper[] };
 export interface TopicSession {
 	materials?: import("./materials").TopicMaterials;
+	passage?: import("../learning/entry").TopicPassage;
 	version: 1;
 	kind: "topic-learning";
 	id: string;

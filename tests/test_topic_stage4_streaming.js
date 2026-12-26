@@ -246,6 +246,12 @@ async function testAssessmentDoesNotSubmitDraft() {
 	};
 	await root.action("ask-assessment").click();
 	assert.equal(c.selected.status, "failed"); verify();
+	assert(!root.action("toggle-web")); assert(!root.action("add-image"));
+	const bad = {kind:"retry",nodeId:c.selected.id};
+	for (const extras of [{images:[img]}, {requestWeb:true}]) {
+		await assert.rejects(c.service.generate(id,route,c.study.head,bad,()=>assert.fail("no backend for forbidden quiz input"),undefined,extras),/自测/);
+	}
+	assert.equal(requests.length,2);
 	await root.action("retry").click();
 	assert.equal(c.selected.status, "done"); verify();
 	assert.equal(c.selected.interaction, "assessment");
@@ -472,6 +478,99 @@ async function testPinnedContinuation() {
 	release.resolve(); await regen;
 	assert.match(panel.controller.selected.content, /蓝色 \[1\]（第 42 页）/);
 	assert.deepEqual(panel.controller.selected.attempts.map(attempt => attempt.evidence.citations[0].source), ["A.pdf", "B.pdf"]);
+	panel.dispose();
+}
+
+async function testRecovery() {
+	const { topicPartialDraft } = loadReading("topic-learning/teaching.ts");
+	const { summarizeActivity } = loadReading("topic-learning/home-index.ts");
+	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
+	const a = {mode:"selected",papers:["file:A.md"]}, b = {mode:"selected",papers:["file:B.md"]};
+	const open = () => new TopicStudyService(new TopicStudyStore(storage),topics,async scope => {
+		const source = scope.papers[0].slice(5);
+		return [{source,title:source,at:0,text:source,digest:"a".repeat(64),kind:"论文原文"}];
+	});
+	let service = open();
+	const rev = await topics.createMap("资料核对",a), id = rev.session.id, route = await service.start(id,rev.digest);
+	const run = async (action,complete,opts) => (await service.generate(id,route,(await service.get(id,route)).head,action,
+		()=>({name:"mock",model:"test",complete}),undefined,opts)).study;
+	const stop = async req => { req.onDelta("# 来源\n\nA 的结论 [1]"); throw Error("断线"); };
+	const first = (await run({kind:"next"},stop,a)).nodes[0], draft = topicPartialDraft(first);
+	const retry = {kind:"retry",nodeId:first.id};
+	const empty = async () => { throw Error("无输出"); };
+	await run({...retry,continueFrom:draft.text,draftRequestId:first.attempts[0].requestId},empty,a);
+	await run(retry,empty,b);
+	const abort = new AbortController();
+	await service.generate(id,route,(await service.get(id,route)).head,retry,()=>({name:"mock",model:"test",complete:async()=>{
+		abort.abort(); return new Promise(()=>{});
+	}}),abort.signal,b);
+	service = open();
+	const after = await service.get(id,route), latest = topicPartialDraft(after.nodes[0]);
+	assert.equal(latest?.requestId,first.attempts[0].requestId);
+	assert.equal(latest.text,draft.text);
+	assert.equal(summarizeActivity(after,"").draft,true);
+	await assert.rejects(run({...retry,continueFrom:draft.text,draftRequestId:after.nodes[0].attempts[1].requestId},empty,a),/草稿/);
+	await assert.rejects(run({...retry,continueFrom:draft.text,draftRequestId:draft.requestId},empty,b),/资料范围/);
+	const doc = {createElementNS:(_,tag)=>new MockElement(doc,tag), getSelection:()=>null}, root = new MockElement(doc,"div");
+	let calls = 0;
+	const host = {getTopicLayout:()=>"side",getTopicStudy:()=>service,getTopicModels:()=>[{id:"m"}],getTopicDefaultProfileId:()=>"m",
+		createTopicBackend:()=>({name:"mock",model:"test",complete:async req=>{
+			calls++;
+			assert.equal(JSON.parse(req.prompt).excerpts[0].text,"A.md");
+			assert.equal(JSON.parse(req.prompt).partialDraft,draft.text);
+			return "# 已完成\n\n后半段 [1]";
+		}})};
+	const panel = new TopicStudyPanel({workspace:{requestSaveLayout(){}}},root,host,{source:()=>({})});
+	await panel.open(id,route,b); panel.revealNode(first.id);
+	assert.match(root.action("citation").textContent,/A.md/);
+	assert(root.action("continue").disabled);
+	await panel.open(id,route,a); await root.action("continue").click();
+	assert.equal(calls,1); assert.equal(panel.controller.selected.status,"done");
+	assert.match(root.textContent,/A 的结论/);
+	assert.equal(summarizeActivity(panel.controller.study,"").draft,false);
+
+	const other = open(), parentId = first.id;
+	const ask = {kind:"ask",parentId,question:"核对结论",newBranch:true};
+	const changeMark = async state => {
+		const current = await other.get(id,route);
+		await other.mark(id,route,current.head,parentId,state);
+	};
+	host.createTopicBackend = () => ({name:"mock",model:"test",complete:async()=>{
+		calls++; await changeMark("revisit"); return "# 未提交\n\n应保留的完整回答 [1]";
+	}});
+	await panel.generate(ask);
+	assert.equal(panel.controller.selected.status,"interrupted");
+	assert.match(root.textContent,/应保留的完整回答/);
+	assert(root.action("copy-unpublished")); assert(root.action("save-unpublished"));
+	let copied;
+	doc.defaultView = {navigator:{clipboard:{writeText:async text=>{copied=text;}}}};
+	await root.action("copy-unpublished").click();
+	assert.equal(copied,"# 未提交\n\n应保留的完整回答 [1]");
+	assert(!JSON.stringify(panel.getState()).includes("应保留的完整回答"));
+	const conflict = await other.get(id,route);
+	assert.equal(conflict.nodes[0].understanding.state,"revisit");
+	assert(!JSON.stringify(conflict).includes("应保留的完整回答"));
+	await changeMark("question");
+	await root.action("save-unpublished").click();
+	assert.equal((await other.get(id,route)).nodes.at(-1).status,"interrupted","recheck the displayed head");
+	await root.action("save-unpublished").click();
+	assert.equal(calls,2);
+	const finished = await other.get(id,route);
+	assert.equal(finished.nodes[0].understanding.state,"question");
+	assert.equal(finished.nodes.at(-1).content,"应保留的完整回答 [1]");
+	assert.equal(finished.nodes.at(-1).attempts.length,1);
+	assert.equal(finished.nodes.at(-1).attempts[0].evidence.citations[0].source,"A.md");
+	assert(!root.action("save-unpublished"));
+	host.createTopicBackend = () => ({name:"mock",model:"test",complete:async()=>{
+		const current = await other.get(id,route);
+		await other.generate(id,route,current.head,{kind:"retry",nodeId:current.nodes.at(-1).id},
+			()=>({name:"other",model:"test",complete:async()=>"# 另一份\n\n已提交正文"}));
+		return "# 已返回\n\n仅可复制的回答";
+	}});
+	await panel.generate(ask);
+	assert.match(root.textContent,/仅可复制的回答/);
+	assert(root.action("copy-unpublished")); assert(!root.action("save-unpublished"));
+	assert.equal((await service.get(id,route)).nodes.at(-1).content,"已提交正文");
 	panel.dispose();
 }
 
@@ -819,6 +918,7 @@ async function testCollapseDuringInlineAndSideStreaming() {
 	await testStreamingAndNonBlocking();
 	await testAssessmentDoesNotSubmitDraft();
 	await testPinnedContinuation();
+	await testRecovery();
 	await testAnswerSources();
 	testMergedTable();
 	await testCollapseDuringInlineAndSideStreaming();

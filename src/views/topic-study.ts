@@ -8,7 +8,7 @@ import { readingWebQuery } from "../reading/web";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { Component, ItemView, MarkdownRenderer, Modal, setIcon, type App, type WorkspaceLeaf } from "obsidian";
 import { layoutTopicMap, topicMapNeighbor, type TopicMapNodeLayout } from "../topic-learning/map-layout";
-import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb, topicPartialDraft } from "../topic-learning/teaching";
+import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb, topicAttemptDraft, topicPartialDraft } from "../topic-learning/teaching";
 import type { ReadingBackend } from "../reading/types";
 import { TopicStudyController } from "../topic-learning/study-workspace";
 import type { TopicGenerateAction, TopicGenerationPhase, TopicLiveNodeState, TopicStudyService } from "../topic-learning/study-service";
@@ -39,6 +39,7 @@ export interface TopicStudyHost {
 	setTopicLayout(mode: "side" | "inline"): Promise<void>;
 	openTopicCitation(citation: TopicCitation): Promise<void>;
 	openFinderCitation(params: Record<string,string>): Promise<void>;
+	verifyTopicPassage(passage: TopicPassage): Promise<void>;
 	openClippedPaper(key: string): Promise<unknown>;
 	openVaultFile(path: string): void;
 	getTopicStudy(): TopicStudyService;
@@ -96,8 +97,8 @@ function activeTreeLineage(nodes: readonly TopicStudyNode[], id: string): TopicS
 type TopicSource = Pick<TopicLearningEntry, "origin" | "passage">;
 
 export async function openTopicSource(host: TopicStudyHost, { origin, passage }: TopicSource): Promise<void> {
-	if (passage?.digest) {
-		await host.openFinderCitation({ source: passage.source, digest: passage.digest, at: passage.at ?? "0", ...(passage.page === undefined ? {} : { page: String(passage.page) }) });
+	if (passage?.digest && (passage.page !== undefined || passage.at !== undefined)) {
+		await host.openFinderCitation({ source: passage.source, digest: passage.digest, ...(passage.page === undefined ? { at: passage.at! } : { page: String(passage.page) }) });
 		return;
 	}
 	const path = passage?.source || origin;
@@ -313,6 +314,7 @@ export class TopicStudyPanel {
 	private pendingImages: Record<string, TopicPendingImage[]> = {};
 	private webDrafts: Record<string, boolean> = {};
 	private exportModal?: TopicExportModal;
+	private passageCheck?: { topicId: string; route: string; error?: string };
 	constructor(private readonly app: App, private readonly contentEl: HTMLElement, private readonly host: TopicStudyHost, private readonly navigation: {
 		back: () => Promise<void>;
 		editRoute?: () => Promise<void>;
@@ -353,7 +355,8 @@ export class TopicStudyPanel {
 		this.expanded = false; this.overview = undefined;
 		this.mapSplit = typeof v?.mapSplit === "number" && Number.isFinite(v.mapSplit) ? Math.max(0.3, Math.min(0.7, v.mapSplit)) : 0.5;
 		this.controller.restore(raw);
-		if (refresh) await this.controller.refresh();
+		this.passageCheck = undefined;
+		if (refresh) { await this.controller.refresh(); await this.checkPassage(); }
 	}
 	async open(topicId: string, route: string, materials?: TopicMaterials): Promise<void> {
 		const c = this.controller;
@@ -362,7 +365,26 @@ export class TopicStudyPanel {
 			this.materials = materials; this.expanded = false; this.mapSelection = undefined; this.overview = undefined;
 			this.pendingImages = {}; this.webDrafts = {};
 		} else if (materials) this.materials = materials;
+		this.passageCheck = undefined;
 		await c.open(topicId, route);
+		await this.checkPassage();
+	}
+	private async checkPassage(): Promise<boolean> {
+		const c = this.controller, study = c.study, passage = study?.session.passage;
+		if (!study || !passage) return true;
+		const check = { topicId: study.session.id, route: study.routeDigest, error: "" };
+		try { await this.host.verifyTopicPassage(passage); }
+		catch (error) { check.error = "起始选段只能查看历史快照。" + String(error); }
+		if (this.closed || c.study !== study) return false;
+		this.passageCheck = check;
+		this.render();
+		return !check.error;
+	}
+	private get source(): TopicSource {
+		const { study } = this.controller, check = this.passageCheck;
+		if (!study?.session.passage) return this.navigation.source();
+		return check && !check.error && check.topicId === study.session.id && check.route === study.routeDigest
+			? { passage: study.session.passage } : {};
 	}
 	stageFirstQuestion(images: TopicPendingImage[], requestWeb: boolean): void {
 		if (images.length) this.pendingImages.__root__ = images;
@@ -389,7 +411,15 @@ export class TopicStudyPanel {
 	async generate(action: TopicGenerateAction, extras?: { images?: TopicPendingImage[]; requestWeb?: boolean; webQuote?: string }): Promise<void> {
 		const profileId = topicProfileId(this.host);
 		if (!profileId) return;
-		const key = action.kind === "assessment" ? undefined : action.kind === "ask" ? action.parentId : action.kind === "retry" ? action.nodeId : "__root__";
+		if (action.kind === "assessment" && this.controller.study?.session.passage) {
+			const c = this.controller;
+			if (c.busy) return;
+			c.busy = true;
+			try { if (!await this.checkPassage()) return; }
+			finally { c.busy = false; this.render(); }
+		}
+		const quiz = action.kind === "assessment" || (action.kind === "retry" && isAssessment(this.controller.study?.nodes.find(n => n.id === action.nodeId)));
+		const key = quiz ? undefined : action.kind === "ask" ? action.parentId : action.kind === "retry" ? action.nodeId : "__root__";
 		const pending = key ? extras?.images ?? this.pendingImages[key] ?? [] : [];
 		const model = topicCurrentModel(this.host);
 		if (pending.length && model?.vision === false) {
@@ -534,8 +564,39 @@ export class TopicStudyPanel {
 		return { nodes, graph, selected: nodes.find(n => n.id === c.ui.selectedId), live };
 	}
 	private showError(error: unknown): void { this.controller.message = String(error); this.render(); }
+	private renderRecoveries(root: HTMLElement): void {
+		const c = this.controller;
+		if (!c.recoveries.length) return;
+		const panel = root.createDiv("rar-study-recovery");
+		for (const item of c.recoveries) {
+			const detail = panel.createEl("details");
+			detail.open = true;
+			detail.createEl("summary", { text: "回答尚未保存 · " + item.question.slice(0, 80) });
+			detail.createEl("p", { text: "仅在本次插件运行期间保留。关闭应用前请复制或补交。", cls: "rar-study-fallback" });
+			const actions = detail.createDiv("rar-study-tools");
+			this.button(actions, "复制回答", "copy-unpublished", async () => {
+				try {
+					const clipboard = this.contentEl.doc?.defaultView?.navigator?.clipboard ?? navigator.clipboard;
+					await clipboard.writeText(item.text);
+					c.message = "已复制未保存的回答。"; this.render();
+				} catch { this.showError("无法写入剪贴板，请选中下方回答手动复制。"); }
+			});
+			if (item.canSave) this.button(actions, "确认补交回答", "save-unpublished", () => c.saveUnpublished(item.requestId), c.busy);
+			else detail.createEl("p", { text: "原请求或后续记录无法确认兼容，仅可复制。", cls: "rar-study-muted" });
+			detail.createEl("pre", { text: item.text });
+			const sources = detail.createEl("details");
+			sources.createEl("summary", { text: "原请求资料 · " + scopeNames[item.evidence.materials.mode] + " · " + item.requestId });
+			for (const [i, cite] of item.evidence.citations.entries()) {
+				sources.createEl("p", { text: "[" + (i + 1) + "] " + cite.title + " · " + cite.source });
+				renderTopicCitation(sources, cite, item.evidence.sent?.[i]);
+			}
+			for (const [i, src] of (item.evidence.web?.sources || []).entries()) sources.createEl("p", { text: "[网络 W" + (i + 1) + "] " + src.title + " · " + src.url });
+			for (const image of item.evidence.images || []) sources.createEl("p", { text: "附图 · " + image.label });
+		}
+	}
 	private returnButton(root: HTMLElement): void {
-		const source = this.navigation.source();
+		const source = this.source;
+		if (this.passageCheck?.error) root.createSpan({ text: this.passageCheck.error, cls: "rar-study-fallback" });
 		if (source.passage || source.origin) this.button(root, source.passage ? "返回论文原段" : "返回原处", "return-passage", () => { void openTopicSource(this.host, source).catch(e => this.showError(e)); });
 	}
 	render(): void {
@@ -554,6 +615,7 @@ export class TopicStudyPanel {
 		this.button(header, "← 主题学习", "back-topics", () => { void this.navigation.back().catch(e => this.showError(e)); }, c.busy);
 		this.contentEl.createEl("p", { text: "这里使用模型一般知识，不代表已核验的论文或库内证据。理解状态由你手动标记，生成讲解不表示已经掌握。", cls: "rar-study-intro" });
 		this.returnButton(header);
+		this.renderRecoveries(this.contentEl);
 		const tools = this.contentEl.createDiv("rar-study-tools"), routes = tools.createEl("label", { cls: "rar-study-field" }); routes.createSpan({ text: "已固定的学习路线" });
 		const picker = routes.createEl("select", { attr: { "aria-label": "选择学习记录" } }); picker.createEl("option", { value: "", text: "选择已经开始的学习记录" });
 		for (const r of c.routes) picker.createEl("option", { value: r.digest, text: `${r.title} · ${r.goal.slice(0, 60)} · ${r.digest.slice(0, 6)}` });
@@ -570,7 +632,11 @@ export class TopicStudyPanel {
 	private renderTopicMap(): void {
 		const c = this.controller, s = c.study!, view = this.displayStudy(), root = this.contentEl.createDiv("rar-study-page");
 		this.mountedLiveId = view.live?.node.id || "";
-		this.materials ||= s.nodes.slice(-1)[0]?.attempts.slice(-1)[0]?.evidence?.materials || s.session.materials || {mode:"free",papers:[]};
+		if (!this.materials) {
+			const last = s.nodes[s.nodes.length - 1];
+			const draft = last && topicPartialDraft(last);
+			this.materials = (draft ? draft.evidence : last?.attempts.slice(-1)[0]?.evidence)?.materials || s.session.materials || {mode:"free",papers:[]};
+		}
 		const heading = root.createDiv("rar-study-map-heading");
 		const titleGroup = heading.createDiv("rar-study-map-title-group");
 		const back = this.button(titleGroup, "", "back-topics", () => {
@@ -622,6 +688,7 @@ export class TopicStudyPanel {
 		if (c.hasDrafts && !this.expanded) this.button(bar, "清空问题、附图与联网选择", "clear-drafts", () => c.clearDrafts(), c.busy);
 		if (c.generating) this.button(bar,"取消生成","cancel",()=>c.cancel());
 		if (c.message) bar.createSpan({ text: c.message, cls: "rar-study-status", attr: { role: "status" } });
+		this.renderRecoveries(root);
 		const showSide = layout === "side" && this.expanded && !!view.selected;
 		const columns = root.createDiv(showSide ? "rar-study-body is-split" : "rar-study-body"), map = columns.createDiv("rar-study-map-panel");
 		if (!view.nodes.length) {
@@ -713,7 +780,11 @@ export class TopicStudyPanel {
 		const quiz = isAssessment(node), feedback = parent && isFeedback(node, parent);
 		const sepIdx = node.question.indexOf("\n\n参考选段");
 		const primaryQ = (sepIdx >= 0 ? node.question.slice(0, sepIdx) : node.question).trim();
-		const passageRef = quiz ? assessmentPassage(node) : sepIdx >= 0 ? node.question.slice(sepIdx + 2).trim() : "";
+		const start = node.id === c.study?.graph.mainIds[0] ? c.study.session : undefined;
+		const saved = start?.passage;
+		const savedGoal = start?.intent.goal ?? "", offset = savedGoal.indexOf("\n\n参考选段");
+		const passageRef = quiz ? assessmentPassage(node) : saved ? saved.quote
+			: offset >= 0 ? savedGoal.slice(offset + 2).trim() : sepIdx >= 0 ? node.question.slice(sepIdx + 2).trim() : "";
 		if (feedback) {
 			article.createEl("p", { text: "自测题：" + assessmentQuestion(parent), cls: "rar-study-question" });
 			article.createEl("p", { text: "我的作答：" + node.question });
@@ -727,8 +798,10 @@ export class TopicStudyPanel {
 		}
 		const labels = statusLabels;
 		let content: HTMLElement | undefined;
-		const evidence = node.attempts.slice(-1)[0]?.evidence;
+		const partial = isLive ? undefined : topicPartialDraft(node);
+		const evidence = partial ? partial.evidence : node.attempts.slice(-1)[0]?.evidence;
 		const stateText = isLive ? livePhaseLabels[isLive.phase] : labels[node.status];
+		if (partial) article.createEl("p", { text: "草稿与资料来自第 " + (partial.index + 1) + " 次请求。", cls: "rar-study-muted" });
 		article.createEl("p", { text: stateText + " · " + scopeNames[evidence?.materials.mode || "free"] + (evidence?.images?.length ? " · 附图 " + evidence.images.length + " 张" : "") + (evidence?.web ? " · 已请求联网" : ""), cls: "rar-study-muted" });
 		const usage = citationUsage(node.status === "done" ? node.content : "", evidence?.citations.length ?? 0);
 		if (node.status === "done" && (evidence?.citations.length || usage.invalid.size)) {
@@ -755,7 +828,7 @@ export class TopicStudyPanel {
 				if (range) citations.createSpan({ text: range, cls: "rar-study-muted" });
 			}
 		}
-		const web = evidence?.web && topicAnswerWeb(c.study!, node);
+		const web = partial ? evidence?.web : evidence?.web && topicAnswerWeb(c.study!, node);
 		if (web) {
 			const webSources = web.sources;
 			const webBox = article.createEl("details", { cls: "rar-study-web-sources" });
@@ -797,9 +870,8 @@ export class TopicStudyPanel {
 		} else {
 			const lastAttempt = node.attempts[node.attempts.length - 1];
 			article.createEl("p", { text: lastAttempt?.result?.error || "没有已提交的返回正文，重载不会自动重发请求。" });
-			const partial = topicPartialDraft(node);
 			if (partial) {
-				article.createEl("p", { text: "已保留未完成的草稿。继续生成沿用上次保存的资料片段和网页，不重新检索。", cls: "rar-study-partial-banner" });
+				article.createEl("p", { text: "已保留未完成的草稿。继续生成沿用这份草稿的资料片段和网页，不重新检索。", cls: "rar-study-partial-banner" });
 				const serial = this.renderId;
 				const partialEl = article.createDiv("rar-study-answer rar-study-partial-preview");
 				const safePartial = safeLearningMarkdown(partial.content);
@@ -809,8 +881,8 @@ export class TopicStudyPanel {
 			const retry = article.createDiv("rar-topic-compose-actions");
 			const chipsRoot = article.createDiv("rar-study-compose-extras");
 			this.renderScope(retry);
-			const retryImgs = this.pendingImages[node.id] || [];
-			attachTopicComposerExtras({
+			const retryImgs = quiz ? [] : this.pendingImages[node.id] || [];
+			if (!quiz) attachTopicComposerExtras({
 				app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: retry, chipsRoot,
 				materials: this.materials!, images: retryImgs, requestWeb: Boolean(this.webDrafts[node.id]), disabled: c.busy, studyAttr: true,
 				webInput: () => topicWebInput(c.study!.session, node.question, node.moduleId),
@@ -819,18 +891,28 @@ export class TopicStudyPanel {
 				onError: msg => this.showError(msg),
 			});
 			if (partial) {
-				const useWeb = Boolean(this.webDrafts[node.id] && topicCurrentModel(this.host)?.webSearch !== false);
-				const issue = continuationIssue(evidence, this.materials, retryImgs.length, useWeb);
+				const useWeb = Boolean(!quiz && this.webDrafts[node.id] && topicCurrentModel(this.host)?.webSearch !== false);
+				const issue = quiz && (evidence?.web || evidence?.images?.length)
+					? "旧自测草稿带有附图或联网资料，请重新生成自测题。"
+					: continuationIssue(evidence, this.materials, retryImgs.length, useWeb);
 				if (issue) article.createEl("p", { text: issue, cls: "rar-study-fallback" });
 				const contBtn = this.button(retry, "继续生成", "continue", () => this.generate({
-					kind: "retry", nodeId: node.id, continueFrom: partial.text,
+					kind: "retry", nodeId: node.id, continueFrom: partial.text, draftRequestId: partial.requestId,
 				}), Boolean(issue) || c.busy || !this.modelReady || !this.canSendImages(retryImgs));
 				contBtn.addClass("mod-cta");
 			}
 			this.button(retry, partial ? "重新生成" : "重试此节点", "retry", () => this.generate({ kind: "retry", nodeId: node.id }), c.busy || !this.modelReady || !this.canSendImages(retryImgs));
 		}
 		const history = article.createEl("details"); history.createEl("summary", { text: `${node.attempts.length} 次请求与用量记录` });
-		for (const attempt of node.attempts) {
+		for (const [index, attempt] of node.attempts.entries()) {
+			const draft = index === partial?.index ? undefined : topicAttemptDraft(node, index);
+			if (draft) {
+				const saved = history.createEl("details");
+				saved.createEl("summary", { text: "查看第 " + (index + 1) + " 次请求的草稿" });
+				saved.createEl("pre", { text: draft.text });
+				for (const [i, cite] of (draft.evidence?.citations || []).entries()) saved.createEl("p", { text: "[" + (i + 1) + "] " + cite.title + " · " + cite.source });
+				for (const [i, src] of (draft.evidence?.web?.sources || []).entries()) saved.createEl("p", { text: "[网络 W" + (i + 1) + "] " + src.title + " · " + src.url });
+			}
 			const u = attempt.result?.usage; history.createEl("p", { text: `${attempt.provider} · ${attempt.model} · ${attempt.result ? labels[attempt.result.status] : labels.interrupted} · 教学规则 ${attempt.promptVersion === "topic-teaching-v1" ? "v1" : "v2"} · 输入 ${u?.input ?? "未报告"} / 输出 ${u?.output ?? "未报告"} token${u?.cachedInput === undefined ? "" : `，其中缓存输入 ${u.cachedInput}`}。上下文包含 ${attempt.contextIds.length} 轮祖先对话，省略更早 ${attempt.omitted} 轮。` });
 		}
 		history.createEl("p", { text: "未报告不等于零消耗；失败或中断的请求也可能产生费用。", cls: "rar-study-muted" });
@@ -845,7 +927,7 @@ export class TopicStudyPanel {
 			const mark = this.button(understanding, UNDERSTANDING_LABELS[state], state, () => { void c.mark(node.understanding?.state === state ? "unmarked" : state); }, c.busy);
 			mark.setAttribute("aria-pressed", String(node.understanding?.state === state));
 		}
-		const { passage } = this.navigation.source();
+		const { passage } = this.source;
 		if (passage) {
 			this.button(understanding, "让 AI 问我一道题", "ask-assessment", () => this.generate({ kind: "assessment", parentId: node.id, quote: passage.quote }), c.busy || !this.modelReady);
 		}
@@ -1016,7 +1098,8 @@ export class TopicStudyPanel {
 		title.setAttribute("aria-current", String(c.ui.selectedId === node.id));
 		const cleanQ = node.question.split("\n\n参考选段", 1)[0].trim().replace(/\s+/g, " ");
 		if (!inline && cleanQ && cleanQ !== label.full && cleanQ !== label.text) card.createDiv({ text: cleanQ, cls: "rar-study-map-subtitle" });
-		const evidence = node.attempts.slice(-1)[0]?.evidence;
+		const partial = live ? undefined : topicPartialDraft(node);
+		const evidence = partial ? partial.evidence : node.attempts.slice(-1)[0]?.evidence;
 		const meta = card.createDiv("rar-study-map-meta");
 		meta.createSpan({ text: scopeNames[evidence?.materials.mode || "free"] }).dataset.badge = "scope";
 		if (evidence?.citations.length) meta.createSpan({ text: "片段 " + evidence.citations.length }).dataset.badge = "citations";
@@ -1026,7 +1109,7 @@ export class TopicStudyPanel {
 		if (live) meta.createSpan({ text: livePhaseLabels[live.phase] }).dataset.badge = "live";
 		else if (node.status !== "done") meta.createSpan({ text: statusLabels[node.status] }).dataset.badge = "status";
 		else if (mark !== "unmarked") meta.createSpan({ text: UNDERSTANDING_LABELS[mark], cls: "rar-study-map-mark" }).dataset.badge = "mark";
-		if (c.hasDraft(node.id)) meta.createSpan({ text: "草稿" }).dataset.badge = "draft";
+		if (partial || c.hasDraft(node.id)) meta.createSpan({ text: "草稿" }).dataset.badge = "draft";
 		const tools = card.createDiv("rar-study-card-tools");
 		if (point.hasChildren) {
 			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => {

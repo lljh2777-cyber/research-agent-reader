@@ -51,6 +51,9 @@ async function initial(f) { f.c.draft.intent = structuredClone(intent); await f.
       await study.mark(id,route,(await study.get(id,route)).head,after.nodes[1].id,"revisit");
       await f.c.refresh();
       for (const filter of ["revisit","question"]) assert.deepEqual(f.c.page("",filter).items.map(item=>item.id),[id]);
+      assert.equal(f.c.page("独特问题","question").count,0);
+      assert.deepEqual(f.c.page("独特问题","revisit").items[0].match,{route,nodeId:after.nodes[1].id});
+      assert.deepEqual(f.c.page("specialpaper-0","question").items[0].match,{route,nodeId:root});
       assert.deepEqual(f.c.page("","draft",sessions[4].session.id).items.map(item=>item.id),[sessions[4].session.id]);
       const reviewBefore = f.c.reviewQueue();
       assert.equal(reviewBefore.length,2); assert.deepEqual(reviewBefore.map(r=>r.state),["question","revisit"]);

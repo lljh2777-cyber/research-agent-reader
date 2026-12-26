@@ -1,21 +1,31 @@
 import type { ReadingBackend, ReadingBackendRequest } from "../reading/types";
-import { createTopicSession, topicDigest, topicPlanDigest, validatePlanPapers, validateTopicIntent, validateTopicPlan } from "./contracts";
+import { createTopicSession, topicDigest, topicPlanDigest, validatePlanPapers, validateTopicIntent, validateTopicPassage, validateTopicPlan } from "./contracts";
+import type { TopicPassage } from "../learning/entry";
 import { generateTopicPlan } from "./planning";
 import { parseMaterials, type TopicMaterials } from "./materials";
 import { TopicSessionStore } from "./store";
 import type { TopicRevision } from "./store";
 import type { TopicIntent, TopicPlan, TopicPlanPaper, TopicSession } from "./types";
 
+type StartingPassage = Partial<TopicPassage> & { quote: string; label?: string };
+function rememberPassage(session: TopicSession, selection?: StartingPassage) {
+	// Older selections may have only a label. Never derive a file or offset from it.
+	if (!selection?.source || !selection.digest || (selection.page === undefined && selection.at === undefined)) return;
+	const { source, digest, quote, at, page } = selection;
+	session.passage = validateTopicPassage({ source, digest, quote, at, page });
+}
+
 /** T0: durable intent and user-confirmed route. Dialogue/UI integration belongs to T1. */
 export class TopicLearningService {
 	private active = new Map<string, AbortController>();
 	constructor(readonly store: TopicSessionStore) {}
-	create(intent: TopicIntent, materials?: TopicMaterials): Promise<TopicRevision> {
+	create(intent: TopicIntent, materials?: TopicMaterials, passage?: TopicPassage): Promise<TopicRevision> {
 		const session = createTopicSession(intent);
+		rememberPassage(session, passage);
 		if (materials) { session.materials = parseMaterials(materials); session.evidencePolicy = "per-question"; }
 		return this.store.append(session, null);
 	}
-	createMap(question: string, materials: TopicMaterials, passage?: { quote: string; label?: string }): Promise<TopicRevision> {
+	createMap(question: string, materials: TopicMaterials, passage?: StartingPassage): Promise<TopicRevision> {
 		const q = question.trim(), title = q.slice(0, 160);
 		const clean = (value: string) => value.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").trim();
 		const quote = clean(passage?.quote ?? ""), label = clean(passage?.label ?? "").replace(/\s+/g, " ").slice(0, 80);
@@ -26,6 +36,7 @@ export class TopicLearningService {
 			return prompt + heading + quote.slice(0, limit - prompt.length - heading.length);
 		};
 		const session = createTopicSession({ topic: title, goal: withPassage(2000), background: "" });
+		rememberPassage(session, passage);
 		session.materials = parseMaterials(materials);
 		session.evidencePolicy = "per-question";
 		session.plan = validateTopicPlan({ version: 1, modules: [{ id: "unit-topic", title, question: withPassage(500), objective: q.slice(0, 500), prerequisites: [] }] }, true);
@@ -66,6 +77,7 @@ export class TopicLearningService {
 		const history = await this.store.read(id), revision = history.revisions.find(item => item.digest === digest);
 		if (!revision) throw new Error("所选历史版本无法核验，请重新读取");
 		const session = createTopicSession(revision.session.intent);
+		rememberPassage(session, revision.session.passage);
 		if (revision.session.materials) { session.materials = structuredClone(revision.session.materials); session.evidencePolicy = revision.session.evidencePolicy; }
 		if (revision.session.plan) { session.plan = structuredClone(revision.session.plan); session.planOrigin = structuredClone(revision.session.planOrigin!); }
 		return this.store.append(session, null);
