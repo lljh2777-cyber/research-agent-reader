@@ -102,5 +102,44 @@ async function diskJournal(parent) {
 	storage.reads = 0;
 	assert.deepEqual(await store.read(id,route),expected);
 	assert.equal(storage.reads,expected.commits.length*2);
+	await routePicker(backend);
 	console.log("TOPIC_STUDY_PERFORMANCE_OK");
 })().catch(error => { console.error(error); process.exitCode=1; });
+
+async function routePicker(backend) {
+	const io = journal(), topics = new TopicLearningService(new TopicSessionStore(io));
+	let rev = await topics.createMap("多路线", { mode:"free", papers:[] });
+	const id = rev.session.id, routes = [], service = new TopicStudyService(new TopicStudyStore(io), topics);
+	for (let i = 0; i < 8; i++) {
+		if (i) {
+			rev = await topics.editPlan(id, rev.digest, { ...rev.session.plan, modules:[{ ...rev.session.plan.modules[0], question:"单元问题 " + i }] });
+			rev = await topics.confirmPlan(id, rev.digest);
+		}
+		const route = await service.start(id, rev.digest);
+		routes.push(route);
+		let study = await service.get(id, route);
+		for (let j = 0; j < 10; j++) {
+			const action = j ? { kind:"ask", parentId:study.nodes[0].id, question:"追问 " + j, newBranch:true } : { kind:"next" };
+			study = (await service.generate(id, route, study.head, action, backend)).study;
+		}
+	}
+	const c = new TopicStudyController(new TopicStudyService(new TopicStudyStore(io), topics), () => {});
+	const target = routes.sort()[0];
+	io.reads = io.lists = 0;
+	await c.open(id, target);
+	assert.equal(c.study.nodes.length, 10, c.message);
+	assert.equal(io.reads, 42); assert.equal(io.lists, 1); assert.deepEqual(c.routes, []);
+	io.reads = io.lists = 0;
+	await c.refresh();
+	assert.equal(io.reads, 0); assert.equal(io.lists, 1);
+	await c.open(id, "");
+	assert.deepEqual(c.routes.map(r => r.digest), routes);
+	assert(c.routes.every(r => r.title === "多路线"));
+	await c.open(id, c.routes[1].digest);
+	assert.equal(c.study.routeDigest, routes[1]); assert.deepEqual(c.routes, []);
+	const list = io.list.bind(io);
+	io.list = root => list(root, false);
+	io.reads = 0;
+	await c.refresh();
+	assert.equal(io.reads, 42, "without versions only the chosen route is reverified");
+}

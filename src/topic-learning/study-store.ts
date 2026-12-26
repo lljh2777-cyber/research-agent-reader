@@ -37,6 +37,10 @@ export class TopicStudyStore {
 		// Public consumers can edit their copy without affecting subsequent verification.
 		return structuredClone(await this.verified(topicId, route));
 	}
+	async routeSummary(topicId: string, digest: string) {
+		const { study, errors } = await this.verified(topicId, digest);
+		return { digest, title: study?.session.intent.topic || "无法核验的学习记录", goal: study?.session.intent.goal || errors.join("；") };
+	}
 	/** A list refresh can reuse a compact search summary even after the full dialogue was evicted. */
 	async readForList(topicId: string, route: string, previous?: string) {
 		const entries = await this.storage.list(this.root(topicId, route), true);

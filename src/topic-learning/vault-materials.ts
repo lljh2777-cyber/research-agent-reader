@@ -6,10 +6,10 @@ import { isLearningRecord } from "../learning/record-source";
 import { clipperDirectory, isClipperPath } from "../library/clipper";
 import type { LibraryPaper } from "../library/types";
 import { MineruPackageLoader } from "../mineru/package-loader";
-import { contentHash } from "../retrieval/chunks";
+import { contentHash, inKnowledgeScope } from "../retrieval/chunks";
 import type { KnowledgeRetrievalService } from "../retrieval/service";
 import type { KnowledgeHit } from "../retrieval/types";
-import { articleAnnotationNames, isAnnotationFile } from "../runtime/library-directories";
+import { articleAnnotationNames, isAnnotationFile, noteDirectory } from "../runtime/library-directories";
 import { inTopicNoteFolder, topicFileResolver } from "./material-kind";
 import { paperRefs, parseTopicFileRef, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicCoverage, type TopicScan } from "./materials";
 import { jatsPassages, textPassages, topicPdfText } from "./material-text";
@@ -21,11 +21,12 @@ interface Candidate { group: string; score: number; row: TopicCitation }
 export type TopicSearchHit = TopicCitation & { previewOnly?: true };
 type KnowledgeSearch = KnowledgeRetrievalService["search"];
 
-async function rankedNotes(search: KnowledgeSearch | undefined, query: string, identityQuery: string, paths: string[] | undefined, signal: AbortSignal) {
+async function rankedNotes(search: KnowledgeSearch | undefined, query: string, identityQuery: string, paths: string[] | undefined, signal: AbortSignal, scan: TopicScan) {
 	const ranks = new Map<string, Array<{ hit: KnowledgeHit; rank: number }>>();
 	if (!search || paths?.length === 0) return ranks;
 	try {
-		const result = await search(query, { signal, identityQuery, paperPaths: paths, limit: 10, perDocumentLimit: 8 });
+		const result = await search(query, { signal, identityQuery, paperPaths: paths, limit: 10, perDocumentLimit: 8,
+			onDocumentRead() { scan.files++; scan.rankingReads = (scan.rankingReads ?? 0) + 1; } });
 		if (result.mode !== "lexical") result.hits.forEach((hit, rank) => {
 			const entries = ranks.get(hit.path) || [];
 			entries.push({ hit, rank });
@@ -163,8 +164,8 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 			if (raw) collectAnnotations(pending, path, raw, owners, mirrors, selected);
 		} catch { signal.throwIfAborted(); }
 	}
-	const paths = selected ? [...documents.keys()].filter(path => /\.md$/i.test(path)) : undefined;
-	const ranks = await rankedNotes(search, query.expanded, question.split("\n")[0], paths, signal);
+	const paths = selected ? [...documents.keys()].filter(path => inKnowledgeScope(path, noteDirectory(app))) : undefined;
+	const ranks = await rankedNotes(search, query.expanded, question.split("\n")[0], paths, signal, scanStats);
 	for (const source of new Set([...documents.keys(), ...pending.keys()])) {
 		signal.throwIfAborted();
 		if (learningRecords.has(source)) continue;

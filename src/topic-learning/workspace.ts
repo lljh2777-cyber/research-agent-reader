@@ -7,7 +7,7 @@ import type { TopicIntent, TopicModule, TopicPlan, TopicPlanPaper, TopicPlanPrev
 import type { TopicMaterials } from "./materials";
 import { TopicStudyStore } from "./study-store";
 import type { TopicStudy } from "./study";
-import { recentFirst, summarizeActivity, summarizeTopic, TopicHomeIndex, type Activity, type HomeIndexStorage, type TopicListItem, type TopicReviewItem } from "./home-index";
+import { recentFirst, summarizeActivity, summarizeTopic, TopicHomeIndex, type Activity, type HomeIndexStorage, type SearchText, type TopicListItem, type TopicReviewItem } from "./home-index";
 export { topicStatus, type TopicListItem, type TopicReviewItem } from "./home-index";
 
 export interface TopicDraft { id: string; base: string; intent: TopicIntent; plan?: TopicPlan; }
@@ -33,6 +33,7 @@ export class TopicWorkspaceController {
 	history?: TopicHistory;
 	current?: TopicRevision;
 	private readonly index: TopicHomeIndex;
+	private repairingSearch = false;
 	private catalog: TopicListItem[] = [];
 	loadingTotal = 0;
 	get items(): TopicListItem[] { return this.catalog.slice(0, this.limit); }
@@ -59,10 +60,16 @@ export class TopicWorkspaceController {
 		const term = query.trim().toLowerCase();
 		const editing = filter === "draft" && this.dirty ? this.draft.id : "";
 		const items: (TopicListItem & { match?: HistoryTarget })[] = [];
+		const missing = new Set<TopicListItem | Activity>();
+		const contains = (value: SearchText, owner: TopicListItem | Activity) => {
+			const text = this.index.searchText(value);
+			if (text === undefined) missing.add(owner);
+			return text?.includes(term);
+		};
 		let count = 0;
 		for (const item of this.catalog) {
-			const global = !term || item.search.includes(term);
-			const plan = global || item.planSearch.includes(term);
+			const global = !term || contains(item.search, item);
+			const plan = global || contains(item.planSearch, item);
 			const local = typeof draft === "object" && draft.topicId === item.id ? draft : undefined;
 			let match: HistoryTarget | undefined;
 			if (filter === "all" && global) match = {};
@@ -71,8 +78,8 @@ export class TopicWorkspaceController {
 			else {
 				// Paper metadata is shared within its route. A question and a state must belong to one node.
 				for (const activity of item.activity) {
-					const routeMatch = global || activity.search.includes(term);
-					const node = activity.nodes.find(n => (routeMatch || n.search.includes(term)) && (filter === "all" || n.state === filter ||
+					const routeMatch = global || contains(activity.search, activity);
+					const node = activity.nodes.find(n => (routeMatch || contains(n.search, activity)) && (filter === "all" || n.state === filter ||
 						(filter === "draft" && activity.route === local?.route && n.id === local.nodeId)));
 					if (node || (routeMatch && filter === "all")) {
 						match = { route: activity.route, nodeId: node?.id };
@@ -85,7 +92,16 @@ export class TopicWorkspaceController {
 			count++;
 			if (items.length < this.limit) items.push({ ...item, match });
 		}
-		return { items, count };
+		// The optional search store can be evicted or replaced by another window.
+		// Schedule after rendering and only replay the affected revisions or routes.
+		if (missing.size && !this.busy && !this.closed && !this.repairingSearch) {
+			this.repairingSearch = true;
+			queueMicrotask(async () => {
+				try { await this.operation("loading", () => this.readList(undefined, missing)); }
+				finally { this.repairingSearch = false; }
+			});
+		}
+		return { items, count, pending: missing.size > 0 };
 	}
 	recordActivity(study: TopicStudy, date: string): void {
 		const item = this.catalog.find(row => row.id === study.session.id);
@@ -123,7 +139,7 @@ export class TopicWorkspaceController {
 			await this.readList(stamp);
 		});
 	}
-	private async readList(selectedStamp?: string): Promise<void> {
+	private async readList(selectedStamp?: string, missing?: Set<TopicListItem | Activity>): Promise<void> {
 		if (this.closed) return;
 		const ids = await this.service.store.list(), items: TopicListItem[] = [];
 		if (this.closed) return;
@@ -134,8 +150,8 @@ export class TopicWorkspaceController {
 		if (first && cached.size) ids.sort((a,b) => (cached.get(b)?.updatedAt || "").localeCompare(cached.get(a)?.updatedAt || ""));
 		const read = async (id: string) => {
 			const prior = cached.get(id);
-			const next = id === this.draft.id && this.history ? { history: this.history, stamp: selectedStamp }
-				: await this.service.store.readForList(id, prior?.stamp);
+			const next = !missing && id === this.draft.id && this.history ? { history: this.history, stamp: selectedStamp }
+				: await this.service.store.readForList(id, prior && missing?.has(prior) ? undefined : prior?.stamp);
 			if (this.closed) return;
 			const topic = next ? summarizeTopic(id, next.history, next.stamp) : prior!;
 			if (next) changed = true;
@@ -146,7 +162,7 @@ export class TopicWorkspaceController {
 					if (this.closed) return;
 					const previous = prior?.activity.find(a => a.route === route);
 					try {
-						const result = await this.studies.readForList(id, route, previous?.stamp);
+						const result = await this.studies.readForList(id, route, previous && missing?.has(previous) ? undefined : previous?.stamp);
 						if (result) changed = true;
 						const entry = !result ? previous : result.study ? { ...summarizeActivity(result.study, result.date), stamp: result.stamp } : undefined;
 						if (!entry) continue;

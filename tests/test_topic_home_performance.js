@@ -31,13 +31,19 @@ function journal() {
 	};
 }
 
-async function seed(io) {
+async function seed(io, dense = false) {
 	const topics = new TopicLearningService(new TopicSessionStore(io));
-	const study = new TopicStudyService(new TopicStudyStore(io), topics), sessions = [];
+	let sequence = 0;
+	const sources = async () => Array.from({length:8}, () => {
+		const n = ++sequence;
+		return { kind:"论文原文", title:"Research sample " + n + " " + "article".repeat(6),
+			source:"papers/" + String(n).padStart(64, "0") + "/article.md", digest:"a".repeat(64), at:10, text:"PRIVATE EVIDENCE" };
+	});
+	const study = new TopicStudyService(new TopicStudyStore(io), topics, dense ? sources : undefined), sessions = [];
 	const backend = () => ({ name:"mock", model:"test", complete: async () => JSON.stringify({ title:"模拟", content:"PRIVATE ANSWER" }) });
 	for (let i = 0; i < 80; i++) {
-		const rev = await topics.createMap("主题 #" + i, { mode:"selected", papers:["file:Paper-" + i + ".pdf"] },
-			i === 0 ? { quote:"PRIVATE PASSAGE", label:"ExampleSource.md" } : undefined);
+		const rev = await topics.createMap("主题 #" + i, dense ? {mode:"vault", papers:[]} : { mode:"selected", papers:["file:Paper-" + i + ".pdf"] },
+			!dense && i === 0 ? { quote:"PRIVATE PASSAGE", label:"ExampleSource.md" } : undefined);
 		const id = rev.session.id, route = await study.start(id, rev.digest);
 		let s = await study.get(id, route);
 		for (let n = 0; n < 10; n++) {
@@ -47,6 +53,7 @@ async function seed(io) {
 		await study.mark(id, route, s.head, s.nodes[0].id, i ? "question" : "revisit");
 		sessions.push({ id, route, rev });
 	}
+	if (dense) assert.equal(sequence, 6400);
 	return { topics, study, sessions };
 }
 
@@ -69,16 +76,24 @@ async function diskSample(files) {
 // Emulate Obsidian's vault-scoped JSON round trip, without sharing objects between windows.
 function vault() {
 	return {
-		writes: 0,
-		loadLocalStorage(key) { return this.key === key ? JSON.parse(this.value) : null; },
-		saveLocalStorage(key, value) { this.key = key; this.value = JSON.stringify(value); this.writes++; },
+		writes: 0, searchLoads: 0,
+		loadLocalStorage(key) {
+			if (key.endsWith(":search")) { this.searchLoads++; return this.search; }
+			return this.key === key ? JSON.parse(this.value) : null;
+		},
+		saveLocalStorage(key, value) {
+			this.writes++;
+			if (key.endsWith(":search")) this.search = value;
+			else { this.key = key; this.value = JSON.stringify(value); }
+		},
 	};
 }
 
 (async () => {
 	const memory = journal(), { topics, study, sessions } = await seed(memory);
 	const disk = process.argv[2] === "--files";
-	const io = disk ? await diskSample(memory.files) : memory, local = vault();
+	const local = vault();
+	let io = disk ? await diskSample(memory.files) : memory;
 	const metrics = [], reads = [];
 	let lists, entries, start, first;
 	const counted = {
@@ -87,7 +102,11 @@ function vault() {
 	};
 	function open(storage = local) {
 		const c = new TopicWorkspaceController(new TopicLearningService(new TopicSessionStore(counted)), () => {
-			if (c.loadingTotal && !first) first = { count:c.total, ms:Math.round(performance.now()-start) };
+			if (c.loadingTotal && !first) {
+				assert.equal(c.page("").count, c.total);
+				assert.equal(c.page("","question").count + c.page("","revisit").count, c.reviewCount);
+				first = { count:c.total, ms:Math.round(performance.now()-start) };
+			}
 		}, new TopicStudyStore(counted), storage);
 		return c;
 	}
@@ -105,6 +124,8 @@ function vault() {
 	assert.equal(initial.reviewCount,80); assert.equal(local.writes,1);
 	assert.doesNotMatch(local.value, /private passage|private answer|参考选段/i);
 	await refresh(initial, "refresh"); assert.equal(reads.length,0);
+	const legacy = JSON.parse(local.value);
+	local.value = JSON.stringify({ version:2, digest:legacy.digest, payload:legacy.payload });
 	const warm = await refresh(open(), "reopen");
 	assert.equal(reads.length,0); assert.equal(local.writes,1);
 	assert.deepEqual(warm.page(""), initial.page(""));
@@ -169,11 +190,64 @@ function vault() {
 	const unavailable = { loadLocalStorage(){ throw Error("unavailable"); }, saveLocalStorage(){ throw Error("quota"); } };
 	assert.equal((await refresh(open(unavailable))).total,79); assert.equal(reads.length,expected);
 	const bounded = new TopicHomeIndex(vault());
-	bounded.save([{...rebuilt.items[0], search:"x".repeat(600000)},rebuilt.items[1]]);
+	bounded.save([{...rebuilt.items[0], goal:"x".repeat(600000)},rebuilt.items[1]]);
 	assert.deepEqual(bounded.load().map(row=>row.id),[rebuilt.items[1].id]);
+	const longText = "x".repeat(600000);
+	bounded.save([{...rebuilt.items[0], search:longText},rebuilt.items[1]]);
+	const both = bounded.load();
+	assert.equal(both.length, 2); assert.equal(bounded.searchText(both[0].search), longText);
+	assert.equal(bounded.searchText(both[1].search), rebuilt.items[1].search);
 	io.versions = false;
 	const fallback = await refresh(open());
 	assert.equal(reads.length,expected);
 	await refresh(fallback); assert.equal(reads.length,expected);
+
+	io = journal();
+	const dense = await seed(io, true), storage = vault();
+	const cold = await refresh(open(storage), "dense-cold");
+	assert.equal(reads.length, 3680); assert(first && first.count < 80);
+	const payload = JSON.parse(storage.value).payload, cached = JSON.parse(payload);
+	assert.equal(cached.length, 80);
+	assert.doesNotMatch(payload, /research sample|private evidence|private answer/i);
+	assert(payload.length + storage.search.length <= 512 * 1024);
+	await refresh(cold, "dense-refresh"); assert.equal(reads.length, 0);
+	const reopened = await refresh(open(storage), "dense-reopen");
+	assert.equal(reads.length, 0); assert(first && first.count < 80);
+	assert.equal(reopened.total, 80); assert.equal(reopened.reviewCount, 80);
+	assert.deepEqual(reopened.reviewQueue(), cold.reviewQueue());
+	assert.equal(reopened.page("", "question").count, 79);
+	assert.equal(storage.searchLoads, 0, "sort, filters and review do not load long search terms");
+	const oldest = dense.sessions[0], query = "Research sample 1 article";
+	assert(!reopened.items.some(item => item.id === oldest.id));
+	const searchStart = performance.now(), found = reopened.page(query, "revisit");
+	const searchMs = Math.round(performance.now() - searchStart);
+	assert.equal(found.items[0].id, oldest.id); assert.equal(found.items[0].match.route, oldest.route);
+	assert.equal(reopened.page(query, "question").count, 0);
+	assert.equal(reopened.page("private evidence").count, 0);
+	assert.equal(reopened.page("Research sample 6400 article").items[0].id, dense.sessions[79].id);
+	assert.equal(storage.searchLoads, 1); assert.equal(reads.length, 0);
+	console.log(JSON.stringify({ dense:metrics.slice(-3), searchMs, listChars:payload.length, searchChars:storage.search.length }));
+
+	// A damaged search block cannot suppress a hit or force a full rebuild on open.
+	const blocks = JSON.parse(storage.search);
+	const key = cached.find(row => row.id === oldest.id).activity[0].search.digest;
+	blocks[key] = blocks[Object.keys(blocks).find(k => k !== key)];
+	storage.search = JSON.stringify(blocks);
+	const repaired = await refresh(open(storage));
+	assert.equal(reads.length, 0); assert.equal(repaired.reviewCount, 80);
+	assert(repaired.page(query).pending);
+	await new Promise(resolve => setImmediate(resolve));
+	assert(!repaired.busy); assert.equal(repaired.page(query).items[0].id, oldest.id);
+	assert.equal(reads.length, 44);
+	assert(reads.every(p => p.startsWith(TOPIC_STUDY_DIRECTORY + "/" + oldest.id + "/" + oldest.route + "/")));
+	const recovered = await refresh(open(storage));
+	assert.equal(recovered.page(query).items[0].id, oldest.id); assert.equal(reads.length, 0);
+	const prior = await dense.study.get(oldest.id, oldest.route);
+	await dense.study.mark(oldest.id, oldest.route, prior.head, prior.nodes[0].id, "understood");
+	const beforeUpdate = storage.searchLoads;
+	const updated = await refresh(open(storage));
+	assert.equal(reads.length, 46); assert.equal(updated.reviewCount, 79);
+	assert.equal(storage.searchLoads, beforeUpdate, "updating a mark alone must not read the search store");
+	assert.equal(updated.page(query, "revisit").count, 0); assert.equal(updated.page(query).items[0].id, oldest.id);
 	console.log("TOPIC_HOME_PERFORMANCE_OK");
 })().catch(error => { console.error(error); process.exitCode=1; });

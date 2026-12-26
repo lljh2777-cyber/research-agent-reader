@@ -52,12 +52,12 @@ export class TopicStudyController {
 		if (this.busy || this.closed || !this.topicId) return;
 		this.busy = true; this.message = ""; this.notify();
 		try {
-			if (this.route) await this.reload();
+			// Only the empty map renders the history picker. Keep other routes out of the active store cache.
+			if (this.route) { await this.reload(); return; }
 			const routes = [];
 			for (const digest of (await this.service.store.list(this.topicId)).slice(0, 128)) {
 				if (this.closed) return;
-				const h = await this.service.store.read(this.topicId, digest);
-				routes.push({ digest, title: h.study?.session.intent.topic || "无法核验的学习记录", goal: h.study?.session.intent.goal || h.errors.join("；") });
+				routes.push(await this.service.store.routeSummary(this.topicId, digest));
 			}
 			if (!this.closed) this.routes = routes;
 		} catch (e) { this.message = String(e); }

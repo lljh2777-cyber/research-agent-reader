@@ -815,8 +815,10 @@ export class TopicStudyPanel {
 			details.createEl("summary", { text: `检索摘要 · ${summary.scope} · 命中 ${summary.count} 条片段` });
 			if (summary.distribution) details.createEl("p", { text: summary.distribution, cls: "rar-study-muted" });
 			if (evidence.scan) {
-				const { files, pdfReads, pdfBytes } = evidence.scan;
-				details.createEl("p", { text: "资料检索时扫描 " + files + " 个文件 · 读取 PDF " + pdfReads + " 份，共 " + pdfBytes.toLocaleString() + " 字节", cls: "rar-study-muted" });
+				const { files, pdfReads, pdfBytes, libraryReads, rankingReads } = evidence.scan;
+				const steps = [libraryReads && "文献核验 " + libraryReads + " 次", rankingReads && "笔记排序 " + rankingReads + " 次"].filter(Boolean);
+				const total = "文件扫描共 " + files + " 次" + (steps.length ? "（含" + steps.join("、") + "）" : "");
+				details.createEl("p", { text: total + " · 正文检索读取 PDF " + pdfReads + " 份，共 " + pdfBytes.toLocaleString() + " 字节", cls: "rar-study-muted" });
 			}
 			if (summary.fallback && node.status === "done") article.createEl("p", { text: summary.fallback, cls: "rar-study-fallback" });
 			const citations = details.createDiv("rar-study-citations");

@@ -28,6 +28,19 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 	put(plugin, "reading-sessions/" + session.id + ".json", session);
 	put(vault, "wiki/sources/paper.md", frontmatter({ title: m.identity.title, doi: "https://doi.org/" + m.identity.identifiers.doi }));
 	const v = readonly(vault), p = readonly(plugin);
+	await check("path lookup verifies just the selected package, without reading notes, sessions or other roots", async () => {
+		const reads = [];
+		const scoped = { list:v.list, async read(name, limit) { reads.push(name); return v.read(name, limit); } };
+		const result = await readPaperLibrary(scoped, { read:deny, list:deny }, { ...options, sourcePaths:[articlePath] });
+		assert.equal(result.readIssues.length, 0);
+		assert.equal(result.papers.length, 1);
+		assert.equal(find(result, articlePath).objects.find(o => o.id === articlePath).source.verification.state, "verified");
+		assert(reads.includes(articlePath) && reads.every(name => name.startsWith("papers/" + m.packageKey + "/")));
+		assert.equal(result.stats.filesRead, reads.length);
+		const invalid = await readPaperLibrary({ ...scoped, read:(name, limit) => name === articlePath ? Buffer.from("changed") : v.read(name, limit) },
+			p, { ...options, sourcePaths:[articlePath] });
+		assert.equal(find(invalid, articlePath).objects.find(o => o.id === articlePath).source.verification.state, "invalid");
+	});
 	await check("mixed paper folders preserve independent PDFs and only the managed index is reserved", async () => {
 		const local = f.storage();
 		put(local, "Shelf/index.md", "# Index of marine diversity");

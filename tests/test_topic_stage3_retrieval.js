@@ -383,6 +383,77 @@ async function pdfCache() {
 	assert.equal(pages,11,"a preview never truncates a later full search");
 	assert.throws(()=>parseEvidence({materials:vault,citations:[],scan:{files:1,pdfReads:2,pdfBytes:0}}),/统计/);
 }
+async function fileOnlyLookup() {
+	const manuscript = "Temp/A.md", note = "wiki/sources/Example.md", other = "wiki/sources/unrelated.md";
+	const app = fixture({ [manuscript]: "# Calibration\n\nCalibration protocol.", [note]: "Calibration hypothesis.", [other]: "Calibration elsewhere.",
+		"paper.zh-CN.md": "Calibration translation.", "personal.md": "---\ntype: concept\n---\nCalibration idea.",
+		"record.md": "---\ntype: topic-learning-record\n---\nCalibration generated." });
+	const { default: Plugin } = loadReading("plugin.ts", { obsidian, electron: {}, "./sources/storage": { FileSourceStorage: class {} } });
+	const { readKnowledgeDocuments } = loadReading("retrieval/vault.ts", { obsidian });
+	const plugin = new Plugin(app), reads = [];
+	let inspections = 0, enumerations = 0, scan;
+	app.metadataCache = { getFileCache: () => ({}) };
+	app.vault.cachedRead = async f => { reads.push(f.path); return f.body; };
+	app.vault.getMarkdownFiles = app.vault.getFiles = () => { enumerations++; throw Error("out of scope"); };
+	plugin.readingPluginDirectory = () => "unused";
+	plugin.inspectPaperLibrary = async () => { inspections++; throw Error("文献读取超过总预算"); };
+	plugin.settings = { knowledgeRetrievalMode:"lexical" };
+	const lookup = scope => plugin.getTopicStudy().lookup(scope, "Calibration", signal, "Calibration", (_, stats) => { scan = stats; });
+	const scope = selected("file:" + manuscript);
+	for (let i = 0; i < 3; i++) {
+		const [hit] = await lookup(scope);
+		assert.equal(hit.source, manuscript); assert.equal(hit.kind, "论文原文");
+		assert.deepEqual(scan, { files:1, pdfReads:0, pdfBytes:0 });
+	}
+	assert.deepEqual(reads, Array(3).fill(manuscript));
+	assert.equal((await plugin.previewTopicPapers(scope, signal))[0].paper.title, "Calibration");
+	assert.equal((await lookup(selected("file:personal.md")))[0].kind, "知识笔记");
+	assert.equal((await lookup(selected("file:paper.zh-CN.md")))[0].kind, "中文译文");
+	await assert.rejects(lookup(selected("file:record.md")), /学习问答记录/);
+	plugin.settings.knowledgeRetrievalMode = "hybrid";
+	const service = new KnowledgeRetrievalService((signal, scope) => readKnowledgeDocuments(app, signal, scope),
+		{ read:async () => null }, { rerank:async () => [{ index:0, score:1 }] }, () => "hybrid");
+	plugin.getKnowledgeService = () => service;
+	reads.length = 0;
+	assert.equal((await lookup(selected("file:" + note)))[0].kind, "知识笔记");
+	assert.deepEqual(reads, [note, note, note]); assert.equal(scan.files, 3); assert.equal(scan.rankingReads, 2);
+	assert.equal(enumerations, 0); assert.equal(inspections, 0);
+	await assert.rejects(lookup(selected("file:" + manuscript, "note:" + note)), /总预算/);
+	assert.equal(inspections, 1, "mixed references still require library identity");
+	plugin.inspectPaperLibrary = async () => ({ papers:[{ title:note, objects:[{kind:"note", title:note, id:note}] }], stats:{filesRead:7} });
+	await lookup(selected("note:" + note));
+	assert.deepEqual(scan, { files:10, libraryReads:7, rankingReads:2, pdfReads:0, pdfBytes:0 });
+	const evidence = { materials:vault, citations:[], scan };
+	assert.deepEqual(parseEvidence(evidence).scan, scan);
+	assert.throws(() => parseEvidence({ ...evidence, scan:{ ...scan, libraryReads:10 } }), /统计/);
+	assert.throws(() => parseEvidence({ ...evidence, scan:{ ...scan, rankingReads:-1 } }), /统计/);
+}
+async function managedFileLookup() {
+	const body = "Calibration study.", path = "wiki/Imported/A.md", broken = "papers/broken/article.md";
+	const app = fixture({ [path]:body, [broken]:body }), reads = [];
+	class FileSourceStorage {
+		async list(dir) {
+			if (dir === "wiki/Imported") return [{name:"A.md"}, {name:"Unrelated.md"}];
+			if (dir === "papers") return [{name:"broken", directory:true}, {name:"other", directory:true}];
+			if (dir === "papers/broken") return [{name:"_source", directory:true}, {name:"article.md"}];
+			return [];
+		}
+		async read(name) { reads.push(name); return Buffer.from(name === path ? body : "{}"); }
+	}
+	const { default: Plugin } = loadReading("plugin.ts", { obsidian, electron: {}, "./sources/storage": { FileSourceStorage } });
+	const plugin = new Plugin(app);
+	plugin.settings = { knowledgeRetrievalMode:"lexical", libraryDirectories:{ papers:"wiki/Imported", notes:"Notes" } };
+	plugin.getActiveVaultRoot = () => process.cwd();
+	plugin.readingPluginDirectory = () => "unused";
+	plugin.inspectPaperLibrary = async () => { throw Error("unexpected full inspection"); };
+	let scan;
+	const lookup = name => plugin.getTopicStudy().lookup(selected("file:" + name), "Calibration", signal, "Calibration", (_, stats) => { scan = stats; });
+	assert.equal((await lookup(path))[0].kind, "论文原文", "verified original wins over folder classification");
+	assert.deepEqual(reads, [path]); assert.equal(scan.libraryReads, 1); assert.equal(scan.files, 2);
+	assert.deepEqual(await lookup(broken), []);
+	assert.deepEqual(reads, [path, "papers/broken/_source/manifest.json"]);
+	assert.match((await plugin.previewTopicPapers(selected("file:" + broken), signal))[0].note, /排除/);
+}
 async function knowledge() {
 	const path = "wiki/sources/example.md", other = "wiki/sources/other.md";
 	const text = "## A\nA semantic match.\n\n## B\nCalibration evaluated.";
@@ -546,6 +617,7 @@ async function fallback() {
 	assert.equal(requests.length, 2);
 }
 (async () => {
+	await fileOnlyLookup(); await managedFileLookup();
 	await sourceKinds(); await annotations(); await passagesAndQuotas(); await planOutlines(); await pdfCache(); await excerptVersions(); await comparison(); await knowledge(); await fallback(); await excludeGeneratedLearning();
 	console.log("TOPIC_STAGE3_RETRIEVAL_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

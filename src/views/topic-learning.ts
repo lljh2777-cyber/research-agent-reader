@@ -473,7 +473,8 @@ export class TopicLearningView extends ItemView {
 			if (item.updatedAt) row.createEl("time", { text: dates.format(new Date(item.updatedAt)), attr: { datetime: item.updatedAt, title: "最近活动日期" } });
 			setIcon(row.createSpan({ cls: "rar-topic-row-arrow", attr: { "aria-hidden": "true" } }), "chevron-right");
 		}
-		if (!page.count && !c.busy && !c.message) list.createEl("p", { cls: "rar-topic-empty", text: c.total ? "没有符合条件的主题。" : "还没有保存的主题。" });
+		if (page.pending) list.createEl("p", { cls: "rar-topic-muted", text: "正在核对搜索记录…" });
+		else if (!page.count && !c.busy && !c.message) list.createEl("p", { cls: "rar-topic-empty", text: c.total ? "没有符合条件的主题。" : "还没有保存的主题。" });
 		if (!c.loadingTotal && page.items.length < page.count) this.button(history, "显示更多主题", "more", () => { c.limit += 40; this.render(); }, c.busy || this.opening);
 	}
 	private async navigate(run: () => Promise<void>): Promise<void> {
@@ -516,7 +517,8 @@ export class TopicLearningView extends ItemView {
 			b.createSpan({ text: item.goal.length > 90 ? item.goal.slice(0, 90) + "…" : item.goal });
 			if (item.updatedAt) b.createSpan({ text: new Date(item.updatedAt).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) });
 		}
-		if (!c.items.length && !c.busy) list.createEl("p", { text: "还没有保存的主题，从右侧填写目标开始。", cls: "rar-topic-muted" });
+		if (page.pending) list.createEl("p", { text: "正在核对搜索记录…" });
+		else if (!c.items.length && !c.busy) list.createEl("p", { text: "还没有保存的主题，从右侧填写目标开始。", cls: "rar-topic-muted" });
 		else if (!matches.length && !c.busy) list.createEl("p", { text: "没有匹配的主题，可修改关键词或读取更多主题。", cls: "rar-topic-muted" });
 		if (matches.length < page.count) this.button(sidebar, "显示更多主题", "more", () => { c.limit += 40; this.render(); }, c.busy);
 		if (c.stale) editor.createEl("p", { text: "已保存版本变化或历史需要处理。本地草稿仍保留；可查看历史、恢复已保存内容，或将本地目标另存为新主题。", cls: "rar-topic-warning" });

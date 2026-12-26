@@ -32,6 +32,8 @@ export interface LibraryReadResult extends LibraryProjection {
 }
 export interface LibraryReaderOptions {
 	clipper?: ClipperDirectory;
+	/** File-only evidence lookup. Omit unrelated sources, notes, annotations, records and sessions. */
+	sourcePaths?: readonly string[];
 	paperDirectory?: string;
 	noteDirectory?: string;
 	articleAnnotationPaths?: string[];
@@ -73,6 +75,18 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		}, mkdir: deny, create: deny,
 	});
 	const v = meter(vault), p = meter(plugin), sources = new Map<string, LibrarySourceObject>(), markdown = new Map<string, string>();
+	// Restrict discovery only. Full package verification must still see every file in the package.
+	const selectedPaths = options.sourcePaths && new Set(options.sourcePaths);
+	const parents = new Set<string>();
+	for (const name of selectedPaths ?? []) {
+		for (let i = name.indexOf("/"); i >= 0; i = name.indexOf("/", i + 1)) parents.add(name.slice(0, i));
+	}
+	const markers = new Set<string>(["_source", ...MINERU_PACKAGE_MARKERS]);
+	const discover: LibraryReadStorage["list"] = async dir => {
+		if (!selectedPaths) return v.list(dir);
+		if (!parents.has(dir)) return [];
+		return (await v.list(dir)).filter(e => markers.has(e.name) || (e.directory ? parents : selectedPaths).has(dir + "/" + e.name));
+	};
 	const canonicalPath = (raw: string): string | undefined => {
 		const normalized = raw.replace(/\\/g, "/");
 		const relative = path.isAbsolute(normalized) ? path.relative(options.vaultRoot, normalized).replace(/\\/g, "/") : normalized;
@@ -99,7 +113,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		while (queue.length) {
 			const dir = queue.shift()!;
 			try {
-				for (const entry of await v.list(dir)) {
+				for (const entry of await discover(dir)) {
 					if (entry.name.startsWith(".") || entry.name === "_translations") continue;
 					const name = dir + "/" + entry.name;
 					if (entry.directory) { if (nested) queue.push(name); }
@@ -111,7 +125,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	};
 	const addSource = (item: LibrarySourceObject) => { sources.set(item.source.path, item); objects.push(item); };
 	try {
-		const inventory = await new SourceCatalog(v).inspect();
+		const inventory = await new SourceCatalog({ ...v, list: discover }).inspect();
 		const pdfIndex = new Map<string, LibraryPdfCandidate[]>();
 		checkScan();
 		if (options.verifyMineruPath && !inventory.legacyArticles.includes(options.verifyMineruPath)) issue("sources", options.verifyMineruPath, "所选旧 MinerU 包不存在或已改为其他来源类型");
@@ -175,7 +189,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	await walk("Clippings", "sources", async name => { await readMarkdown(name); });
 	const clippedFolders = new Map<string, LibrarySourceObject>();
 	const clipper = options.clipper && path.relative(options.vaultRoot, options.clipper.root) === "" ? options.clipper : undefined;
-	if (clipper) {
+	if (clipper && !selectedPaths) {
 		try {
 			const scan = await clipper.scan(options.signal);
 			for (const error of scan.issues) issue("sources", "Paper Clipper", error);
@@ -199,11 +213,11 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	const folders = safeVaultFile(paperDirectory) ? [paperDirectory] : [];
 	for (const folder of folders) {
 		let entries: Awaited<ReturnType<LibraryReadStorage["list"]>>;
-		try { entries = await v.list(folder); }
+		try { entries = await discover(folder); }
 		catch (error) { issue("sources", folder, error); continue; }
 		const files = entries.filter(entry => !entry.directory && !entry.name.startsWith("."));
 		for (const { name } of files) if (isArticleAnnotationPath(name)) annotationFiles.add(folder + "/" + name);
-		if (["_source", ...MINERU_PACKAGE_MARKERS].some(marker => entries.some(entry => entry.name === marker))) continue;
+		if (entries.some(entry => markers.has(entry.name))) continue;
 
 		const hasOriginal = files.some(file => file.name === "paper.md");
 		let original = clippedFolders.get(folder);
@@ -244,6 +258,11 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 				}
 			} catch (error) { issue("sources", name, error, false); }
 		}
+	}
+	if (selectedPaths) {
+		checkScan();
+		stats.objects = objects.length; stats.elapsedMs = Math.round(performance.now() - started);
+		return { ...projectLibrary(objects), readIssues: issues, recordStates: [], stats, complete: issues.length === 0 };
 	}
 	const noteRoots = [...new Set(["wiki", ...(safeVaultFile(options.noteDirectory) ? [options.noteDirectory] : [])])];
 	for (const root of noteRoots) await walk(root + "/sources", "notes", async name => {

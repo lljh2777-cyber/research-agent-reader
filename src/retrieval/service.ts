@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { chunkDocument, lexicalChunks, paperScope, queryDois } from "./chunks";
-import { EMBEDDING_MODEL, INDEX_VERSION, type IndexStatus, type KnowledgeChunk, type KnowledgeDocument, type KnowledgeHit, type KnowledgeResult, type RetrievalMode, type RetrievalModels, type SearchOptions, type VectorSnapshot, type VectorStorage } from "./types";
+import { EMBEDDING_MODEL, INDEX_VERSION, type DocumentScope, type IndexStatus, type KnowledgeChunk, type KnowledgeDocument, type KnowledgeHit, type KnowledgeResult, type RetrievalMode, type RetrievalModels, type SearchOptions, type VectorSnapshot, type VectorStorage } from "./types";
 
 export function reciprocalRankFusion(lists: KnowledgeChunk[][], limit = 64): KnowledgeChunk[] {
 	const values = new Map<string, { chunk: KnowledgeChunk; score: number }>();
@@ -13,7 +13,7 @@ export class KnowledgeRetrievalService {
 	private listeners = new Set<() => void>();
 	private searches = new Set<AbortController>();
 	status: IndexStatus = { state: "idle", done: 0, total: 0, documents: 0, changed: 0, updated: "", message: "索引尚未建立" };
-	constructor(private readDocuments: (signal?: AbortSignal) => Promise<KnowledgeDocument[]>, private storage: VectorStorage, private models: RetrievalModels, private mode: () => RetrievalMode) {}
+	constructor(private readDocuments: (signal?: AbortSignal, scope?: DocumentScope) => Promise<KnowledgeDocument[]>, private storage: VectorStorage, private models: RetrievalModels, private mode: () => RetrievalMode) {}
 	subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
 	private emit(): void { this.listeners.forEach((listener) => { try { listener(); } catch { /* View may have closed. */ } }); }
 	private load(): Promise<void> {
@@ -23,8 +23,8 @@ export class KnowledgeRetrievalService {
 			this.emit();
 		})(); return this.loading;
 	}
-	private async corpus(signal?: AbortSignal): Promise<{ docs: KnowledgeDocument[]; chunks: KnowledgeChunk[] }> {
-		const docs = await this.readDocuments(signal); const chunks: KnowledgeChunk[] = [];
+	private async corpus(signal?: AbortSignal, scope?: DocumentScope): Promise<{ docs: KnowledgeDocument[]; chunks: KnowledgeChunk[] }> {
+		const docs = await this.readDocuments(signal, scope); const chunks: KnowledgeChunk[] = [];
 		for (const [i, doc] of docs.entries()) { signal?.throwIfAborted(); chunks.push(...chunkDocument(doc)); if (chunks.length > 20000) throw new Error("知识库超过 20,000 个片段上限"); if (i % 20 === 19) await delay(0, undefined, { signal }); }
 		return { docs, chunks };
 	}
@@ -73,7 +73,7 @@ export class KnowledgeRetrievalService {
 	}
 	private async searchSnapshot(rawQuery: string, options: SearchOptions): Promise<KnowledgeResult> {
 		const query = rawQuery.trim().slice(0, 1000); const signal = options.signal; signal?.throwIfAborted(); await this.load();
-		const { docs, chunks: all } = await this.corpus(signal);
+		const { docs, chunks: all } = await this.corpus(signal, options);
 		const identityQuery = options.identityQuery || query, dois = queryDois(identityQuery);
 		const scope = paperScope(identityQuery, docs, options.paperPaths, dois);
 		const chunks = scope ? all.filter((chunk) => scope.includes(chunk.path)) : all;
@@ -107,7 +107,9 @@ export class KnowledgeRetrievalService {
 		const perDocument = Math.max(1, Math.min(8, options.perDocumentLimit || 2));
 		for (const hit of ranked) { if (!counts.has(hit.path) && counts.size >= limit || (counts.get(hit.path) || 0) >= perDocument) continue; counts.set(hit.path, (counts.get(hit.path) || 0) + 1); hits.push(hit); }
 		// Source edits during a request invalidate the returned evidence, even if the model completed.
-		const live = new Map((await this.readDocuments(signal)).map((doc) => [doc.path, doc.hash])); const fresh = hits.filter((hit) => live.get(hit.path) === hit.hash);
+		const current = hits.length ? await this.readDocuments(signal, { paperPaths: [...counts.keys()], onDocumentRead: options.onDocumentRead }) : [];
+		const live = new Map(current.map(doc => [doc.path, doc.hash]));
+		const fresh = hits.filter(hit => live.get(hit.path) === hit.hash);
 		if (fresh.length !== hits.length) warnings.push("检索期间来源发生变化，已排除旧片段，请重试"); signal?.throwIfAborted();
 		return { ...base, mode, hits: fresh };
 	}

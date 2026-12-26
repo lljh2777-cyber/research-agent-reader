@@ -21,7 +21,10 @@ export interface TopicCoverage {
 	};
 }
 export interface TopicScan {
+	/** Scan attempts, including the library and ranking passes when reported. */
 	files: number;
+	libraryReads?: number;
+	rankingReads?: number;
 	pdfReads: number;
 	pdfBytes: number;
 	excludedExcerpts?: { changed: number; unverified: number };
@@ -105,12 +108,14 @@ export function parseEvidence(raw: unknown): TopicEvidence {
 			}
 		}
 	}
-	if (v.scan !== undefined && (!v.scan || ![v.scan.files, v.scan.pdfReads, v.scan.pdfBytes].every(n => Number.isSafeInteger(n) && n >= 0)
-		|| v.scan.pdfReads > v.scan.files)) throw new Error("检索统计无效");
+	const { libraryReads = 0, rankingReads = 0 } = v.scan ?? {};
+	if (v.scan !== undefined && (!v.scan || ![v.scan.files, v.scan.pdfReads, v.scan.pdfBytes, libraryReads, rankingReads].every(n => Number.isSafeInteger(n) && n >= 0)
+		|| v.scan.pdfReads + libraryReads + rankingReads > v.scan.files)) throw new Error("检索统计无效");
 	const excluded = v.scan?.excludedExcerpts;
 	if (excluded !== undefined && (!excluded || ![excluded.changed, excluded.unverified].every(n => Number.isSafeInteger(n) && n >= 0))) throw new Error("摘录统计无效");
 	return { materials, citations: v.citations, ...(v.sent ? { sent: v.sent } : {}), ...(v.coverage ? { coverage: v.coverage } : {}),
 		...(v.scan ? { scan: { files: v.scan.files, pdfReads: v.scan.pdfReads, pdfBytes: v.scan.pdfBytes,
+			...(libraryReads ? { libraryReads } : {}), ...(rankingReads ? { rankingReads } : {}),
 			...(excluded ? { excludedExcerpts: { changed: excluded.changed, unverified: excluded.unverified } } : {}) } } : {}),
 		...(images !== undefined ? { images } : {}), ...(v.web !== undefined ? { web: parseTopicWeb(v.web) } : {}) };
 }

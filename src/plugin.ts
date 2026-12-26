@@ -2832,7 +2832,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		if (!this.knowledgeService) {
 			const adapter = this.app.vault.adapter; if (!(adapter instanceof FileSystemAdapter)) throw new Error("向量检索需要桌面文件系统");
 			this.knowledgeModels = new BgeModels(() => String(this.app.secretStorage?.getSecret(this.settings.knowledgeSecretId) || "").trim());
-			this.knowledgeService = new KnowledgeRetrievalService((signal) => readKnowledgeDocuments(this.app, signal), new FileVectorStorage(this.readingPluginDirectory()), this.knowledgeModels, () => this.settings.knowledgeRetrievalMode);
+			this.knowledgeService = new KnowledgeRetrievalService((signal, options) => readKnowledgeDocuments(this.app, signal, options), new FileVectorStorage(this.readingPluginDirectory()), this.knowledgeModels, () => this.settings.knowledgeRetrievalMode);
 		}
 		return this.knowledgeService;
 	}
@@ -3084,8 +3084,23 @@ export default class AgentDashboardPlugin extends Plugin {
 		const paper = papers.length === 1 ? papers[0] : undefined;
 		await this.activateLearningSpace({ kind: "topic", contextTitle: paper?.title ?? `已选 ${papers.length} 篇文献`, origin: paper && paperReadingFiles(paper)[0]?.path, materials: { mode: "selected", papers: refs } });
 	}
+	private async topicLibrary(scope: TopicMaterials, signal: AbortSignal) {
+		signal.throwIfAborted();
+		const paths = scope.papers.map(parseTopicFileRef);
+		if (scope.mode !== "selected" || paths.some(path => !path)) return this.inspectPaperLibrary(signal);
+		// The file resolver handles note folders, frontmatter, translations and learning records.
+		// Only managed source roots can add a package check or override that classification.
+		const paperDirectory = this.settings.libraryDirectories?.papers ?? "papers";
+		const roots = ["papers/", "Clippings/", paperDirectory + "/"];
+		const sourcePaths = paths.filter((path): path is string => !!path && roots.some(root => path.startsWith(root)));
+		if (!sourcePaths.length) return { papers: [], stats: { filesRead: 0 } };
+		const vaultRoot = this.getActiveVaultRoot();
+		return readPaperLibrary(new FileSourceStorage(vaultRoot), new FileSourceStorage(this.readingPluginDirectory()), {
+			vaultRoot, paperDirectory, sourcePaths, parseYaml, signal,
+		});
+	}
 	async previewTopicPapers(materials: TopicMaterials, signal: AbortSignal) {
-		const { papers } = await this.inspectPaperLibrary(signal);
+		const { papers } = await this.topicLibrary(materials, signal);
 		return previewPlanPapers(this.app, papers, materials, signal);
 	}
 	async topicPaperChoices() {
@@ -3201,10 +3216,16 @@ export default class AgentDashboardPlugin extends Plugin {
 	getTopicStudy(): TopicStudyService {
 		return this.topicStudy ||= new TopicStudyService(new TopicStudyStore(new FileSourceStorage(this.readingPluginDirectory())), this.getTopicLearning(),
 			async (scope, _question, signal, query, report) => {
-				const { papers } = await this.inspectPaperLibrary(signal);
+				const { papers, stats } = await this.topicLibrary(scope, signal);
 				const mode = this.settings.knowledgeRetrievalMode;
 				const search = mode === "hybrid" || mode === "rerank" ? this.searchKnowledge.bind(this) : undefined;
-				return searchTopicMaterials(this.app, papers, scope, query, signal, search, report);
+				return searchTopicMaterials(this.app, papers, scope, query, signal, search, (coverage, scan) => {
+					if (stats?.filesRead) {
+						scan.libraryReads = stats.filesRead;
+						scan.files += stats.filesRead;
+					}
+					report?.(coverage, scan);
+				});
 			});
 	}
 	getTopicExports(): TopicStudyExports { return new TopicStudyExports(this.getTopicStudy(), new FileSourceStorage(this.getActiveVaultRoot()), noteDirectory(this.app)); }

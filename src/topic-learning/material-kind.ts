@@ -26,6 +26,9 @@ export function topicFileResolver(app: App, papers: LibraryPaper[]) {
 			if (source.format === "unknown") return;
 			return { kind: isTranslationPath(path) ? "中文译文" : "论文原文", mineru };
 		}
+		// A broken package manifest is registered at the folder and covers its article and PDF.
+		const parent = /^papers\/[^/]+(?=\/)/.exec(path)?.[0];
+		if (parent && sources.get(parent)?.format === "unknown") return;
 		if (isTranslationPath(path)) return { kind: "中文译文" };
 		if (notes.has(path)) return { kind: "知识笔记" };
 		if (/\.md$/i.test(path)) {
