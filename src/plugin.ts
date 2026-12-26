@@ -3036,10 +3036,12 @@ export default class AgentDashboardPlugin extends Plugin {
 			const existing = this.app.workspace.getLeavesOfType(TOPIC_LEARNING_VIEW_TYPE)[0];
 			if (existing) await existing.loadIfDeferred();
 			const leaf = existing || this.app.workspace.getLeaf("tab");
-			if (!existing) await leaf.setViewState({ type: TOPIC_LEARNING_VIEW_TYPE, state: { screen: "home" }, active: true });
+			// Reveal a new home before scanning journals. applyEntry supplies the context and starts one scan.
+			const newHome = !existing && !entry.sessionId && entry.route === undefined && (!entry.screen || entry.screen === "home");
+			if (!existing) await leaf.setViewState({ type: TOPIC_LEARNING_VIEW_TYPE, state: { screen: "home", deferHistory: newHome }, active: true });
 			await this.revealLibraryPage(leaf);
 			if (!(leaf.view instanceof TopicLearningView)) throw new Error("主题学习页面无法打开");
-			await leaf.view.applyEntry(entry, confirmedRevision);
+			await leaf.view.applyEntry(newHome ? { ...entry, screen: "home" } : entry, confirmedRevision);
 		});
 		this.topicOpenings = operation.catch(() => undefined);
 		return operation;

@@ -21,6 +21,7 @@ const freeMaterials = (): TopicMaterials => ({ mode: "free", papers: [] });
 export class TopicLearningView extends ItemView {
 	readonly controller: TopicWorkspaceController;
 	private readonly map: TopicStudyPanel;
+	private paintHistory?: () => void;
 	private review?: TopicReviewPanel;
 	private screen: TopicScreen = "home";
 	private question = "";
@@ -39,7 +40,11 @@ export class TopicLearningView extends ItemView {
 	private closed = false;
 	private restoring: Promise<void> = Promise.resolve();
 	constructor(leaf: WorkspaceLeaf, private readonly host: TopicLearningHost) {
-		super(leaf); this.controller = new TopicWorkspaceController(host.getTopicLearning(), () => { this.render(); this.persist(); }, host.getTopicStudy().store);
+		super(leaf);
+		this.controller = new TopicWorkspaceController(host.getTopicLearning(), () => {
+			if (this.controller.loadingTotal) { this.paintHistory?.(); return; }
+			this.render(); this.persist();
+		}, host.getTopicStudy().store, this.app);
 		this.map = new TopicStudyPanel(this.app, this.contentEl, host, {
 			back: () => this.showHome(),
 			editRoute: () => this.navigate(() => this.openRoute(this.studyController.topicId)),
@@ -66,7 +71,7 @@ export class TopicLearningView extends ItemView {
 			materials: this.materials, origin: this.origin, passage: this.passage, draft: structuredClone(this.controller.draft), study: this.map.getState(), query: this.query };
 	}
 	async setState(raw: unknown): Promise<void> {
-		const state = raw as { screen?: unknown; question?: unknown; contextTitle?: string; contextTopic?: string; origin?: string; passage?: TopicPassage; materials?: unknown; draft?: unknown; study?: unknown; query?: unknown } | undefined;
+		const state = raw as { screen?: unknown; deferHistory?: boolean; question?: unknown; contextTitle?: string; contextTopic?: string; origin?: string; passage?: TopicPassage; materials?: unknown; draft?: unknown; study?: unknown; query?: unknown } | undefined;
 		this.restoring = this.restoring.catch(() => undefined).then(async () => {
 			if (this.closed) return;
 			this.closeReview();
@@ -82,8 +87,8 @@ export class TopicLearningView extends ItemView {
 			this.query = typeof state?.query === "string" ? state.query.slice(0, 160) : "";
 			await this.map.restore(state?.study, this.screen === "map");
 			this.controller.setDraft(!screen && this.screen === "home" ? undefined : draft);
-			if (this.screen !== "map") await this.controller.refresh();
-			this.render();
+			if (this.screen !== "map" && !(this.screen === "home" && state?.deferHistory)) await this.controller.refresh();
+			else this.render();
 		}); await this.restoring;
 	}
 	async applyEntry(entry: TopicLearningEntry, confirmedRevision?: string): Promise<void> {
@@ -98,6 +103,12 @@ export class TopicLearningView extends ItemView {
 		}
 		if (incomingContext && this.protectHomeDraft()) return;
 		this.closeReview();
+		if (!entry.sessionId && entry.screen === "home") {
+			if (incomingContext) this.applyContext(entry);
+			this.focusQuestion = incomingContext;
+			await this.showHome();
+			return;
+		}
 		await this.navigate(async () => {
 			if (entry.sessionId) {
 				await this.openSavedSession(entry.sessionId, entry.screen, entry.route, confirmedRevision, incomingContext ? entry : undefined);
@@ -159,8 +170,11 @@ export class TopicLearningView extends ItemView {
 		this.backgroundTopic = this.studyController.generating ? this.studyController.topicId : "";
 		this.setScreen("home");
 		await this.controller.refresh();
-		this.updateBackgroundActivity();
-		this.render(); this.persist();
+		// The refresh already rendered the final page. A background answer may have arrived during the scan.
+		if (this.backgroundTopic && !this.studyController.busy) {
+			this.updateBackgroundActivity();
+			this.render(); this.persist();
+		}
 	}
 	private async beginRoute(): Promise<void> {
 		if (!this.controller.dirty) {
@@ -204,7 +218,7 @@ export class TopicLearningView extends ItemView {
 		await this.map.open(id, pinned, context?.materials);
 	}
 	async onOpen(): Promise<void> { this.render(); }
-	async onClose(): Promise<void> { this.closed = true; this.closeReview(); this.controller.dispose(); this.map.dispose(); this.contentEl.empty(); }
+	async onClose(): Promise<void> { this.closed = true; this.paintHistory = undefined; this.closeReview(); this.controller.dispose(); this.map.dispose(); this.contentEl.empty(); }
 	private persist(): void { if (!this.closed) this.app.workspace.requestSaveLayout(); }
 	private button(parent: HTMLElement, text: string, action: string, run: () => void, disabled = false): HTMLButtonElement {
 		const b = parent.createEl("button", { text, attr: { type: "button", "data-topic-action": action } }); b.disabled = disabled; b.onclick = run; return b;
@@ -249,6 +263,7 @@ export class TopicLearningView extends ItemView {
 	}
 	private render(): void {
 		if (this.closed) return;
+		this.paintHistory = undefined;
 		if (this.review) { this.review.render(); return; }
 		this.contentEl.dataset.topicScreen = this.screen;
 		if (this.screen === "map") {
@@ -398,7 +413,8 @@ export class TopicLearningView extends ItemView {
 			event.preventDefault(); start.click();
 		};
 		const status = home.createDiv({ cls: "rar-topic-status", attr: { role: "status" } });
-		status.setText(c.message || (this.opening ? "正在打开主题…" : c.busy ? "正在读取已有主题…" : c.dirty ? "请先完成当前路线的修改，再开始新主题。" : ""));
+		const statusText = c.message || (this.opening ? "正在打开主题…" : c.busy ? "正在读取已有主题…" : c.dirty ? "请先完成当前路线的修改，再开始新主题。" : "");
+		const progress = statusText ? status.createSpan({ text: statusText }) : undefined;
 		if (this.studyController.hasDrafts) this.button(status, "返回未发送的追问", "resume-map", () => {
 			const { topicId, route } = this.studyController;
 			void this.navigate(async () => {
@@ -417,8 +433,21 @@ export class TopicLearningView extends ItemView {
 		for (const [value,text] of Object.entries({all:"全部主题", draft:"有草稿", question:"仍有疑问", revisit:"还想再看"})) state.createEl("option", { value, text });
 		state.value = this.filter;
 		state.onchange = () => { this.filter = state.value as TopicFilter; c.limit = 40; this.render(); };
-		const page = c.page(this.query, this.filter, task.hasDrafts ? task.topicId : "");
 		const list = history.createDiv("rar-topic-recent-list");
+		// Leave the composer and search input intact during incremental loading, including IME composition.
+		this.paintHistory = () => {
+			if (c.loadingTotal) {
+				progress?.setText("正在核对已有主题，已读取 " + c.total + " / " + c.loadingTotal + " 个");
+				review.setText("待复习 " + c.reviewCount + " 题");
+			}
+			list.empty();
+			this.renderHistoryRows(list, history, blocked);
+		};
+		this.paintHistory();
+	}
+	private renderHistoryRows(list: HTMLElement, history: HTMLElement, blocked: boolean): void {
+		const c = this.controller, task = this.studyController;
+		const page = c.page(this.query, this.filter, task.hasDrafts ? task.topicId : "");
 		const dates = new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
 		for (const item of page.items) {
 			const term = this.query.trim().toLowerCase(), filter = this.filter;
@@ -438,7 +467,7 @@ export class TopicLearningView extends ItemView {
 			setIcon(row.createSpan({ cls: "rar-topic-row-arrow", attr: { "aria-hidden": "true" } }), "chevron-right");
 		}
 		if (!page.count && !c.busy && !c.message) list.createEl("p", { cls: "rar-topic-empty", text: c.total ? "没有符合条件的主题。" : "还没有保存的主题。" });
-		if (page.items.length < page.count) this.button(history, "显示更多主题", "more", () => { c.limit += 40; this.render(); }, c.busy || this.opening);
+		if (!c.loadingTotal && page.items.length < page.count) this.button(history, "显示更多主题", "more", () => { c.limit += 40; this.render(); }, c.busy || this.opening);
 	}
 	private async navigate(run: () => Promise<void>): Promise<void> {
 		if (this.closed || this.busy) return;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SourceStorage, StorageEntry } from "../sources/storage";
 import { TOPIC_HASH, TOPIC_ID, topicDigest } from "./contracts";
+import { historyStamp } from "./store";
 import { applyStudyEvents, projectStudy, STUDY_COMMIT_ID, validateStudyCommit, validateStudyEvent, type TopicStudy, type TopicStudyCommit, type TopicStudyEvent } from "./study";
 
 export const TOPIC_STUDY_DIRECTORY = "topic-learning-dialogues";
@@ -39,13 +40,12 @@ export class TopicStudyStore {
 	/** A list refresh can reuse a compact search summary even after the full dialogue was evicted. */
 	async readForList(topicId: string, route: string, previous?: string) {
 		const entries = await this.storage.list(this.root(topicId, route), true);
-		const stamp = entries.length && entries.every(e => !e.directory && e.version)
-			? topicDigest(entries.map(e => [e.name, e.version]).sort(([a],[b]) => a!.localeCompare(b!))) : undefined;
+		const stamp = historyStamp(entries);
 		if (stamp && stamp === previous) return;
 		const history = await this.verified(topicId, route, entries);
 		if (history.errors.length) throw new Error(history.errors.join("；"));
 		if (!history.study) return { stamp };
-		return { stamp, study: structuredClone(history.study), date: history.commits[history.commits.length - 1].date };
+		return { stamp: history.pending.length ? undefined : stamp, study: structuredClone(history.study), date: history.commits[history.commits.length - 1].date };
 	}
 	private async verified(topicId: string, route: string, listed?: StorageEntry[]): Promise<TopicStudyHistory> {
 		const root = this.root(topicId, route), h: TopicStudyHistory = { commits: [], errors: [], pending: [] };

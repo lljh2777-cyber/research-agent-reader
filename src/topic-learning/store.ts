@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { SourceStorage } from "../sources/storage";
+import type { SourceStorage, StorageEntry } from "../sources/storage";
 import { TOPIC_HASH, TOPIC_ID, topicDigest, topicObject, validateTopicSession } from "./contracts";
 import type { TopicSession } from "./types";
 
@@ -9,6 +9,12 @@ const LIMIT = 128 * 1024;
 export interface TopicRevision { version: 1; id: string; parent: string | null; session: TopicSession; digest: string; }
 export interface TopicHistory { revisions: TopicRevision[]; current?: TopicRevision; pending: string[]; errors: string[]; }
 const decode = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+
+/** Reuse a verified summary only while every body and publication marker is unchanged. */
+export function historyStamp(entries: StorageEntry[]): string | undefined {
+	if (!entries.length || !entries.every(e => !e.directory && e.version)) return;
+	return topicDigest(entries.map(e => [e.name, e.version] as const).sort(([a], [b]) => a.localeCompare(b)));
+}
 
 function validateRevision(raw: unknown, sessionId: string, revisionId: string): TopicRevision {
 	const value = topicObject(raw, ["version", "id", "parent", "session", "digest"]);
@@ -30,10 +36,26 @@ export class TopicSessionStore {
 		return entries.map(entry => entry.name).sort();
 	}
 	async read(id: string): Promise<TopicHistory> {
+		return this.verified(id);
+	}
+	async readForList(id: string, previous?: string) {
+		if (!TOPIC_ID.test(id)) throw new Error("主题会话标识无效");
+		let entries: StorageEntry[];
+		try { entries = await this.storage.list(TOPIC_DIRECTORY + "/" + id, true); }
+		catch (error) {
+			const history: TopicHistory = { revisions: [], pending: [], errors: [String(error)] };
+			return { history };
+		}
+		const stamp = historyStamp(entries);
+		if (stamp && stamp === previous) return;
+		const history = await this.verified(id, entries);
+		return { history, stamp: history.current && !history.pending.length ? stamp : undefined };
+	}
+	private async verified(id: string, listed?: StorageEntry[]): Promise<TopicHistory> {
 		if (!TOPIC_ID.test(id)) throw new Error("主题会话标识无效");
 		const history: TopicHistory = { revisions: [], pending: [], errors: [] }, root = `${TOPIC_DIRECTORY}/${id}`;
 		try {
-			const entries = await this.storage.list(root);
+			const entries = listed ?? await this.storage.list(root);
 			if (entries.length > 256) throw new Error("主题路线历史超过 128 次保存上限");
 			const names = new Set(entries.map(entry => entry.name)), attempts = new Set<string>();
 			for (const entry of entries) {
