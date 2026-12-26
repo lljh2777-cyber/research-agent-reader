@@ -322,6 +322,68 @@ async function backgroundAndFigures() {
 	}
 }
 
+async function protectDrafts() {
+	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
+	let failLookup = true, sent;
+	const service = new TopicStudyService(new TopicStudyStore(io), topics, async () => {
+		if (failLookup) throw Error("检索失败");
+		return [];
+	});
+	const app = {workspace:{requestSaveLayout(){}}}, plugin = new Plugin(app);
+	plugin.settings = {topicAnswerLayout:"inline"};
+	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => service;
+	plugin.getTopicModels = () => [{id:"test",name:"Mock",model:"test",vision:true,webSearch:true}];
+	plugin.getTopicDefaultProfileId = () => "test";
+	plugin.createTopicBackend = () => ({name:"mock",model:"test",images:true,topicStreaming:true,
+		webSearch:()=>({kind:"native",protocol:"qwen"}),complete:async req=>{sent=req;return "# 答案\n\n测试";}});
+	const other = await topics.createMap("其他主题",scope);
+	const view = new TopicLearningView({app},plugin), el = view.contentEl;
+	const home = key => el.querySelector('[data-topic-action="'+key+'"]');
+	const study = key => el.querySelector('[data-study-action="'+key+'"]');
+	const image = {id:"1",label:"draft.png",dataUrl:"data:image/png;base64,AA=="};
+	const change = () => view.applyEntry({kind:"topic",materials:{mode:"selected",papers:["file:B.md"]},origin:"B.md"});
+	await view.setState({screen:"home",question:"未发问题",materials:scope});
+	await change(); assert.equal(view.question,"未发问题");
+	view.pendingImages = [image]; home("toggle-web").click();
+	home("open-map").click(); await until(()=>!view.busy);
+	assert.equal(view.getState().screen,"home");
+	await change();
+	const check = () => {
+		assert.equal(view.question,"未发问题"); assert.deepEqual(view.materials,scope);
+		assert.deepEqual(view.pendingImages,[image]); assert(view.requestWeb);
+		assert(!JSON.stringify(view.getState()).includes(image.dataUrl));
+	};
+	check();
+	const create = io.create;
+	io.create = async () => { throw Error("模拟保存失败"); };
+	home("start-map").click(); await until(()=>!view.busy);
+	assert.match(el.textContent,/模拟保存失败/); check(); io.create = create;
+	home("start-map").click(); await until(()=>!view.busy);
+	assert.match(el.textContent,/检索失败/);
+	assert.equal(view.question,""); assert.equal(view.pendingImages.length,0);
+	assert(study("remove-image")); assert.equal(study("toggle-web").attrs["aria-pressed"],"true");
+	assert(!sent); assert(view.studyController.hasDrafts);
+	assert(!JSON.stringify(view.getState()).includes(image.dataUrl));
+	failLookup = false; study("next").click(); await until(()=>!view.busy);
+	assert.equal(sent.images[0].dataUrl,image.dataUrl); assert.equal(sent.webSearch,"qwen");
+	assert(!view.studyController.hasDrafts);
+	const c=view.studyController, id=c.topicId, root=c.selected.id;
+	view.map.pendingImages[root]=[image];
+	assert(c.hasDrafts); await view.map.open(other.session.id,"",{mode:"vault",papers:[]});
+	assert.equal(c.topicId,id); assert.deepEqual(view.map.materials,scope);
+	study("back-topics").click(); await until(()=>!view.busy);
+	assert(home("resume-map")); await change(); assert.equal(c.topicId,id);
+	home("resume-map").click(); await until(()=>!view.busy);
+	assert(study("remove-image")); study("remove-image").click();
+	assert(!c.hasDrafts); study("toggle-web").click(); assert(c.hasDrafts);
+	c.clearDrafts(); assert(!c.hasDrafts); assert(!view.map.webDrafts[root]);
+	study("back-topics").click(); await until(()=>!view.busy);
+	view.pendingImages=[image]; view.render(); await change(); assert.equal(view.pendingImages.length,1);
+	home("clear-home-draft").click(); await change(); assert.equal(view.origin,"B.md");
+	assert(!view.pendingImages.length && !view.requestWeb);
+	await view.onClose();
+}
+
 async function paperPlanning() {
 	const storage = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(storage));
 	const source = "private/path/A.md", alternate = "private/path/B.xml";
@@ -613,6 +675,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	assert.match(el.textContent, /对比所选文献的研究问题与方法异同/);
 	await plugin.activateLearningSpace({ kind: "topic", subject: "KnowledgeFinder 的问题", materials: { mode: "vault", papers: [] } });
 	assert.equal(view.getState().screen, "home"); assert.equal(composer().value, "KnowledgeFinder 的问题");
+	topicAction("clear-home-draft").click();
 	models.length = 0;
 	await plugin.startTopicFromPassage(pdfPath, { source: pdfPath, page: 2, digest: "", quote });
 	assert.equal(view.getState().passage.digest, hash(pdf));
@@ -661,6 +724,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.settings = { topicAnswerLayout: "inline" };
 	await topicWebSettings();
+	await protectDrafts();
 	await paperPlanning();
 	await crossTopicReview();
 	await backgroundAndFigures();

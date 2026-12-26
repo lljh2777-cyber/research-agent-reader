@@ -93,9 +93,10 @@ export class TopicLearningView extends ItemView {
 		if (!incomingContext && !entry.sessionId && !entry.screen && !entry.route) return;
 		if (this.review?.hasDraft) { new Notice("复习中有尚未核对的作答，请先核对或返回主题首页。"); return; }
 		if (this.busy || this.controller.dirty || this.studyController.hasDrafts) {
-			new Notice(this.busy ? "主题学习正在处理当前任务，请完成或取消后再切换。" : this.controller.dirty ? "请先保存或恢复当前路线修改，再切换主题。" : "请先发送或清空当前学习记录中的问题草稿，再切换主题。");
+			new Notice(this.busy ? "主题学习正在处理当前任务，请完成或取消后再切换。" : this.controller.dirty ? "请先保存或恢复当前路线修改，再切换主题。" : "当前导图有未发送的问题、附图或联网选择，请先发送或清空。");
 			return;
 		}
+		if (incomingContext && this.protectHomeDraft()) return;
 		this.closeReview();
 		await this.navigate(async () => {
 			if (entry.sessionId) {
@@ -122,6 +123,17 @@ export class TopicLearningView extends ItemView {
 		const file = this.materials.mode === "selected" && this.materials.papers.length === 1 ? parseTopicFileRef(this.materials.papers[0]) : undefined;
 		return { origin: this.origin || file, passage: this.passage };
 	}
+	private get hasHomeDraft(): boolean {
+		return !!this.question.trim() || !!this.pendingImages.length || this.requestWeb;
+	}
+	private protectHomeDraft(): boolean {
+		if (!this.hasHomeDraft) return false;
+		new Notice("主题首页有未发送的问题、附图或联网选择。请先发送或清空首页草稿，再切换。");
+		return true;
+	}
+	private clearHomeDraft(): void {
+		this.question = ""; this.pendingImages = []; this.requestWeb = false;
+	}
 	private applyContext(entry?: TopicLearningEntry, topicId = ""): void {
 		const materials = entry?.materials ? parseMaterials(entry.materials) : freeMaterials();
 		this.contextTitle = entry?.contextTitle || "";
@@ -129,9 +141,8 @@ export class TopicLearningView extends ItemView {
 		this.origin = entry?.origin || "";
 		this.passage = entry?.passage;
 		this.materials = materials;
+		this.clearHomeDraft();
 		this.question = entry?.subject?.slice(0, 500) || "";
-		this.pendingImages = [];
-		this.requestWeb = false;
 	}
 	private setScreen(screen: TopicScreen): void {
 		if (this.screen === screen) return;
@@ -160,6 +171,7 @@ export class TopicLearningView extends ItemView {
 		this.setScreen("route");
 	}
 	private async openRoute(id: string, context?: TopicLearningEntry): Promise<void> {
+		if (id !== this.contextTopic && this.protectHomeDraft()) return;
 		const c = this.controller;
 		if (c.draft.id !== id || !c.dirty) {
 			await c.select(id);
@@ -183,6 +195,7 @@ export class TopicLearningView extends ItemView {
 		await this.openMap(id, route, revision, context);
 	}
 	private async openMap(id: string, route?: string, revision?: string, context?: TopicLearningEntry): Promise<void> {
+		if (id !== this.contextTopic && this.protectHomeDraft()) return;
 		const pinned = route ?? (revision ? await this.host.getTopicStudy().start(id, revision) : "");
 		if (this.closed) return;
 		if (context) this.applyContext(context, id);
@@ -339,25 +352,38 @@ export class TopicLearningView extends ItemView {
 		const visionBlocked = this.pendingImages.length > 0 && topicCurrentModel(this.host)?.vision === false;
 		const start = this.button(actions, "开始学习", "start-map", () => {
 			const question = input.value.trim();
-			if (!question) return;
+			if (!question || this.busy || this.studyController.hasDrafts) return;
 			const images = [...this.pendingImages];
 			const requestWeb = this.requestWeb && topicCurrentModel(this.host)?.webSearch !== false;
 			const webQuote = controls.webQuote();
-			this.pendingImages = [];
-			this.requestWeb = false;
 			void this.navigate(async () => {
 				const passage = this.passage && { quote: this.passage.quote, label: this.passage.page ? `PDF 第 ${this.passage.page} 页` : this.passage.source.split("/").pop() };
 				const rev = await this.host.getTopicLearning().createMap(question, this.materials, passage);
-				await this.openMap(rev.session.id, undefined, rev.digest, { kind: "topic", contextTitle: this.contextTitle, origin: this.origin, passage: this.passage, materials: this.materials });
-				if (!this.closed && this.map.modelReady && this.studyController.study?.nodes.length === 0) {
-					void this.map.generate({ kind: "next" }, { images, requestWeb, webQuote });
+				const id = rev.session.id, route = await this.host.getTopicStudy().start(id, rev.digest);
+				if (this.closed) return;
+				// Keep the composer intact until a verified, empty map can own this request.
+				await this.map.open(id, route, this.materials);
+				if (this.closed) return;
+				const task = this.studyController;
+				if (task.study?.session.id !== id || task.study.routeDigest !== route || task.study.nodes.length) {
+					throw new Error(task.message || "新导图未能打开，首页草稿已保留。");
 				}
+				this.contextTopic = id;
+				this.clearHomeDraft();
+				this.setScreen("map");
+				this.map.stageFirstQuestion(images, requestWeb);
+				if (this.map.modelReady) void this.map.generate({ kind: "next" }, { webQuote });
 			});
 		}, !input.value.trim() || blocked || visionBlocked);
 		start.addClass("mod-cta");
 		setIcon(start.createSpan({ attr: { "aria-hidden": "true" } }), "arrow-right");
+		const clear = this.button(actions, "清空首页草稿", "clear-home-draft", () => {
+			this.clearHomeDraft(); this.focusQuestion = true; this.render(); this.persist();
+		}, this.opening);
+		clear.hidden = !this.hasHomeDraft;
 		const updateQuestion = () => {
 			this.question = input.value;
+			clear.hidden = !this.hasHomeDraft;
 			controls.updatePreview();
 			start.disabled = !input.value.trim() || blocked || visionBlocked;
 			this.persist();
@@ -375,7 +401,11 @@ export class TopicLearningView extends ItemView {
 		status.setText(c.message || (this.opening ? "正在打开主题…" : c.busy ? "正在读取已有主题…" : c.dirty ? "请先完成当前路线的修改，再开始新主题。" : ""));
 		if (this.studyController.hasDrafts) this.button(status, "返回未发送的追问", "resume-map", () => {
 			const { topicId, route } = this.studyController;
-			void this.navigate(() => this.openMap(topicId, route));
+			void this.navigate(async () => {
+				await this.openMap(topicId, route);
+				const id = task.firstDraft;
+				if (this.screen === "map" && id && id !== "__root__") this.map.revealNode(id);
+			});
 		}, this.busy || c.dirty);
 
 		const history = home.createEl("section", { cls: "rar-topic-recent" });

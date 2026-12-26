@@ -14,7 +14,9 @@ export class TopicStudyController {
 	live?: TopicLiveNodeState;
 	lastActivity = "";
 	private abort?: AbortController; private closed = false;
-	constructor(readonly service: TopicStudyService, private readonly changed: () => void, private readonly liveChanged?: (live: TopicLiveNodeState, phaseChanged: boolean) => void) {}
+	constructor(readonly service: TopicStudyService, private readonly changed: () => void,
+		private readonly liveChanged?: (live: TopicLiveNodeState, phaseChanged: boolean) => void,
+		private readonly extras?: { hasDraft(id: string): boolean; keys(): string[]; clear(): void }) {}
 	get locked(): boolean { return this.busy && !this.generating; }
 	private get activeLive(): TopicLiveNodeState | undefined {
 		return this.live && this.live.topicId === this.topicId && this.live.route === this.route ? this.live : undefined;
@@ -25,7 +27,11 @@ export class TopicStudyController {
 		return live && !nodes.some(n => n.id === live.node.id) ? [...nodes, live.node] : nodes;
 	}
 	get selected() { return this.study?.nodes.find(n => n.id === this.ui.selectedId); }
-	get hasDrafts(): boolean { return Object.values(this.ui.drafts).some(v => v.trim()); }
+	hasDraft(id: string): boolean { return !!this.ui.drafts[id]?.trim() || !!this.extras?.hasDraft(id); }
+	get firstDraft(): string | undefined {
+		return Object.keys(this.ui.drafts).find(id => this.hasDraft(id)) ?? this.extras?.keys().find(id => this.hasDraft(id));
+	}
+	get hasDrafts(): boolean { return this.firstDraft !== undefined; }
 	state(): Record<string, unknown> { return { topicId: this.topicId, route: this.route, ui: structuredClone(this.ui) }; }
 	restore(raw: unknown): void {
 		if (this.busy || this.closed) return;
@@ -142,7 +148,7 @@ export class TopicStudyController {
 		}
 		this.notify();
 	}
-	clearDrafts(): void { if (!this.busy) { this.ui.drafts = {}; this.notify(); } }
+	clearDrafts(): void { if (!this.busy) { this.ui.drafts = {}; this.extras?.clear(); this.notify(); } }
 	async mark(state: TopicUnderstanding): Promise<void> {
 		if (this.busy || this.closed || !this.study || !this.selected) return;
 		const { head } = this.study, id = this.selected.id; this.busy = true; this.message = "正在保存理解标记…"; this.notify();

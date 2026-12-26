@@ -207,7 +207,7 @@ export function attachTopicComposerExtras(opts: {
 		return b;
 	};
 	const appendImages = async (items: Array<{ label: string; dataUrl: string }>) => {
-		if (!items.length) return;
+		if (!items.length || disabled || actionsRoot.isConnected === false) return;
 		const next = [...images];
 		for (const item of items) {
 			if (next.length >= 4) { onError("单轮最多附加 4 张图片"); break; }
@@ -327,6 +327,11 @@ export class TopicStudyPanel {
 				this.persist();
 			},
 			(live, phaseChanged) => this.handleLiveProgress(live, phaseChanged),
+			{
+				hasDraft: id => !!this.pendingImages[id]?.length || !!this.webDrafts[id],
+				keys: () => [...Object.keys(this.pendingImages), ...Object.keys(this.webDrafts)],
+				clear: () => { this.pendingImages = {}; this.webDrafts = {}; },
+			},
 		);
 	}
 	getState(): Record<string, unknown> {
@@ -339,7 +344,10 @@ export class TopicStudyPanel {
 		return { ...state, materials: this.materials, mapSplit: this.mapSplit };
 	}
 	async restore(raw: unknown, refresh: boolean): Promise<void> {
-		const v = raw as { materials?: unknown; mapSplit?: unknown } | undefined;
+		const v = raw as { materials?: unknown; mapSplit?: unknown; topicId?: string; route?: string } | undefined;
+		if (v?.topicId !== this.controller.topicId || v?.route !== this.controller.route) {
+			this.pendingImages = {}; this.webDrafts = {};
+		}
 		try { this.materials = parseMaterials(v?.materials); } catch { this.materials = undefined; }
 		this.expanded = false; this.overview = undefined;
 		this.mapSplit = typeof v?.mapSplit === "number" && Number.isFinite(v.mapSplit) ? Math.max(0.3, Math.min(0.7, v.mapSplit)) : 0.5;
@@ -348,11 +356,17 @@ export class TopicStudyPanel {
 	}
 	async open(topicId: string, route: string, materials?: TopicMaterials): Promise<void> {
 		const c = this.controller;
-		if ((c.topicId !== topicId || c.route !== route) && !c.hasDrafts) {
+		if (c.topicId !== topicId || c.route !== route) {
+			if (c.hasDrafts) return c.open(topicId, route);
 			this.materials = materials; this.expanded = false; this.mapSelection = undefined; this.overview = undefined;
 			this.pendingImages = {}; this.webDrafts = {};
 		} else if (materials) this.materials = materials;
 		await c.open(topicId, route);
+	}
+	stageFirstQuestion(images: TopicPendingImage[], requestWeb: boolean): void {
+		if (images.length) this.pendingImages.__root__ = images;
+		if (requestWeb) this.webDrafts.__root__ = true;
+		this.render();
 	}
 	hide(): void {
 		const win = this.contentEl.doc?.defaultView;
@@ -406,7 +420,10 @@ export class TopicStudyPanel {
 		if (updated.status === "done" || key !== updated.id) {
 			delete this.pendingImages[key];
 			delete this.webDrafts[key];
-			if (pending.length || requestWeb) this.render();
+			if (pending.length || requestWeb) {
+				if (this.navigation.visible?.() === false) this.navigation.backgroundChanged?.();
+				else this.render();
+			}
 		}
 	}
 	private handleLiveProgress(live: TopicLiveNodeState, phaseChanged: boolean): void {
@@ -541,7 +558,7 @@ export class TopicStudyPanel {
 		picker.value = c.route; picker.disabled = c.busy; picker.onchange = () => { void this.open(c.topicId, picker.value); };
 		this.button(tools, "重新读取", "refresh", () => { void c.refresh(); }, c.busy);
 		if (this.host.openAnswerExcerptBrowser) this.button(tools, "学习回答摘录", "excerpts", () => this.host.openAnswerExcerptBrowser!(), c.busy);
-		if (c.hasDrafts) this.button(tools, "清空未发送问题", "clear-drafts", () => c.clearDrafts(), c.busy);
+		if (c.hasDrafts) this.button(tools, "清空问题、附图与联网选择", "clear-drafts", () => c.clearDrafts(), c.busy);
 		const status = this.contentEl.createDiv({ cls: "rar-study-status", attr: { role: "status", "aria-live": "polite" } });
 		if (c.busy) status.createEl("p", { text: c.generating ? "正在生成当前节点…" : "正在读取学习记录…" });
 		if (c.message) status.createEl("p", { text: c.message });
@@ -600,7 +617,7 @@ export class TopicStudyPanel {
 		const editRoute = this.navigation.editRoute;
 		if (editRoute && (s.session.plan?.modules.length || 0) > 1) this.button(bar, "查看/编辑路线", "edit-route", () => { void editRoute().catch(e => this.showError(e)); }, c.busy);
 		this.returnButton(bar);
-		if (c.hasDrafts && !this.expanded) this.button(bar, "清空未发送问题", "clear-drafts", () => c.clearDrafts(), c.busy);
+		if (c.hasDrafts && !this.expanded) this.button(bar, "清空问题、附图与联网选择", "clear-drafts", () => c.clearDrafts(), c.busy);
 		if (c.generating) this.button(bar,"取消生成","cancel",()=>c.cancel());
 		if (c.message) bar.createSpan({ text: c.message, cls: "rar-study-status", attr: { role: "status" } });
 		const showSide = layout === "side" && this.expanded && !!view.selected;
@@ -1019,7 +1036,7 @@ export class TopicStudyPanel {
 		if (live) meta.createSpan({ text: livePhaseLabels[live.phase] }).dataset.badge = "live";
 		else if (node.status !== "done") meta.createSpan({ text: statusLabels[node.status] }).dataset.badge = "status";
 		else if (mark !== "unmarked") meta.createSpan({ text: UNDERSTANDING_LABELS[mark], cls: "rar-study-map-mark" }).dataset.badge = "mark";
-		if (c.ui.drafts[node.id]?.trim()) meta.createSpan({ text: "草稿" }).dataset.badge = "draft";
+		if (c.hasDraft(node.id)) meta.createSpan({ text: "草稿" }).dataset.badge = "draft";
 		const tools = card.createDiv("rar-study-card-tools");
 		if (point.hasChildren) {
 			const fold = this.button(tools, point.hiddenCount ? `展开 (+${point.hiddenCount})` : "收起", "collapse", () => {
