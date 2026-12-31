@@ -1,5 +1,7 @@
 import * as esbuild from "esbuild";
+import { writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { footer, stampBundle } from "./scripts/build-identity.mjs";
 
 const watch = process.argv.includes("--watch");
 
@@ -19,12 +21,21 @@ const buildOptions = {
 	treeShaking: true,
 	loader: { ".md": "text" },
 	outfile: "main.js",
+	write: false,
+	plugins: [{
+		name: "reader-build-identity",
+		setup(build) {
+			build.onEnd(async result => {
+				if (result.errors.length) return;
+				const [bundle] = result.outputFiles;
+				await writeFile(bundle.path, stampBundle(build.initialOptions.absWorkingDir, bundle, watch));
+			});
+		},
+	}],
 	banner: {
 		js: "/* This file is generated from src/. Run `pnpm build`; do not edit main.js directly. */",
 	},
-	footer: {
-		js: "module.exports = module.exports.default;",
-	},
+	footer: { js: footer },
 };
 
 if (watch) {

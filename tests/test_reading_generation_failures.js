@@ -18,6 +18,9 @@ const { InlinePaperReading } = loadReading("views/inline-paper-reading.ts", {
 	obsidian, "./reading-citations": { renderReadingCitations() {} },
 });
 const paper = { kind: "article", title: "Paper", path: "paper.md", fingerprint: "a".repeat(64) };
+const { readingRecipient } = loadReading("reading/question-status.ts");
+const profile = { id: "test", name: "Mock", model: "mock", type: "openai-compatible", baseUrl: "https://example.invalid/v1" };
+const models = { profiles: () => [profile], resolve: () => profile.id };
 const evidence = { id: "text-1-0", kind: "paper", path: paper.path, label: "Intro", text: "Evidence" };
 const paperDoc = { source: paper, evidence: [evidence], catalog: "text-1-0 Intro", verify: async () => {} };
 const answer = JSON.stringify({ title: "Intro", content: "Answer [text-1-0]", evidenceIds: ["text-1-0"],
@@ -45,7 +48,7 @@ async function fixture(doc = paperDoc, completed = false, storage = memoryStorag
 
 function viewFor(f) {
 	return Object.assign(Object.create(ReadingWorkspaceView.prototype), {
-		service: f.service, sessionId: f.session.id, plugin: { getReadingEngine: () => f.engine },
+		service: f.service, sessionId: f.session.id, plugin: { getReadingEngine: () => f.engine, paperProfileId: models.resolve, getVerifiedProviderProfiles: models.profiles },
 		app: { workspace: { getLeavesOfType: () => [] } }, renderer: { unload() {} }, modeMotion: { stop() {} },
 		outcomeEvents: [], modals: [], draftTimers: [], scrollTimers: [], scrollEdits: [], localDrafts: [], renderCitations() {},
 	});
@@ -78,7 +81,7 @@ async function mountForegroundView(service, session, lifecycleTest, runningEngin
 	function element(tag) {
 		const children = [];
 		const el = Object.assign(new EventTarget(), { dataset: {}, isConnected: true, style: { setProperty() {} }, classList: { add() {}, toggle() {} },
-			setAttribute() {}, appendChild(child) { children.push(child); }, replaceChildren() { children.length = 0; }, contains: () => false,
+			setAttribute(key, value) { this[key] = value; }, appendChild(child) { children.push(child); }, replaceChildren() { children.length = 0; }, contains: () => false,
 			querySelector(selector) { return this.querySelectorAll(selector)[0] || null; },
 			querySelectorAll(selector) {
 				if (selector !== "[data-answer-id]" && selector !== ".reading-answer-content") return [];
@@ -165,7 +168,7 @@ test("foreground and background recognize the old storage rejection, including a
 	const notices = t.mock.method(obsidian, "Notice");
 	const f = await fixture(paperDoc, true);
 	const { service, buttons } = await foregroundView(f.storage, f.session);
-	const advance = buttons.find(button => button.title === "继续下一步主线");
+	const advance = buttons.find(button => button["aria-label"] === "继续下一步主线");
 	await service.dispose();
 	const [closed] = await Promise.allSettled([service.repository.transact(f.session.id, () => {})]);
 	assert.equal(closed.status, "rejected");
@@ -206,7 +209,7 @@ for (const delivery of ["foreground", "background"]) {
 		let task;
 		if (delivery === "foreground") {
 			const advance = t.mock.method(service, "advance");
-			buttons.find(button => button.title === "开始讲解 →").onclick();
+			buttons.find(button => button["aria-label"] === "带读本文").onclick();
 			task = advance.mock.calls[0].result;
 		} else {
 			const id = await service.repository.transact(session.id, draft => addReadingNode(draft, null).id);
@@ -246,8 +249,8 @@ for (const entry of ["chat start", "map start", "continue"]) {
 		await new ReadingRepository(storage).add(session);
 		const { service, buttons } = await foregroundView(storage, session);
 		const advance = t.mock.method(service, "advance");
-		const start = buttons.filter(button => button.title === "开始讲解 →");
-		const button = entry === "continue" ? buttons.find(button => button.title === "继续下一步主线")
+		const start = buttons.filter(button => button["aria-label"] === "带读本文");
+		const button = entry === "continue" ? buttons.find(button => button["aria-label"] === "继续下一步主线")
 			: start[entry === "chat start" ? 0 : 1];
 		button.onclick();
 		const unloading = service.dispose();
@@ -267,7 +270,7 @@ test("a distinct foreground error with the same text still produces one Notice",
 		service.close();
 		throw new Error(service.closeReason.message);
 	});
-	buttons.find(button => button.title === "继续下一步主线").onclick();
+	buttons.find(button => button["aria-label"] === "继续下一步主线").onclick();
 	await tick();
 	assert.equal(write.mock.callCount(), 1);
 	assert.deepEqual(notices.mock.calls.map(call => call.arguments), [[service.closeReason.message]]);
@@ -283,7 +286,7 @@ test("a real terminal disk error still produces one foreground Notice during nor
 		return write(id, text);
 	};
 	const advance = t.mock.method(service, "advance");
-	buttons.find(button => button.title === "继续下一步主线").onclick();
+	buttons.find(button => button["aria-label"] === "继续下一步主线").onclick();
 	const disposal = service.dispose();
 	await assert.rejects(advance.mock.calls[0].result, error => error.saveError === diskError);
 	await disposal;
@@ -297,7 +300,7 @@ test("a new view after re-enable can advance and reports its own foreground erro
 	const f = await fixture(paperDoc, true);
 	const old = await foregroundView(f.storage, f.session);
 	const unloading = old.service.dispose();
-	old.buttons.find(button => button.title === "继续下一步主线").onclick();
+	old.buttons.find(button => button["aria-label"] === "继续下一步主线").onclick();
 	await unloading;
 	await tick();
 	assert.equal(notices.mock.callCount(), 0);
@@ -308,7 +311,7 @@ test("a new view after re-enable can advance and reports its own foreground erro
 		const node = session.nodes.find(node => node.id === nodeId);
 		node.status = "done"; node.content = "Answer after re-enable";
 	});
-	const next = buttons.find(button => button.title === "继续下一步主线");
+	const next = buttons.find(button => button["aria-label"] === "继续下一步主线");
 	next.onclick();
 	await advance.mock.calls[0].result;
 	assert.equal(JSON.parse(await f.storage.read(f.session.id)).nodes.at(-1).content, "Answer after re-enable");
@@ -332,7 +335,7 @@ test("inline continue suppresses only its own workspace close Notice", async t =
 		} };
 	}
 	const pane = Object.assign(Object.create(InlinePaperReading.prototype), {
-		workspace: f.service, key: paper.path, profileSelect: { value: "" },
+		workspace: f.service, key: paper.path, models, profileSelect: { value: profile.id }, displayedKey: readingRecipient(profile).key,
 		reader: { options: { document: { files: { en: { revision: { digest: paper.fingerprint } } } } } },
 		turns: new Map(), guideLinks: new Map([[f.id, []]]), answerLayouts: [],
 	});
@@ -726,7 +729,8 @@ async function answerCallbackFixture(t) {
 		return new Promise((resolve, reject) => { pending.push({ target, heading, resolve, reject }); });
 	});
 	const pane = Object.assign(Object.create(InlineWithCitations.prototype), {
-		reader: { options: { signal: controller.signal, document: { files: { en: { text: evidence.text } } } } },
+		workspace: f.service, key: paper.path, models,
+		reader: { options: { signal: controller.signal, document: { files: { en: { text: evidence.text, revision: { digest: paper.fingerprint } } } } } },
 		paths: [paper.path], turns: new Map(), answerLayouts: [],
 		guideLinks: new Map([[node.id, [{ kind: "text", start: 0, label: evidence.label }]]]),
 	});

@@ -9,7 +9,19 @@ body:
   - type: input
     id: plugin-version
     attributes:
-      label: Plugin version
+      label: Plugin version and build identity
+      description: Use 复制构建标识 in plugin settings. For the 0.94.2 trial, give the version and release URL or BRAT tag. If the plugin fails to load, give the installed version and any known revision.
+    validations:
+      required: true
+  - type: dropdown
+    id: install-source
+    attributes:
+      label: Installation source
+      options:
+        - GitHub release files
+        - BRAT
+        - Local development build
+        - Other or unknown
     validations:
       required: true
   - type: input
@@ -29,6 +41,9 @@ body:
     attributes:
       label: Affected feature
       options:
+        - Installation, upgrade or reopening history
+        - Paper Library or folders
+        - Topic Study
         - Markdown or Clippings reader
         - MinerU reader
         - Annotations

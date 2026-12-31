@@ -41,7 +41,7 @@ export const SETTINGS_ENTRIES: SettingsEntry[] = [
 	{ page: "codex", category: "connections", title: "Codex CLI", keywords: "CC Switch OpenAI", options: ["配置来源", "全局默认模型", "全局默认推理强度"] },
 	{ page: "claude", category: "connections", title: "Claude Code", keywords: "CC Switch Anthropic", options: ["配置来源", "模型覆盖", "默认推理强度", "查询图片"] },
 	{ page: "opencode", category: "connections", title: "OpenCode", keywords: "CC Switch Zen", options: ["配置来源", "默认模型", "模型覆盖", "默认推理强度"] },
-	{ page: "data", category: "system", title: "历史与诊断", keywords: "数据 系统", options: ["任务历史保留数量", "旧版问答会话保留数量|知识库查询会话保留数量", "每个旧版问答会话保留消息数|每个查询会话保留消息数", "旧版问答历史|查看 导出 Markdown 旧版查询历史", "脱敏诊断", "清理本地历史|任务", "清理旧版问答历史|重置查询历史"] },
+	{ page: "data", category: "system", title: "历史与诊断", keywords: "数据 系统", options: ["构建标识|复制构建标识 插件版本 版本号 反馈 build version", "任务历史保留数量", "旧版问答会话保留数量|知识库查询会话保留数量", "每个旧版问答会话保留消息数|每个查询会话保留消息数", "旧版问答历史|查看 导出 Markdown 旧版查询历史", "脱敏诊断", "清理本地历史|任务", "清理旧版问答历史|重置查询历史"] },
 	{ page: "tasks", category: "system", title: "任务默认策略", keywords: "Agent 执行 流程", options: ["默认运行方式", "默认执行后端", "模型覆盖", "默认推理强度", "默认速度", "旧版新对话默认检索模式", "旧版新对话默认后端"] },
 	{ page: "runtime", category: "system", title: "工具链与运行环境", keywords: "本地 CLI 路径 安装", options: ["可选工具包项目目录|Toolkit", "Python 可执行文件", "Codex 可执行文件", "Claude Code 可执行文件", "OpenCode 可执行文件", "任务超时（分钟）"] },
 	{ page: "obsidian-cli", category: "system", title: "Obsidian CLI", keywords: "命令行 外部自动化 调试", options: ["Obsidian CLI 可执行文件", "当前 Vault", "最小连接测试"] },

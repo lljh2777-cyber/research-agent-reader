@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
-const Module = require("node:module");
+const loadInstalledPlugin = require("./installed-plugin.cjs");
 const os = require("node:os");
 const path = require("node:path");
 const { test } = require("node:test");
@@ -65,24 +65,7 @@ function install(name) {
 	const directory = path.join(root, relative);
 	fs.mkdirSync(directory, { recursive: true });
 	for (const asset of assets) fs.copyFileSync(path.join(repo, asset), path.join(directory, asset), fs.constants.COPYFILE_EXCL);
-	class FileSystemAdapter { getBasePath() { return root; } }
-	class Base {}
-	const obsidian = {
-		Plugin: Base, Component: Base, ItemView: Base, Modal: Base, PluginSettingTab: Base,
-		TFile: class {}, FileSystemAdapter, normalizePath: value => value, parseYaml: JSON.parse,
-	};
-	const entry = path.join(directory, "main.js"), installed = new Module(entry, module);
-	installed.require = id => {
-		if (id === "obsidian") return obsidian;
-		if (id === "electron") return {};
-		if (Module.isBuiltin(id) || ["@codemirror/state", "@codemirror/view"].includes(id)) return require(id);
-		throw Error("Undeclared runtime dependency: " + id);
-	};
-	installed.load(entry);
-	const plugin = new installed.exports();
-	plugin.manifest = { ...JSON.parse(fs.readFileSync(path.join(directory, "manifest.json"), "utf8")), dir: relative };
-	plugin.app = { vault: { adapter: new FileSystemAdapter(), configDir, getMarkdownFiles: () => [] }, metadataCache: { resolvedLinks: {} } };
-	return { root, plugin, directory, TFile: obsidian.TFile };
+	return loadInstalledPlugin(root, configDir);
 }
 
 test("the installed bundle opens an empty library and uses the active Obsidian configuration directory", async () => {

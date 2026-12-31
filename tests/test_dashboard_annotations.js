@@ -112,7 +112,7 @@ const readerSource = source("src/views/mineru-reader.ts");
 assert.match(readerSource, /agent-dashboard-mineru-annotate-button/);
 assert.match(readerSource, /openSelectionAnnotation/);
 assert.doesNotMatch(readerSource, /setupAnnotationChip/);
-assert.match(pluginSource, /\tasync openSelectionAnnotation\(\): Promise<void> \{/);
+assert.match(pluginSource, /\tasync openSelectionAnnotation\(explanation = false\): Promise<void> \{/);
 assert.doesNotMatch(pluginSource, /\tprivate async openSelectionAnnotation/);
 assert.match(pluginSource, /showAnnotationChip/);
 assert.match(pluginSource, /editorSelectionRect/);

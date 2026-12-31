@@ -350,6 +350,7 @@ interface VaultImageReference {
 }
 
 declare const RAR_DEVELOPMENT: boolean;
+declare const RAR_BUILD_ID: string;
 
 export default class AgentDashboardPlugin extends Plugin {
 	settings: DashboardSettings = { ...DEFAULT_SETTINGS };
@@ -1941,13 +1942,17 @@ export default class AgentDashboardPlugin extends Plugin {
 		await this.cleanupQueryAnswerFiles([], removedIds);
 	}
 
+	getBuildIdentity(): string {
+		return typeof RAR_BUILD_ID === "string" ? RAR_BUILD_ID : `Research Agent Reader ${this.manifest?.version || "未知版本"} · 未标记构建`;
+	}
+
 	buildDiagnosticsSummary(): string {
 		const describe = (label: string, kind: "codex" | "claude" | "opencode" | "mineru" | "obsidian", executable: string) => {
 			const detection = describeCliExecutable(kind, executable);
 			return `${label}: ${detection.found ? "可用" : "不可用"} · ${detection.sourceLabel}`;
 		};
 		return [
-			`Research Agent Reader ${this.manifest.version}`,
+			this.getBuildIdentity(),
 			`平台: ${process.platform} ${process.arch}`,
 			`工具包根目录: ${this.settings.toolkitRoot && fs.existsSync(this.settings.toolkitRoot) ? "可用" : "不可用"}`,
 			describe("Codex CLI", "codex", this.settings.codexExecutable),

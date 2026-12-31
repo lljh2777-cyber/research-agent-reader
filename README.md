@@ -4,11 +4,15 @@ English | [简体中文](README.zh-CN.md)
 
 Research Agent Reader is a desktop Obsidian plugin for evidence-first academic reading and personal knowledge building: organize papers, read across Markdown and PDF layouts, capture non-destructive annotations and excerpts, and synthesize notes with optional AI assistance.
 
-> **Current release:** `0.94.2` (limited desktop trial; not yet listed in the Obsidian Community Plugins directory).
-> Download assets from [GitHub Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2), or see the [0.94.2 release notes](docs/releases/0.94.2.md), [CHANGELOG](CHANGELOG.md), and [Development Roadmap](docs/development-roadmap.md).
-> The current user interface is primarily Simplified Chinese; English localization is planned before the first stable community release.
+## Desktop trial available for download
+
+Download the three [0.94.2 release files](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2) and follow [Installation](#installation). This limited desktop trial focuses on reopening a paper and resuming its reading thread. See the [0.94.2 release notes](docs/releases/0.94.2.md) for the tested scope and known issues. The plugin is not yet in the Obsidian Community Plugins directory.
+
+The interface is primarily Simplified Chinese. English localization is planned before the first stable community release.
 
 ## Core Capabilities
+
+**Development build.** The feature guide, quick start and vault layout below describe the working branch. The 13-week reading heatmap, cross-topic review, indexed topic history, multi-paper comparison and custom paper and note folders require a [development install](#development-install). The manifest version can still be `0.94.2`. See the [changelog](CHANGELOG.md) and [roadmap](docs/development-roadmap.md).
 
 - **Workbench & Reading Activity**: Resume your last paper and reading position from a single **Continue Reading** card, track focus time on a 13-week local reading heatmap, and jump directly to the Paper Library, Topic Study, or pending tasks.
 - **Paper Library & Intake**: Maintain one record per paper—from metadata-only entries (DOI, PMID, PMCID, or supported publisher URLs) to local PDFs, PMC/Unpaywall full text, JATS XML, MinerU packages, and Paper Clipper folders. Track manual reading states, primary notes, and linked code repositories.
@@ -18,10 +22,10 @@ Research Agent Reader is a desktop Obsidian plugin for evidence-first academic r
 
 ## Quick Start
 
-1. **Install and enable** the plugin in Obsidian Desktop (`1.11.4+`) following [Installation](#installation).
+1. Follow [Installation](#installation) to enable your chosen build in Obsidian Desktop (`1.11.4+`). Check the installation source before looking for development features.
 2. In **Paper Library**, choose **Add paper** and enter a DOI, PMID, PMCID, supported link, absolute path to a local PDF, or title. You can register a title manually. Identifier lookup requires a network connection.
 3. Open a paper in **Paper Library**. The first visit defaults to a single pane. Later visits resume your last layout when available. You can also open a Markdown or PDF file directly. Right-click and choose **Select reading mode…** to pair files or view the current Markdown alongside its figures and captions.
-4. **Annotate or excerpt** by selecting text. Reading, local highlights, and personal notes work fully offline without any AI account. To enable AI explanations or Topic Study, configure a Direct API profile or local CLI backend in **Settings → Research Agent Reader** ([Settings Guide](docs/settings.md)).
+4. Select text to highlight it or write a note. Reading and local annotations work offline without an AI account. For AI explanations and Topic Study, configure a Direct API profile in **Settings → Research Agent Reader**. A local CLI can also provide standalone text explanations ([Settings Guide](docs/settings.md)).
 
 ## Vault Layout
 
@@ -91,7 +95,7 @@ For the simplified product architecture and interaction conventions, see [Reader
 
 ## Installation
 
-### Release install
+### Release install (0.94.2 limited desktop trial)
 
 1. Download `main.js`, `manifest.json`, and `styles.css` from [Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2).
 2. Place all three files into `<vault>/.obsidian/plugins/research-agent-reader/`. If you use a custom Obsidian configuration folder, substitute its name for `.obsidian`.
@@ -99,7 +103,7 @@ For the simplified product architecture and interaction conventions, see [Reader
 
 ### Beta install (BRAT)
 
-Install the **BRAT** community plugin, add `https://github.com/lljh2777-cyber/research-agent-reader`, and select the latest release. Release tags match `manifest.json` verbatim without a `v` prefix.
+Install the **BRAT** community plugin, add `https://github.com/lljh2777-cyber/research-agent-reader`, and select a published release. BRAT follows releases and does not install the working branch. Release tags match `manifest.json` verbatim without a `v` prefix.
 
 ### Development install
 
@@ -109,7 +113,11 @@ pnpm typecheck
 pnpm build
 ```
 
-Copy `main.js`, `manifest.json`, and `styles.css` into `<vault>/.obsidian/plugins/research-agent-reader/`, then enable the plugin in Obsidian.
+Copy only `main.js`, `manifest.json`, and `styles.css` into `<test-vault>/.obsidian/plugins/research-agent-reader/` and enable the plugin in a separate test vault.
+
+### Reporting a problem
+
+Include your installation source and build identity. In **Settings → Research Agent Reader**, search for `构建标识` and choose `复制构建标识`. This copies the version, build type, Git revision when available and bundle fingerprint. For the published `0.94.2` files, which predate this control, give the version and release URL or BRAT tag. Omit private files, paths and credentials.
 
 ## Privacy, Permissions & Trust Boundaries
 
@@ -139,6 +147,7 @@ pnpm verify:public
 ```
 
 - `main.js` is a generated build artifact and is excluded from version control.
+- Register new test entry points in [tests/test-manifest.cjs](tests/test-manifest.cjs). Run `pnpm test:manifest` to find unlisted, missing or duplicate entries. `pnpm test:offline` runs the in-memory suite. `pnpm test` also runs disk, process and loopback tests. Host, live service, paid, benchmark, upgrade and specialized disk checks have separate requirements in the manifest and [release checklist](docs/release-checklist.md).
 - To include private MinerU regression fixtures locally, set `$env:AGENT_DASHBOARD_FIXTURE_WORKSPACE = "D:\path\to\research-workspace"` before running `pnpm test`.
 - For Obsidian CLI diagnostics, set `OBSIDIAN_VAULT_NAME` (and optionally `OBSIDIAN_CLI_PATH`) and run `pnpm obsidian:qa`.
 - To generate a disposable test vault with the built plugin and public fixtures, run `pnpm test-vault:prepare` (see [Public Release Checklist](docs/release-checklist.md)).

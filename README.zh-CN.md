@@ -4,11 +4,15 @@
 
 Research Agent Reader 是一款桌面端 Obsidian 插件，面向以原文证据为基础的科研文献阅读与个人知识沉淀：整理文献、在多种 Markdown 与 PDF 布局中阅读、以不改写原文的方式做批注与摘录，并按需借助 AI 完成理解与笔记整理。
 
-> **当前版本：** `0.94.2`（桌面端受限试用，尚未上架 Obsidian 社区插件目录）。
-> 安装文件见 [GitHub Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2)，详细变更见 [0.94.2 发布说明](docs/releases/0.94.2.md)、[CHANGELOG](CHANGELOG.md) 与 [开发路线](docs/development-roadmap.md)。
-> 当前界面以简体中文为主，计划在首个稳定社区版之前补齐英文界面。
+## 可下载的桌面试用版
+
+下载 [0.94.2 的三个安装文件](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2)，按[安装说明](#安装方式)启用。这是桌面端受限试用版，重点验证了重开论文后恢复正文与阅读分支。验收范围与已知问题见 [0.94.2 发布说明](docs/releases/0.94.2.md)。插件尚未上架 Obsidian 社区插件目录。
+
+当前界面以简体中文为主，计划在首个稳定社区版之前补齐英文界面。
 
 ## 核心能力
+
+**以下功能说明、快速上手与目录示例以开发版为准。** 近 13 周阅读热力图、跨主题复习、主题历史索引、多文献比较、自定义文献和笔记目录需要[从源码构建安装](#源码构建安装)。开发版的插件版本号也可能显示为 `0.94.2`。详见[变更记录](CHANGELOG.md)与[开发路线](docs/development-roadmap.md)。
 
 - **工作台与阅读习惯**：首页通过「继续阅读」卡直接恢复上次文献与阅读位置；近 13 周本地「阅读时间」热力图记录专注时长，并汇总文献库、主题学习与待处理入口。
 - **文献库与入库**：一篇论文对应一条记录，兼容仅书目登记（DOI / PMID / PMCID / 支持的期刊链接）、本地 PDF、PMC / Unpaywall 全文获取、JATS XML、MinerU 原文包以及 Paper Clipper 剪藏目录；支持人工阅读状态、主要笔记与关联代码仓库。
@@ -18,10 +22,10 @@ Research Agent Reader 是一款桌面端 Obsidian 插件，面向以原文证据
 
 ## 快速上手
 
-1. **安装并启用**：在 Obsidian 桌面端（`1.11.4+`）按 [安装说明](#安装方式) 放入插件文件并启用。
+1. 在 Obsidian 桌面端（`1.11.4+`）按[安装说明](#安装方式)启用插件。使用开发功能前先确认安装来源。
 2. 在「文献库」选择「添加文献」，输入 DOI、PMID、PMCID、支持的链接、本地 PDF 绝对路径或论文标题。标题可手工登记，标识查询需联网。
 3. 从文献库打开文献，首次默认单栏，之后优先恢复上次的阅读方式。也可直接打开库内 Markdown 或 PDF。右键「选择阅读方式…」可配对另一份文件，或直接查看当前 Markdown 的正文、配图和图注。
-4. **批注与摘录**：划选任意文字即可上色摘录或添加个人批注。阅读、文献管理与本地批注均**无需 AI 账号**即可离线使用；如需启用 AI 解释或主题学习，可在 **设置 → Research Agent Reader** 中配置 Direct API 或本机 CLI 后端（详见 [设置说明](docs/settings.md)）。
+4. 划选文字即可上色摘录或添加个人批注。阅读和本地批注可离线使用，无需 AI 账号。AI 解释和主题学习可在 **设置 → Research Agent Reader** 配置 Direct API。独立文字解释也可使用本机 CLI，详见[设置说明](docs/settings.md)。
 
 ## 知识库目录组织
 
@@ -91,7 +95,7 @@ papers/<citekey>/
 
 ## 安装方式
 
-### Release 安装
+### Release 安装（0.94.2 桌面端受限试用版）
 
 1. 从 [Release 0.94.2](https://github.com/lljh2777-cyber/research-agent-reader/releases/tag/0.94.2) 下载 `main.js`、`manifest.json`、`styles.css`。
 2. 将三个文件放入 `<vault>/.obsidian/plugins/research-agent-reader/`。如已在 Obsidian 中自定义配置目录，请将 `.obsidian` 换成实际目录名。
@@ -99,7 +103,7 @@ papers/<citekey>/
 
 ### Beta 安装（BRAT）
 
-安装社区插件 **BRAT**，添加仓库 `https://github.com/lljh2777-cyber/research-agent-reader` 并选择最新版本。Release 标签与 `manifest.json` 版本号严格一致（不带 `v` 前缀）。
+安装社区插件 **BRAT**，添加仓库 `https://github.com/lljh2777-cyber/research-agent-reader` 并选择已发布版本。BRAT 跟随发布标签，不会安装开发分支的源码。Release 标签与 `manifest.json` 版本号严格一致（不带 `v` 前缀）。
 
 ### 源码构建安装
 
@@ -109,7 +113,11 @@ pnpm typecheck
 pnpm build
 ```
 
-将生成的 `main.js`、`manifest.json`、`styles.css` 复制到 `<vault>/.obsidian/plugins/research-agent-reader/` 后在 Obsidian 中启用。
+只将 `main.js`、`manifest.json`、`styles.css` 复制到独立测试库的 `<测试库>/.obsidian/plugins/research-agent-reader/`，然后在 Obsidian 中启用。
+
+### 反馈问题
+
+请附上安装来源和构建标识。在 **设置 → Research Agent Reader** 中搜索「构建标识」，点击「复制构建标识」即可获得版本、构建类型、可用的 Git 提交号与构建指纹。已发布的 `0.94.2` 没有此按钮，请填写版本号和下载链接或 BRAT 标签。请勿附上私人文件、本机路径或凭据。
 
 ## 隐私、权限与信任边界
 
@@ -139,6 +147,7 @@ pnpm verify:public
 ```
 
 - `main.js` 为构建产物，不纳入版本控制。
+- 新测试入口登记在 [tests/test-manifest.cjs](tests/test-manifest.cjs)。`pnpm test:manifest` 检查漏登、失效和重复项。`pnpm test:offline` 运行内存测试，`pnpm test` 还会运行实盘、进程和本机回环测试。宿主、联网、可能收费、长基准、升级与专项实盘测试单列，运行条件见清单及[发布检查说明](docs/release-checklist.md)。
 - 如需在本地启用私有 MinerU 回归样本，可在运行 `pnpm test` 前设置 `$env:AGENT_DASHBOARD_FIXTURE_WORKSPACE = "D:\path\to\research-workspace"`。
 - 运行 Obsidian CLI 诊断前请设置 `OBSIDIAN_VAULT_NAME`（可选 `OBSIDIAN_CLI_PATH`），随后执行 `pnpm obsidian:qa`。
 - 执行 `pnpm test-vault:prepare` 可生成包含当前构建插件与公开测试样本的临时验证库（详见 [公开发布检查清单](docs/release-checklist.md)）。

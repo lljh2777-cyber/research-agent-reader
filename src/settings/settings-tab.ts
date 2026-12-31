@@ -104,6 +104,7 @@ interface SettingsPluginHost extends PluginHost {
 	getTopicModels(): TopicModelOption[];
 	getTopicDefaultProfileId(): string;
 	setTopicDefaultProfileId(id: string): Promise<void>;
+	getBuildIdentity(): string;
 	buildDiagnosticsSummary(): string;
 }
 
@@ -1173,6 +1174,16 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			true,
 		);
 
+		const identity = this.plugin.getBuildIdentity();
+		new Setting(containerEl)
+			.setName("构建标识")
+			.setDesc(identity)
+			.addButton(button => button.setButtonText("复制构建标识").onClick(async () => {
+				try {
+					await navigator.clipboard.writeText(identity);
+					new Notice("构建标识已复制，可附在问题反馈中。");
+				} catch { new Notice("无法写入剪贴板，请手动复制构建标识。"); }
+			}));
 		new Setting(containerEl)
 			.setName("任务历史保留数量")
 			.setDesc("选择 5–100 条；缩减数量会安全回收超出的已结束任务输出，正在运行的任务会保留。")

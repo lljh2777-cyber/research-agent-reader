@@ -29,6 +29,30 @@ assert.match(gitignore, /^data\.json$/m);
 const releaseWorkflow = read(".github/workflows/release.yml");
 assert.match(releaseWorkflow, /main\.js manifest\.json styles\.css/);
 assert.match(releaseWorkflow, /Tag must equal manifest version/);
+assert.match(releaseWorkflow, /gh release download [\d.]+ .*--pattern main\.js --pattern manifest\.json --pattern styles\.css/);
+assert.match(releaseWorkflow, /pnpm test:upgrade [^\n]+[\s\S]*gh release create/);
+
+// The public download can lag the candidate's manifest. Both guides should
+// identify the same tested release and explain how to report a local build.
+const downloads = new Set();
+for (const file of ["README.md", "README.zh-CN.md"]) {
+	const guide = read(file);
+	const tags = [...guide.matchAll(/https:\/\/github\.com\/lljh2777-cyber\/research-agent-reader\/releases\/tag\/(\d+\.\d+\.\d+)\)/g)];
+	assert.ok(tags.length, file + " needs a tagged download");
+	for (const [, tag] of tags) {
+		downloads.add(tag);
+		const notes = "docs/releases/" + tag + ".md";
+		assert.ok(guide.includes("(" + notes + ")") && fs.existsSync(path.join(root, notes)), file + " needs release notes");
+	}
+	assert.match(guide, /复制构建标识/);
+}
+assert.equal(downloads.size, 1, "Both guides must agree on the public download");
+const issue = read(".github/ISSUE_TEMPLATE/bug-report.yml");
+for (const field of ["plugin-version", "install-source"]) {
+	const section = issue.split("\n  - type: ").find(block => block.includes("id: " + field + "\n"));
+	assert.match(section ?? "", /required: true/);
+}
+assert.match(issue, /复制构建标识/);
 
 // Exercise the release gate with a generated asset outside the Git file list
 // and a non-ASCII filename in the Git list. All markers are synthetic fixtures.

@@ -15,6 +15,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -26,6 +28,12 @@ jobs:
       - run: pnpm verify:public
       - name: Verify tag matches manifest
         run: node -e "const m=require('./manifest.json'); if (m.version !== process.env.GITHUB_REF_NAME) { throw new Error('Tag must equal manifest version'); }"
+      - name: Download the public desktop trial
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download 0.94.2 --repo lljh2777-cyber/research-agent-reader --dir "$RUNNER_TEMP/trial-0.94.2" --pattern main.js --pattern manifest.json --pattern styles.css
+      - name: Verify fresh installs and upgrade from the pinned trial
+        run: pnpm test:upgrade "$RUNNER_TEMP/trial-0.94.2"
       - name: Generate artifact attestation
         uses: actions/attest@v4
         with:

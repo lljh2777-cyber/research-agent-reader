@@ -13,7 +13,8 @@ function fixture(){
   createFolder:async p=>{if(files.has(p))throw Error("exists");files.set(p,{file:{path:p}});},
   create:async(p,text)=>{if(files.has(p))throw Error("exists");const file=new TFile(p);files.set(p,{file,text});writes.push(p);return file;},
   process:async(f,fn)=>{files.get(f.path).text=fn(files.get(f.path).text);writes.push(f.path);}}};
- const service=new AnnotationService(app,new Proxy({},{get(){throw Error("Model configuration must not be accessed");}}));
+ const allowRead=(name,value)=>new Proxy({},{get(_,key){if(key===name)return value;throw Error("Model configuration must not be accessed");}});
+ const service=new AnnotationService(app,allowRead("settings",allowRead("libraryDirectories",{papers:"papers"})));
  const selection=(text="repeated sentence",start=body.indexOf(text))=>({sourcePath:source,selectedText:text,section:"untrusted heading",context:"untrusted context",sourceStart:start,sourceEnd:start+text.length,prefix:body.slice(Math.max(0,start-80),start),suffix:body.slice(start+text.length,start+text.length+80),isTableCell:false,anchorRect:{},sourceRevision:excerptRevision(body)});
  const storage={read:async p=>{const text=files.get(p)?.text;return text===undefined?null:Buffer.from(text);},list:async p=>{
   const entries=new Map();for(const key of files.keys()){if(!key.startsWith(p+"/"))continue;const relative=key.slice(p.length+1),name=relative.split("/")[0];entries.set(name,{name,directory:relative.includes("/")||files.get(key).text===undefined});}return [...entries.values()];}};
