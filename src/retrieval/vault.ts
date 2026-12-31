@@ -4,6 +4,35 @@ import { contentHash, knowledgeCategory } from "./chunks";
 import type { DocumentScope, KnowledgeDocument } from "./types";
 import { noteDirectory } from "../runtime/library-directories";
 import { isLearningRecord } from "../learning/record-source";
+import { conflictingNoteIdentifiers, noteIdentifiers } from "../papers/note-identity";
+import type { ReadingSource } from "../reading/types";
+
+/** Resolve from source metadata before reading bodies. An empty scope must never become a vault search. */
+export function currentPaperScope(app: App, question: string, source: ReadingSource): string[] | undefined {
+	if (!/本文|本篇|这篇|该文|本研究|这项研究|作者|\b(?:this (?:paper|study|article)|the authors?)\b/i.test(question)) return;
+	// Comparing groups within a paper does not authorize a cross-paper search.
+	const crossPaper = /跨(?:论文|文献|研究)|(?:其他|其它|另(?:一?[篇项])?|多篇|两篇)(?:论文|文献|研究)|\b(?:other|another) (?:papers?|studies|study|articles?)\b/i;
+	const comparison = /(?:比较|对比)(?:一下)?(?:本文|这篇论文|本研究)(?:与|和)|(?:本文|这篇论文|本研究)(?:与|和).*(?:相比|对比|比较)|\bcompare this (?:paper|study|article) (?:to|with)\b/i;
+	if (crossPaper.test(question) || comparison.test(question)) return;
+	const root = noteDirectory(app), manifest = source.structured?.manifest;
+	const key = manifest?.citekey || source.path.replace(/\\/g, "/").match(/(?:^|\/)papers\/([^/]+)\/article\.md$/)?.[1];
+	const title = source.title.trim().toLowerCase();
+	const byId: string[] = [], byKey: string[] = [], byTitle: string[] = [];
+	for (const file of app.vault.getMarkdownFiles()) {
+		if (knowledgeCategory(file.path, root) !== "sources") continue;
+		const metadata = app.metadataCache.getFileCache(file)?.frontmatter || {};
+		if (isLearningRecord(file.path, metadata.type)) continue;
+		if (manifest) {
+			if (conflictingNoteIdentifiers(manifest.identity, metadata)) continue;
+			const ids = noteIdentifiers(metadata);
+			if ((["doi", "pmid", "pmcid"] as const).some(id => ids[id] && ids[id] === manifest.identity.identifiers[id])) byId.push(file.path);
+		}
+		if (key && (file.path === "wiki/sources/" + key + ".md" || file.path === root + "/sources/" + key + ".md")) byKey.push(file.path);
+		if (!manifest && title && String(metadata.title || file.basename).trim().toLowerCase() === title) byTitle.push(file.path);
+	}
+	const matches = byId.length ? byId : byKey.length ? byKey : byTitle;
+	return matches.length === 1 ? matches : [];
+}
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value : value ? [value] : []).map(String);
 export async function readKnowledgeDocuments(app: App, signal?: AbortSignal, scope?: DocumentScope): Promise<KnowledgeDocument[]> {

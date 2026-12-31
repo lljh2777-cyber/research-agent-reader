@@ -17,13 +17,14 @@ export function topicFileResolver(app: App, papers: LibraryPaper[]) {
 		if (kind === "note") notes.add(id);
 		if (source && sources.get(source.path)?.verification.state !== "verified") sources.set(source.path, source);
 	}
-	return (path: string, raw?: string): { kind: FileKind; mineru?: boolean } | undefined => {
+	return (path: string, raw?: string): { kind: FileKind; mineru?: boolean; pdfFingerprint?: string } | undefined => {
 		if (isAnnotationFile(app, path) || isLearningRecord(path)) return;
 		const source = sources.get(path);
 		if (source) {
 			const mineru = source.format === "mineru";
 			if (source.verification.state !== "verified" && !(mineru && source.verification.state === "unverified")) return;
 			if (source.format === "unknown") return;
+			if (source.format === "pdf" && source.verification.state === "verified") return { kind: "论文原文", pdfFingerprint: source.verification.fingerprint };
 			return { kind: isTranslationPath(path) ? "中文译文" : "论文原文", mineru };
 		}
 		// A broken package manifest is registered at the folder and covers its article and PDF.

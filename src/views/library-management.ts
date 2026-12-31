@@ -35,9 +35,16 @@ export class LibraryManagementModal extends Modal {
 		scan.onclick = async () => {
 			scan.disabled = true; results.empty();
 			try {
-				const dirs = read(), moves = previewLibraryMoves(this.app, dirs);
+				const blocked: string[] = [];
+				const dirs = read(), moves = previewLibraryMoves(this.app, dirs, blocked);
 				const issues = await libraryDiagnostics(this.app, dirs);
 				status.setText("可选移动 " + moves.length + " 项，重复或断链 " + issues.length + " 项。");
+				if (blocked.length) {
+					const details = results.createEl("details");
+					details.createEl("summary", { text: `有 ${blocked.length} 条批注保护提示，查看保留原位的原因` });
+					details.open = blocked.length === 1;
+					for (const reason of blocked) details.createEl("p", { text: reason });
+				}
 				for (const issue of issues) results.createEl("p", { text: issue });
 				const chosen = new Set<typeof moves[number]>();
 				for (const item of moves) {

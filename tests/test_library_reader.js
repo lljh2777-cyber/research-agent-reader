@@ -157,7 +157,14 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 		assert.equal(libraryRowContext(paper), "中文 MD · 英文 MD · PDF");
 		assert.equal(filterLibrary(result.papers, "", "metadata").length, 0);
 		assert.ok(paper.objects.some(o => o.id === "笔记/sources/example.md"));
+		const { topicPdfSources } = loadReading("topic-learning/library-pdfs.ts");
+		const pending = await readPaperLibrary(readonly(local), readonly(records), { ...opts, maxBytes: 4 * 1024 * 1024 });
+		const fromRecord = () => topicPdfSources(pending, { mode: "selected", papers: ["record:" + paperId] }, () => readonly(local), new AbortController().signal);
+		const linked = data => find(data, paperId).objects.some(item => item.id === "Attachments/original.pdf");
+		assert.equal(linked(pending), false);
+		assert.equal(linked(await fromRecord()), true);
 		put(local, "Attachments/original.pdf", "%PDF-1.4\nReplaced\n%%EOF");
+		assert.equal(linked(await fromRecord()), false, "a deferred claim cannot attach changed bytes to this record");
 		const changed = await inspect();
 		assert.ok(changed.readIssues.some(issue => issue.path === "Attachments/original.pdf"));
 		assert.ok(!changed.papers.find(row => row.paperId === paperId).objects.some(item => item.id === "Attachments/original.pdf"));
@@ -245,6 +252,57 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 		put(ps, "reading-sessions/" + old.id + ".json", old); const before = snapshot(ps);
 		const result = await readPaperLibrary(readonly(st), readonly(ps), options); assert.equal(snapshot(ps), before);
 		assert.equal(result.papers[0].objects[0].reading.explanation.generated, 0); assert.equal(JSON.parse(ps.files.values().next().value).nodes[0].status, "running");
+	});
+	await check("large PDF shelves stay browsable and verify late selections without reading unrelated PDFs", async () => {
+		const { libraryNavigation } = loadReading("library/browser.ts");
+		const pdf = Buffer.alloc(8 * 1024 * 1024);
+		pdf.write("%PDF-1.4\n"); pdf.write("%%EOF", pdf.length - 5);
+		const names = Array.from({ length: 100 }, (_, i) => "paper-" + String(i).padStart(3, "0") + ".pdf");
+		const reads = [];
+		let count = 31, changed = false, corrupt = false;
+		const shelf = {
+			async list(dir) { return dir === "Shelf" ? names.slice(0, count).map(name => ({ name, directory: false })) : []; },
+			async read(name, limit) {
+				reads.push(name);
+				assert.ok(name.startsWith("Shelf/") && limit >= pdf.length);
+				return corrupt ? Buffer.from("invalid") : changed ? Buffer.from("%PDF-1.4\nReplacement\n%%EOF") : pdf;
+			}
+		};
+		const scan = (verifyPdfPath, signal) => readPaperLibrary(shelf, readonly(f.storage()), { ...options, paperDirectory: "Shelf", verifyPdfPath, signal });
+		for (count of [31, 33, 100]) {
+			reads.length = 0;
+			const result = await scan(), last = "Shelf/" + names[count - 1];
+			assert.equal(result.papers.length, count);
+			assert.ok(reads.length < 10 && result.stats.bytesRead === reads.length * pdf.length);
+			const pending = find(result, last).objects[0];
+			assert.equal(pending.source.verification.state, "unverified");
+			assert.equal(pending.capabilities.openOriginal.available, false);
+			assert.throws(() => libraryNavigation(pending, result), /核验/);
+		}
+		const last = "Shelf/" + names[99];
+		const { topicPdfSources } = loadReading("topic-learning/library-pdfs.ts");
+		const deferred = await scan();
+		const resolve = () => topicPdfSources(deferred, { mode: "selected", papers: ["source:" + last] }, () => shelf, new AbortController().signal);
+		reads.length = 0;
+		const scoped = await resolve();
+		assert.deepEqual(reads, [last]);
+		assert.equal(scoped.stats.filesRead, deferred.stats.filesRead + 1);
+		assert.equal(find(scoped, last).objects[0].source.verification.state, "verified");
+		assert.equal(find(deferred, last).objects[0].source.verification.state, "unverified");
+		reads.length = 0;
+		const fresh = await scan(last), target = find(fresh, last).objects[0];
+		assert.deepEqual(reads, [last]);
+		assert.equal(libraryNavigation(target, fresh).path, last);
+		changed = true;
+		const replaced = await scan(last);
+		assert.throws(() => libraryNavigation(target, replaced), /版本已变化/);
+		corrupt = true;
+		await assert.rejects(resolve(), /无法核验/);
+		const invalid = await scan(last);
+		assert.ok(invalid.readIssues.some(issue => issue.path === last));
+		assert.ok(find(invalid, "Shelf/" + names[0]));
+		const controller = new AbortController(); controller.abort();
+		await assert.rejects(scan(last, controller.signal), /abort/i);
 	});
 	await check("cancellation and byte budgets fail visibly without mutating any storage", async () => {
 		const controller = new AbortController(); controller.abort(); await assert.rejects(readPaperLibrary(v, p, { ...options, signal: controller.signal }), /abort/i);

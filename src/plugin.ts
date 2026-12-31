@@ -22,6 +22,7 @@ import { createHash } from "node:crypto";
 import { hostname } from "node:os";
 import { AcquisitionService } from "./fulltext/service";
 import { readPaperLibrary } from "./library/reader";
+import { topicPdfSources } from "./topic-learning/library-pdfs";
 import { libraryNavigation } from "./library/browser";
 import type { LibraryObjectSummary } from "./library/types";
 import { PaperLibraryView, PAPER_LIBRARY_VIEW_TYPE } from "./views/paper-library";
@@ -273,7 +274,7 @@ import { LexicalVaultRetriever } from "./query/lexical-retrieval";
 import { KnowledgeRetrievalService } from "./retrieval/service";
 import { BgeModels } from "./retrieval/models";
 import { FileVectorStorage } from "./retrieval/store";
-import { readKnowledgeDocuments } from "./retrieval/vault";
+import { currentPaperScope, readKnowledgeDocuments } from "./retrieval/vault";
 import { knowledgeTrace } from "./retrieval/trace";
 import { KNOWLEDGE_FOLDERS, type SearchOptions } from "./retrieval/types";
 import type {
@@ -2881,14 +2882,15 @@ export default class AgentDashboardPlugin extends Plugin {
 		await this.activateReadingWorkspace({ sessionId: id });
 		if (created) await workspace.advance(id);
 	}
-	async inspectPaperLibrary(signal?: AbortSignal, verifyMineruPath?: string) {
+	async inspectPaperLibrary(signal?: AbortSignal, verifyPath?: string) {
 		const result = await readPaperLibrary(new FileSourceStorage(this.getActiveVaultRoot()), new FileSourceStorage(this.readingPluginDirectory()), {
 			clipper: clipperDirectory(this.app),
 			paperDirectory: this.settings.libraryDirectories?.papers,
 			noteDirectory: this.settings.libraryDirectories?.notes,
 			articleAnnotationPaths: this.app.vault.getMarkdownFiles().map(file => file.path).filter(isArticleAnnotationPath),
 			vaultRoot: this.getActiveVaultRoot(), parseYaml, signal,
-			...(verifyMineruPath !== undefined ? { verifyMineruPath, verifyMineru: libraryMineruVerifier(this.app, signal) } : {}),
+			...(verifyPath && /\.pdf$/i.test(verifyPath) ? { verifyPdfPath: verifyPath }
+				: verifyPath !== undefined ? { verifyMineruPath: verifyPath, verifyMineru: libraryMineruVerifier(this.app, signal) } : {}),
 		});
 		signal?.throwIfAborted();
 		try {
@@ -2960,7 +2962,8 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 	async processLibrarySource(item: LibraryObjectSummary, signal: AbortSignal): Promise<void> {
 		const expected = structuredClone(item); signal.throwIfAborted();
-		const fresh = await this.inspectPaperLibrary(signal); libraryNavigation(expected, fresh); signal.throwIfAborted();
+		const fresh = await this.inspectPaperLibrary(signal, expected.source?.format === "pdf" ? expected.source.path : undefined);
+		libraryNavigation(expected, fresh); signal.throwIfAborted();
 		const source = expected.source;
 		if (!source?.packageKey || !source.manifestDigest) throw new Error("此原文没有可处理的来源凭据");
 		const loaded = await loadSourcePackage(this.getSourceCatalog().storage, source.packageKey); signal.throwIfAborted();
@@ -2970,7 +2973,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		await openSavedPdfIntake(this, { packageKey: m.packageKey, manifestDigest: m.digest, paperId: m.paperId, sha256: m.files[0].sha256, byteLength: m.files[0].byteLength }, undefined, signal);
 	}
 	private async openIntakeSource(source: MetadataSource, signal: AbortSignal): Promise<void> {
-		signal.throwIfAborted(); const scan = await this.inspectPaperLibrary(signal);
+		signal.throwIfAborted(); const scan = await this.inspectPaperLibrary(signal, /\.pdf$/i.test(source.path) ? source.path : undefined);
 		const item = scan.papers.find(p => p.paperId === source.paperId)?.objects.find(o => o.kind === "source" && o.source?.path === source.path);
 		if (!item) throw new Error("原文关联已变化，请重新查询");
 		const loaded = await loadSourcePackage(this.getSourceCatalog().storage, source.packageKey); signal.throwIfAborted();
@@ -3088,7 +3091,10 @@ export default class AgentDashboardPlugin extends Plugin {
 	private async topicLibrary(scope: TopicMaterials, signal: AbortSignal) {
 		signal.throwIfAborted();
 		const paths = scope.papers.map(parseTopicFileRef);
-		if (scope.mode !== "selected" || paths.some(path => !path)) return this.inspectPaperLibrary(signal);
+		if (scope.mode !== "selected" || paths.some(path => !path)) {
+			const result = await this.inspectPaperLibrary(signal);
+			return topicPdfSources(result, scope, () => new FileSourceStorage(this.getActiveVaultRoot()), signal);
+		}
 		// The file resolver handles note folders, frontmatter, translations and learning records.
 		// Only managed source roots can add a package check or override that classification.
 		const paperDirectory = this.settings.libraryDirectories?.papers ?? "papers";
@@ -3249,6 +3255,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				id: profile.id,
 				name: profile.name,
 				model: profile.model,
+				targetKey: structuredProfileKey(profile),
 				vision,
 				webSearch: web.kind !== "unavailable",
 				...(web.kind === "unavailable" ? { webReason: web.reason } : { webMode: web.kind }),
@@ -3262,6 +3269,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				id: "codex-cli",
 				name: "Codex CLI",
 				model: cliModel || CODEX_DEFAULT_MODEL_LABEL,
+				targetKey: readingHash(JSON.stringify([this.settings.codexExecutable, this.settings.codexConfigSource, inherit])),
 				vision: true,
 				webSearch: false,
 				webReason: "Codex CLI 阅读沙箱禁用联网搜索",
@@ -3377,7 +3385,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		const selected = choosePaperReadingFile(files, filename => isClipperPath(filename) ? Math.max(clipTime(filename), localTime(filename)) : localTime(filename), requested);
 		if (!selected) throw new Error("这条记录还没有所选的可读文件");
 		const source = selected.item.source!;
-		const fresh = await this.inspectPaperLibrary(signal, source.format === "mineru" ? source.path : undefined);
+		const fresh = await this.inspectPaperLibrary(signal, source.format === "mineru" || source.format === "pdf" ? source.path : undefined);
 		libraryNavigation(selected.item, fresh); signal.throwIfAborted();
 		if (source.bilingual && selected.path !== source.path && !fresh.papers.some(row => row.objects.some(item => item.id === selected.item.id && item.source?.bilingual))) {
 			throw new Error("这篇论文的译文已变化，请刷新文献库");
@@ -3412,7 +3420,7 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 	async openLibraryObject(item: LibraryObjectSummary, read: boolean, signal: AbortSignal): Promise<void> {
 		signal.throwIfAborted();
-		const fresh = await this.inspectPaperLibrary(signal, item.source?.format === "mineru" ? item.source.path : undefined);
+		const fresh = await this.inspectPaperLibrary(signal, item.source?.format === "mineru" || item.source?.format === "pdf" ? item.source.path : undefined);
 		const target = libraryNavigation(item, fresh, read); signal.throwIfAborted();
 		if (target.kind === "note" && item.kind === "annotation" && isArticleAnnotationPath(target.path)) {
 			await openAnnotationDocument(this.app, target.path, item.id.slice(item.id.lastIndexOf("#") + 1), true);
@@ -4399,19 +4407,18 @@ export default class AgentDashboardPlugin extends Plugin {
 				const prefixes = roots.flatMap(dir => KNOWLEDGE_FOLDERS.map(folder => dir + "/" + folder));
 				const identityQuery = context?.question || query;
 				const hasDoi = queryDois(identityQuery).length > 0;
-				let paperPaths: string[] | undefined;
-				if (!hasDoi && context && /本文|这篇|本研究|作者/.test(context.question) && !/比较|对比|跨论文|相比/.test(context.question)) {
-					const key = context.source.path.replace(/\\/g, "/").match(/papers\/([^/]+)\/article\.md$/)?.[1];
-					paperPaths = (await readKnowledgeDocuments(this.app, context.signal)).filter(doc => doc.category === "sources" &&
-						(key && roots.some(dir => doc.path === dir + "/sources/" + key + ".md") || doc.title.toLowerCase() === context.source.title.toLowerCase())).map(doc => doc.path);
-				}
-				const trace = this.settings.knowledgeRetrievalMode === "lexical" && !hasDoi
+				context?.signal.throwIfAborted();
+				const paperPaths = !hasDoi && context ? currentPaperScope(this.app, context.question, context.source) : undefined;
+				if (paperPaths?.length === 0) return { evidence: [], label: "本文来源笔记", warnings: ["无法唯一确定本文的来源笔记，未扩大到其他论文"] };
+				const trace = this.settings.knowledgeRetrievalMode === "lexical" && !hasDoi && paperPaths === undefined
 					? await this.getLexicalRetriever().retrieve(query, [], { allowedPrefixes: prefixes })
 					: knowledgeTrace(await this.searchKnowledge(query, { identityQuery, paperPaths, signal: context?.signal, limit: 4 }));
-				const evidence = await this.readVaultEvidencePacket(trace);
-				return { evidence: evidence.filter(item => inKnowledgeScope(item.path, root)).slice(0, 4).map((item) => ({ id: "vault-" + readingHash(item.path).slice(0, 12), kind: "vault" as const,
+				const evidence = (await this.readVaultEvidencePacket(trace)).filter(item => inKnowledgeScope(item.path, root) && (!paperPaths || paperPaths.includes(item.path)));
+				const warnings = [...((trace as RetrievalTrace).knowledge?.warnings ?? [])];
+				if (paperPaths && !evidence.length) warnings.push("本文来源笔记中没有可用的匹配片段，未扩大到其他论文");
+				return { evidence: evidence.slice(0, 4).map((item) => ({ id: "vault-" + readingHash(item.path).slice(0, 12), kind: "vault" as const,
 					path: item.path, label: item.path.split("/").slice(-1)[0], text: item.content.slice(0, 6000), role: item.role, heading: item.heading, origins: item.origins, sourceHash: item.hash, start: item.start, end: item.end })),
-					label: String(trace.retrieval_label || "关键词检索"), warnings: (trace as RetrievalTrace).knowledge?.warnings || [] };
+					label: String(trace.retrieval_label || "关键词检索"), warnings };
 			});
 		}
 		return this.readingWorkspace;

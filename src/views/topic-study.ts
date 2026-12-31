@@ -22,6 +22,7 @@ export interface TopicModelOption {
 	id: string;
 	name: string;
 	model: string;
+	targetKey?: string;
 	vision?: boolean;
 	webSearch?: boolean;
 	webMode?: "native" | "tavily";
@@ -111,18 +112,73 @@ export async function openTopicSource(host: TopicStudyHost, { origin, passage }:
 	else if (path) host.openVaultFile(path);
 }
 
-export function topicModelControl(root: HTMLElement, host: TopicStudyHost, disabled: boolean, change: (id: string) => void): void {
-	const models = host.getTopicModels?.() ?? [];
+/** One in-memory selection per tab. Never substitute a different recipient during a redraw or a send. */
+class TopicModelSelection {
+	private selected?: TopicModelOption;
+	private invalidated = false;
+	private hasOptions = false;
+	constructor(private readonly host: TopicStudyHost) {}
+
+	get current(): TopicModelOption | undefined { return this.selected; }
+	get needsChoice(): boolean { return this.hasOptions && this.invalidated; }
+	private active(models: TopicModelOption[]) {
+		const saved = this.host.getTopicDefaultProfileId?.();
+		return saved ? models.find(m => m.id === saved) : models[0];
+	}
+	private matches(expected: TopicModelOption, actual?: TopicModelOption): boolean {
+		return !!actual && expected.id === actual.id && expected.model === actual.model && expected.targetKey === actual.targetKey
+			&& expected.webMode === actual.webMode && expected.webSearch === actual.webSearch;
+	}
+	show(models: TopicModelOption[]): void {
+		const active = this.active(models);
+		this.hasOptions = models.length > 0;
+		if ((this.hasOptions && !active) || (this.selected && !this.matches(this.selected, active))) this.invalidated = true;
+		this.selected = this.invalidated ? undefined : active;
+	}
+	choose(model: TopicModelOption): void {
+		this.selected = model;
+		this.invalidated = false;
+	}
+	check(expected?: TopicModelOption): void {
+		const models = this.host.getTopicModels?.() ?? [];
+		if (!expected && !models.length) return; // Offline creation only.
+		if (expected && !this.invalidated && this.matches(expected, this.active(models))) return;
+		this.invalidated = true;
+		throw new Error("讲解模型或连接配置已变化，请重新选择讲解模型后再发送。");
+	}
+	backend(expected: TopicModelOption, options?: Parameters<TopicStudyHost["createTopicBackend"]>[1]): ReadingBackend {
+		this.check(expected);
+		const backend = this.host.createTopicBackend(expected.id, options);
+		return {
+			name: backend.name, model: backend.model, images: backend.images, topicStreaming: backend.topicStreaming,
+			profileId: backend.profileId, webSearch: backend.webSearch?.bind(backend),
+			complete: request => {
+				// Planning, optional web searches and committing the request can yield before dispatch.
+				this.check(expected);
+				return backend.complete(request);
+			},
+		};
+	}
+}
+
+export function topicModelControl(root: HTMLElement, host: TopicStudyHost, disabled: boolean, change: (id: string) => void, selection = new TopicModelSelection(host)): void {
+	const models = (host.getTopicModels?.() ?? []).map(m => ({ ...m }));
+	selection.show(models);
 	const label = root.createEl("label");
 	label.createSpan({ text: "讲解模型" });
 	const model = label.createEl("select");
 	if (!models.length) model.createEl("option", { value: "", text: "请在设置中连接模型" });
+	else if (selection.needsChoice) model.createEl("option", { value: "", text: "请重新选择讲解模型" }).disabled = true;
 	for (const p of models) model.createEl("option", { value: p.id, text: p.name + " · " + p.model });
-	const activeId = topicProfileId(host);
-	model.value = activeId;
+	const current = selection.current;
+	model.value = current?.id ?? "";
 	model.disabled = disabled || !models.length;
-	model.onchange = () => change(model.value);
-	const current = models.find(p => p.id === activeId);
+	model.onchange = () => {
+		const picked = models.find(p => p.id === model.value);
+		if (!picked) return;
+		selection.choose(picked);
+		change(picked.id);
+	};
 	if (current?.reasoningEfforts?.length && host.getTopicReasoningEffort && host.setTopicReasoningEffort) {
 		const effortField = root.createEl("label", { cls: "rar-topic-effort" });
 		effortField.createSpan({ text: "推理强度" });
@@ -134,16 +190,6 @@ export function topicModelControl(root: HTMLElement, host: TopicStudyHost, disab
 		effort.disabled = disabled;
 		effort.onchange = () => { void host.setTopicReasoningEffort!(effort.value).then(() => change(model.value)); };
 	}
-}
-
-export function topicProfileId(host: TopicStudyHost): string {
-	const models = host.getTopicModels?.() ?? [], saved = host.getTopicDefaultProfileId?.() ?? "";
-	return models.some(p => p.id === saved) ? saved : models[0]?.id || "";
-}
-
-export function topicCurrentModel(host: TopicStudyHost): TopicModelOption | undefined {
-	const id = topicProfileId(host);
-	return (host.getTopicModels?.() ?? []).find(p => p.id === id);
 }
 
 function readImageBlob(file: Blob): Promise<string> {
@@ -189,6 +235,7 @@ class TopicFigureModal extends Modal {
 export function attachTopicComposerExtras(opts: {
 	app: App;
 	host: TopicStudyHost;
+	model?: TopicModelOption;
 	doc: Document;
 	actionsRoot: HTMLElement;
 	chipsRoot: HTMLElement;
@@ -249,7 +296,7 @@ export function attachTopicComposerExtras(opts: {
 		if (materials.mode === "selected") addBtn("论文图表", "pick-figure", () => pick(false), disabled || images.length >= 4, "选择所选文献引用的图片或目录中的图表");
 		addBtn("全库选图", "pick-vault-figure", () => pick(true), disabled || images.length >= 4, "浏览整个知识库中的图片");
 	}
-	const model = topicCurrentModel(host);
+	const model = opts.model;
 	const webBlocked = Boolean(model && model.webSearch === false);
 	const webBtn = addBtn(
 		"联网补充",
@@ -309,6 +356,7 @@ export function attachTopicComposerExtras(opts: {
 /** Renders the map and answers for the unified tab and restored legacy tabs. */
 export class TopicStudyPanel {
 	readonly controller: TopicStudyController;
+	readonly model: TopicModelSelection;
 	private materials?: TopicMaterials;
 	private expanded = false;
 	private overview?: { zoom: number; mapX: number; mapY: number; fit: boolean };
@@ -328,6 +376,7 @@ export class TopicStudyPanel {
 		visible?: () => boolean;
 		backgroundChanged?: () => void;
 	}) {
+		this.model = new TopicModelSelection(host);
 		this.controller = new TopicStudyController(
 			host.getTopicStudy(),
 			() => {
@@ -410,14 +459,16 @@ export class TopicStudyPanel {
 	private button(root: HTMLElement, text: string, action: string, run: () => void, disabled = false): HTMLButtonElement {
 		const b = root.createEl("button", { text, attr: { type: "button", "data-study-action": action } }); b.disabled = disabled; b.onclick = run; return b;
 	}
-	get modelReady(): boolean { return Boolean(topicProfileId(this.host)); }
+	get modelReady(): boolean { return Boolean(this.model.current); }
 	private canSendImages(images: TopicPendingImage[]): boolean {
-		return !images.length || topicCurrentModel(this.host)?.vision !== false;
+		return !images.length || this.model.current?.vision !== false;
 	}
 	revealNode(id: string): void { this.expanded = true; this.focusMap = true; this.controller.select(id); }
-	async generate(action: TopicGenerateAction, extras?: { images?: TopicPendingImage[]; requestWeb?: boolean; webQuote?: string }): Promise<void> {
-		const profileId = topicProfileId(this.host);
-		if (!profileId) return;
+	async generate(action: TopicGenerateAction, extras?: { images?: TopicPendingImage[]; requestWeb?: boolean; webQuote?: string; model?: TopicModelOption }): Promise<void> {
+		const model = extras?.model ?? this.model.current;
+		if (!model) return;
+		try { this.model.check(model); }
+		catch (error) { this.showError(error); return; }
 		if (action.kind === "assessment" && this.controller.study?.session.passage) {
 			const c = this.controller;
 			if (c.busy) return;
@@ -428,7 +479,6 @@ export class TopicStudyPanel {
 		const quiz = action.kind === "assessment" || (action.kind === "retry" && isAssessment(this.controller.study?.nodes.find(n => n.id === action.nodeId)));
 		const key = quiz ? undefined : action.kind === "ask" ? action.parentId : action.kind === "retry" ? action.nodeId : "__root__";
 		const pending = key ? extras?.images ?? this.pendingImages[key] ?? [] : [];
-		const model = topicCurrentModel(this.host);
 		if (pending.length && model?.vision === false) {
 			this.showError("当前所选模型未启用识图能力，请切换支持视觉的模型或移除附图");
 			return;
@@ -441,7 +491,7 @@ export class TopicStudyPanel {
 		this.expanded = true;
 		const updated = await this.controller.generate(
 			action,
-			() => this.host.createTopicBackend(profileId, { streaming: true, reasoningEffort: effort, requestWeb: requestWeb && !continuing }),
+			() => this.model.backend(model, { streaming: true, reasoningEffort: effort, requestWeb: requestWeb && !continuing }),
 			{
 				scope: this.materials,
 				...(images.length ? { images, imageLabels } : {}),
@@ -690,7 +740,7 @@ export class TopicStudyPanel {
 			setIcon(toggle.createSpan({ attr: { "aria-hidden": "true" } }), icon);
 			toggle.createSpan({ text: label, cls: "rar-study-control-label" });
 		}
-		topicModelControl(bar, this.host, c.busy, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.showError(e)); });
+		topicModelControl(bar, this.host, c.busy, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.showError(e)); }, this.model);
 		const editRoute = this.navigation.editRoute;
 		if (editRoute && (s.session.plan?.modules.length || 0) > 1) this.button(bar, "查看/编辑路线", "edit-route", () => { void editRoute().catch(e => this.showError(e)); }, c.busy);
 		this.returnButton(bar);
@@ -710,14 +760,14 @@ export class TopicStudyPanel {
 			this.renderScope(actions);
 			const rootImgs = this.pendingImages.__root__ || [];
 			attachTopicComposerExtras({
-				app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
+				app: this.app, host: this.host, model: this.model.current, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
 				materials: this.materials!, images: rootImgs, requestWeb: Boolean(this.webDrafts.__root__), disabled: c.busy, studyAttr: true,
 				webInput: () => { const first = s.session.plan!.modules[0]; return topicWebInput(s.session, first.question, first.id); },
 				onImagesChange: next => { if (next.length) this.pendingImages.__root__ = next; else delete this.pendingImages.__root__; this.render(); },
 				onWebChange: next => { if (next) this.webDrafts.__root__ = true; else delete this.webDrafts.__root__; this.render(); },
 				onError: msg => this.showError(msg),
 			});
-			if (!this.modelReady) start.createEl("p", { text: "请在插件设置中连接并测试讲解模型，再回答这个问题。", cls: "rar-study-muted" });
+			if (!this.modelReady && !this.model.needsChoice) start.createEl("p", { text: "请在插件设置中连接并测试讲解模型，再回答这个问题。", cls: "rar-study-muted" });
 			this.button(actions, "回答这个问题", "next", () => { void this.generate({ kind: "next" }); }, c.busy || !this.modelReady || !this.canSendImages(rootImgs)).addClass("mod-cta");
 			return;
 		}
@@ -894,7 +944,7 @@ export class TopicStudyPanel {
 			this.renderScope(retry);
 			const retryImgs = quiz ? [] : this.pendingImages[node.id] || [];
 			if (!quiz) attachTopicComposerExtras({
-				app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: retry, chipsRoot,
+				app: this.app, host: this.host, model: this.model.current, doc: this.contentEl.doc, actionsRoot: retry, chipsRoot,
 				materials: this.materials!, images: retryImgs, requestWeb: Boolean(this.webDrafts[node.id]), disabled: c.busy, studyAttr: true,
 				webInput: () => topicWebInput(c.study!.session, node.question, node.moduleId),
 				onImagesChange: next => { if (next.length) this.pendingImages[node.id] = next; else delete this.pendingImages[node.id]; this.render(); },
@@ -902,7 +952,7 @@ export class TopicStudyPanel {
 				onError: msg => this.showError(msg),
 			});
 			if (partial) {
-				const useWeb = Boolean(!quiz && this.webDrafts[node.id] && topicCurrentModel(this.host)?.webSearch !== false);
+				const useWeb = Boolean(!quiz && this.webDrafts[node.id] && this.model.current?.webSearch !== false);
 				const issue = quiz && (evidence?.web || evidence?.images?.length)
 					? "旧自测草稿带有附图或联网资料，请重新生成自测题。"
 					: continuationIssue(evidence, this.materials, retryImgs.length, useWeb);
@@ -981,7 +1031,7 @@ export class TopicStudyPanel {
 		this.renderScope(actions);
 		const nodeImgs = this.pendingImages[node.id] || [];
 		const extras = attachTopicComposerExtras({
-			app: this.app, host: this.host, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
+			app: this.app, host: this.host, model: this.model.current, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot,
 			materials: this.materials!, images: nodeImgs, requestWeb: Boolean(this.webDrafts[node.id]), disabled: c.busy, textarea: input, studyAttr: true,
 			webInput: () => topicWebInput(c.study!.session, input.value.trim(), null),
 			onImagesChange: next => { if (next.length) this.pendingImages[node.id] = next; else delete this.pendingImages[node.id]; this.render(); },

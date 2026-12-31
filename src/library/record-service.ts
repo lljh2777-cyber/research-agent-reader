@@ -27,6 +27,8 @@ export class PaperRecordService {
 		signal.throwIfAborted();
 		const library = await this.readLibrary(), papers = library.papers.filter(p => p.paperId === paperId);
 		if (papers.length !== 1 || papers[0].association === "conflict") throw new Error("请刷新后选择唯一的文献记录");
+		const claim = library.pendingPdfLinks?.get(file);
+		if (claim && claim.paperId !== paperId) throw new Error("此 PDF 已有关联记录，请先核验文件和归属");
 		const owner = library.papers.find(p => p.objects.some(item => item.source?.path === file));
 		if (owner && (owner.association === "conflict" || owner.paperId && owner.paperId !== paperId ||
 			(["doi", "pmid", "pmcid"] as const).some(key => owner.identifiers[key] && papers[0].identifiers[key] && owner.identifiers[key] !== papers[0].identifiers[key])))

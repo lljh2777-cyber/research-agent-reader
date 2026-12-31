@@ -205,8 +205,10 @@ export async function searchTopicMaterials(app: App, papers: LibraryPaper[], sco
 		try {
 			if (/\.pdf$/i.test(source)) {
 				const anchorPages = new Set(rows.flatMap(r => r.excerpt?.pdfExcerpt ? [r.excerpt.pdfExcerpt.page] : []));
+				const expected = resolve(source)?.pdfFingerprint;
 				current.pdf = await topicPdfText(app, source, signal, (size, digest) => {
 					scanStats.pdfReads++; scanStats.pdfBytes += size;
+					if (expected && digest !== expected) throw new Error("PDF 已变化，需重新核验");
 					current.bytes = size; current.digest = digest;
 				}, "all", anchorPages);
 				const { pages, digest } = current.pdf;

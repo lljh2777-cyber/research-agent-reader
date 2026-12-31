@@ -25,6 +25,19 @@ let count=0;const check=async(name,fn)=>{await fn();console.log("PASS MinerU ori
  const index=new Map([[pdfOriginKey(manifest.source.sha256,manifest.source.size),pdfs.map(manifest=>({manifest,verified:true}))]]);
  const match=(m=manifest,a=article,ix=index,meta={identifiers:{}})=>matchMineruOrigin(Buffer.from(JSON.stringify(m)),Buffer.from(a),ix,meta);
  const read=extra=>readPaperLibrary(readonly(st),readonly(ps),{...options,...extra});
+ await check("deferred PDF packages still require valid manifests, receipts and unchanged bytes for topic use",async()=>{
+  const {topicPdfSources}=loadReading("topic-learning/library-pdfs.ts");
+  const file="papers/"+pdfs[0].packageKey+"/source.pdf", bytes=st.files.get(file);
+  const pending=await read({maxBytes:8*1024*1024});
+  const get=()=>topicPdfSources(pending,{mode:"selected",papers:["source:"+file]},()=>readonly(st),new AbortController().signal);
+  assert.equal(object(pending,file).source.verification.state,"unverified");
+  assert.equal(object(await get(),file).source.verification.fingerprint,pdfs[0].files[0].sha256);
+  assert.equal(object(pending,file).source.verification.state,"unverified");
+  st.files.set(file,Buffer.from("changed"));
+  await assert.rejects(get(),/无法核验/);
+  assert.equal(object(await read({verifyPdfPath:file}),file).source.verification.state,"invalid");
+  st.files.set(file,bytes);
+ });
  await check("ordinary scans associate equal input bytes across local/online copies, retain separate versions and do not fully verify conversions",async()=>{
   const before=new Map(st.files),writes=st.writes.length,first=await read(),item=object(first,articlePath);
   assert.equal(first.papers.length,1);assert.equal(first.papers[0].objects.length,3);

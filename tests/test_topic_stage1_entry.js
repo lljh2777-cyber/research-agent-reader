@@ -322,6 +322,69 @@ async function backgroundAndFigures() {
 	}
 }
 
+async function verifyModelBeforeSending() {
+	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
+	const app = { workspace: { requestSaveLayout() {} } }, plugin = new Plugin(app);
+	const profile = id => ({ id, type:"openai", name:id, model:"test-" + id, baseUrl:"https://" + id + ".example.org",
+		lastTest:{ok:true}, webSearch:"off", capabilities:{vision:true} });
+	const a = profile("a"), b = profile("b"), sent = [];
+	plugin.settings = {topicAnswerLayout:"inline", topicDefaultProfileId:"a", providerProfiles:[a,b]};
+	plugin.saveSettings = async () => {};
+	plugin.isCliBackendAvailable = () => false;
+	let duringLookup, interrupt;
+	const service = new TopicStudyService(new TopicStudyStore(io), topics, async () => { duringLookup?.(); return []; });
+	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => service;
+	plugin.createTopicBackend = id => ({name:id,model:id,images:true,topicStreaming:true, complete:async req => {
+		sent.push(id);
+		if (interrupt) { req.onDelta("# 追问\n\n未完成的内容"); throw Error("断开"); }
+		return "# 回答\n\n模拟回答";
+	}});
+	const view = new TopicLearningView({app},plugin), el = view.contentEl;
+	const home = key => el.querySelector('[data-topic-action="'+key+'"]');
+	const study = key => el.querySelector('[data-study-action="'+key+'"]');
+	const model = () => el.all(n => n.tag === "select" && n.parentElement.textContent.includes("讲解模型"))[0];
+	const choose = async id => { model().value = id; model().onchange(); await new Promise(resolve => setImmediate(resolve)); };
+	const start = async () => { home("start-map").click(); await until(()=>!view.busy); };
+	const image = {id:"1",label:"preview.png",dataUrl:"data:image/png;base64,AA=="};
+	await view.setState({screen:"home",question:"未发的问题",materials:scope});
+	view.pendingImages = [image]; view.render();
+	assert.equal(model().value,"a");
+	a.lastTest = null;
+	await start();
+	assert.deepEqual(sent, [], "an invalidated model must not silently redirect the first question");
+	assert.equal(view.question,"未发的问题"); assert.deepEqual(view.pendingImages,[image]); assert.deepEqual(view.materials,scope);
+	assert.match(el.textContent,/重新选择/); assert.equal(model().value,"");
+	await choose("b");
+	b.baseUrl = "https://changed.example.org";
+	await start(); assert.deepEqual(sent,[]); assert.equal(model().value,"");
+	assert(!JSON.stringify(view.getState()).includes("changed.example.org"));
+	await choose("b");
+	duringLookup = () => { b.model = "other-model"; };
+	await start(); assert.deepEqual(sent,[]); assert(study("remove-image")); assert.equal(model().value,"");
+	duringLookup = undefined; await choose("b");
+	await study("next").click(); await until(()=>!view.busy);
+	assert.deepEqual(sent,["b"]);
+	const id = view.studyController.selected.id;
+	const input = el.querySelector("textarea"); input.value = "未发的追问"; input.oninput();
+	a.lastTest = {ok:true};
+	await plugin.setTopicDefaultProfileId("a"); // changed by a second tab
+	await study("ask").click();
+	assert.deepEqual(sent,["b"]); assert.equal(view.studyController.ui.drafts[id],"未发的追问");
+	await choose("a"); interrupt = true;
+	await study("ask").click(); assert.deepEqual(sent,["b","a"]);
+	a.model = "changed"; await study("continue").click();
+	assert.deepEqual(sent,["b","a"]); assert.equal(model().value,"");
+	await choose("a");
+	plugin.settings.providerProfiles = [b];
+	await study("retry").click(); assert.deepEqual(sent,["b","a"]); assert.equal(model().value,"");
+	await choose("b");
+	plugin.settings.topicDefaultProfileId = "";
+	plugin.settings.providerProfiles = []; view.render();
+	plugin.settings.providerProfiles = [a]; view.render();
+	assert.equal(model().value,"", "a temporary gap in the list must not silently reset the selected model");
+	await view.onClose();
+}
+
 async function protectDrafts() {
 	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
 	let failLookup = true, sent;
@@ -396,16 +459,30 @@ async function paperPlanning() {
 	const plugin = new Plugin(app), study = new TopicStudyService(new TopicStudyStore(storage), topics), requests=[];
 	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.getTopicLearning = () => topics; plugin.getTopicStudy = () => study;
-	plugin.getTopicModels = () => [{id:"verified", name:"mock", model:"mock"}]; plugin.getTopicDefaultProfileId = () => "verified";
-	plugin.createTopicBackend = () => ({name:"mock",model:"mock",complete:async req=>{requests.push(req); return JSON.stringify(plan);}});
+	const profile = {id:"verified", name:"mock", model:"mock", targetKey:"original"};
+	plugin.getTopicModels = () => [profile]; plugin.getTopicDefaultProfileId = () => profile.id;
+	plugin.setTopicDefaultProfileId = async id => assert.equal(id, profile.id);
+	let changeAfterSelection = false;
+	plugin.createTopicBackend = () => {
+		if (changeAfterSelection) queueMicrotask(() => { profile.targetKey = "changed"; });
+		return {name:"mock",model:profile.model,complete:async req=>{requests.push(req); return JSON.stringify(plan);}};
+	};
 	const materials = {mode:"selected",papers:[...data.keys(),"missing.md"].map(p=>"file:"+p)};
 	const view = new TopicLearningView({app},plugin), el = view.contentEl, c = view.controller;
 	const button = key=>el.querySelector('[data-topic-action="'+key+'"]');
 	const click = async key=>{ assert(button(key) && !button(key).disabled,key); button(key).click(); await until(()=>!c.busy && !view.opening); };
+	const reselect = async () => {
+		const select = el.all(n => n.tag === "select" && n.parentElement.textContent.includes("讲解模型"))[0];
+		assert.equal(select.value,""); select.value = profile.id; select.onchange();
+		await new Promise(resolve => setImmediate(resolve));
+	};
 	const check = (key,i,yes)=>{ const box=el.querySelectorAll('[data-topic-action="'+key+'"]')[i]; box.checked=yes; box.onchange(); };
 	await view.applyEntry({kind:"topic",materials,subject:"理解研究设计",passage:{source,quote:"UNSENT QUOTE"}});
 	await click("plan-route"); await click("save-intent");
 	assert.deepEqual(c.current.session.materials,materials);
+	profile.model = "another-model";
+	await click("generate"); assert.equal(requests.length,0); assert.match(c.message,/重新选择/);
+	await reselect();
 	await click("generate");
 	assert.equal(requests.length,1); assert(!JSON.parse(requests[0].prompt).papers);
 	assert.equal(c.current.session.planOrigin.kind,"model-knowledge");
@@ -420,6 +497,10 @@ async function paperPlanning() {
 	await click("plan-preview"); check("plan-paper",0,false); check("plan-paper",1,false);
 	assert(button("plan-send").disabled);
 	check("plan-paper",1,true); check("plan-titles",0,true);
+	changeAfterSelection = true;
+	await click("plan-send"); assert.equal(requests.length,1); assert.match(c.message,/重新选择/);
+	assert(c.preview.titlesOnly); assert.deepEqual([...c.preview.included],[1]);
+	changeAfterSelection = false; await reselect();
 	assert(!el.textContent.includes("Paper B summary.")); await click("plan-send");
 	assert.deepEqual(JSON.parse(requests[1].prompt).papers,[{title:"Study B"}]);
 	assert(!c.preview); assert(!c.current.session.confirmation);
@@ -933,6 +1014,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.settings = { topicAnswerLayout: "inline" };
 	await topicWebSettings();
+	await verifyModelBeforeSending();
 	await protectDrafts();
 	await paperPlanning();
 	await assessmentReview();
@@ -943,5 +1025,5 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	await citationsAndSettings(plugin, opened, md);
 	assert.deepEqual((await plugin.topicPaperChoices()).map(item => item.id), ["file:" + mdPath, "file:" + pdfPath]);
 	await topicScreens(plugin, leaves, topics, opened);
-	console.log("TOPIC_STAGE1_ENTRY_OK: file scopes, passage bounds, citation receipts, default model, and single-tab home/map/route flows");
+	console.log("TOPIC_STAGE1_ENTRY_OK: file scopes, passage bounds, citation receipts, model confirmation, and single-tab home/map/route flows");
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -16,7 +16,7 @@ import { paperRefs } from "../topic-learning/materials";
 export const PAPER_LIBRARY_VIEW_TYPE = "research-paper-library";
 export interface PaperLibraryHost extends ReadingStateHost, PendingCenterHost {
 	subscribeClipperChanges(listener: () => boolean): () => void;
-	inspectPaperLibrary(signal?: AbortSignal, verifyMineruPath?: string): Promise<LibraryReadResult>;
+	inspectPaperLibrary(signal?: AbortSignal, verifyPath?: string): Promise<LibraryReadResult>;
 	openLibraryObject(item: LibraryObjectSummary, read: boolean, signal: AbortSignal): Promise<void>;
 	openLibraryCodeLink(paperKey: string, link: LibraryCodeLink, signal: AbortSignal): Promise<void>;
 	activateLearningSpace(entry?: LearningEntry): Promise<void>;
@@ -267,7 +267,10 @@ export class PaperLibraryView extends ItemView {
 		this.status.empty();
 		const phase = state.phase === "loading" ? "正在读取本地文献记录…" : state.phase === "failed" ? "读取失败：" + state.error : state.phase === "cancelled" ? "扫描已取消" : "";
 		if (phase) this.status.createDiv({ text: phase + (data ? "；以下保留上次读取结果。" : "") });
-		if (data && state.phase === "ready") this.status.createDiv({ text: `${data.papers.length} 条记录 · 读取 ${data.stats.filesRead} 个文件${data.complete ? "" : " · 部分内容未完整读取"}` });
+		if (data && state.phase === "ready") {
+			const pending = data.papers.reduce((n, paper) => n + paper.objects.filter(o => o.source?.format === "pdf" && o.source.verification.state === "unverified").length, 0);
+			this.status.createDiv({ text: `${data.papers.length} 条记录 · 读取 ${data.stats.filesRead} 个文件${pending ? " · " + pending + " 份 PDF 待按需核验" : ""}${data.complete ? "" : " · 部分内容未完整读取"}` });
+		}
 		if (this.message) this.status.createDiv({ text: this.message });
 		if (data?.readIssues.length) {
 			const issues = this.status.createEl("details"); issues.createEl("summary", { text: `查看 ${data.readIssues.length} 条读取提示` });
@@ -580,7 +583,7 @@ export class PaperLibraryView extends ItemView {
 			}
 			if (item.capabilities?.interactiveReading.available) open("开始／继续阅读", true);
 			else if (verification.state === "verified") card.createEl("p", { text: item.capabilities?.interactiveReading.reason || "此格式暂未接入交互阅读", cls: "rar-library-muted" });
-			if (source.format === "mineru" && verification.state === "unverified") {
+			if ((source.format === "mineru" || source.format === "pdf") && verification.state === "unverified") {
 				const verify = this.button(actions, "核验此原文", () => { if (this.editingRecord) return; this.message = ""; this.selectionAfterScan = { kind: item.kind, id: item.id }; void this.browser.refresh(source.path); }); verify.disabled = this.browser.busy || Boolean(this.action) || this.editingRecord;
 			}
 		}

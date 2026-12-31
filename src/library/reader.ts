@@ -1,6 +1,6 @@
 import { clipperDoi, clipSource, isClipperPath, type ClipperDirectory } from "./clipper";
 import * as path from "node:path";
-import { parseAcquisitionInput } from "../fulltext/contracts";
+import { parseAcquisitionInput, PDF_MAX_BYTES } from "../fulltext/contracts";
 import { SourceCatalog } from "../papers/catalog";
 import { MINERU_PACKAGE_MARKERS } from "../papers/catalog-reader";
 import { bytesDigest, objectDigest, safeCitekey } from "../papers/identity";
@@ -17,13 +17,15 @@ import type { ReadingSession } from "../reading/types";
 import { excerptBindingMatches, libraryReadingKind, projectLibrary } from "./projection";
 import { matchMineruOrigin, pdfOriginKey, type LibraryPdfCandidate } from "./mineru-origin";
 import { listPaperRecordIds, readPaperRecord, type PaperRecordStatus } from "./record-store";
-import { readVaultPdf, safeVaultFile } from "./vault-paper-files";
+import { pendingVaultPdf, readVaultPdf, safeVaultFile } from "./vault-paper-files";
 import type { LibraryAnnotationObject, LibraryIdentifiers, LibraryObject, LibraryProjection, LibrarySourceObject, LibrarySourceBinding } from "./types";
 
 export type LibraryReadStorage = Pick<SourceStorage, "read" | "list">;
 export interface LibraryReadIssue { area: "sources" | "notes" | "annotations" | "sessions" | "records"; path: string; message: string; blocksRecords?: boolean; }
 export interface LibraryReadResult extends LibraryProjection {
 	codeLinks?: import("./code-links").LibraryCodeLinks;
+	/** A recorded claim alone must never bind a file to a paper. */
+	pendingPdfLinks?: Map<string, { paperId: string; fingerprint: string }>;
 	readIssues: LibraryReadIssue[];
 	recordStates: PaperRecordStatus[];
 	stats: { filesRead: number; bytesRead: number; directoriesRead: number; objects: number; elapsedMs: number };
@@ -43,6 +45,8 @@ export interface LibraryReaderOptions {
 	verifyMineru?: (articlePath: string, storage: LibraryReadStorage) => Promise<void>;
 	/** When present, only this explicitly selected legacy article is fully verified. */
 	verifyMineruPath?: string;
+	/** Recheck a specific PDF without spending the list's budget on other PDFs. */
+	verifyPdfPath?: string;
 	maxBytes?: number;
 	signal?: AbortSignal;
 }
@@ -62,6 +66,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	const checkScan = () => { options.signal?.throwIfAborted(); if (exhausted) throw exhausted; };
 	const budgetExceeded = (): never => { exhausted = new Error("文献读取超过总预算，请缩小范围或显式增加读取预算"); throw exhausted; };
 	const issue = (area: LibraryReadIssue["area"], name: string, error: unknown, blocksRecords = true) => { checkScan(); issues.push({ area, path: name, message: message(error), ...(blocksRecords ? {} : { blocksRecords: false }) }); };
+	let pdfBytes = 0;
 	const meter = (reader: LibraryReadStorage): SourceStorage => ({
 		async list(name) { checkScan(); if (++stats.directoriesRead > 4096) budgetExceeded(); return [...await reader.list(name)].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0); },
 		async read(name, max = 256 * 1024) {
@@ -69,7 +74,11 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			const remaining = limit - stats.bytesRead;
 			try {
 				const bytes = await reader.read(name, Math.min(max, remaining));
-				if (bytes) { stats.bytesRead += bytes.length; if (bytes.length > max || stats.bytesRead > limit) budgetExceeded(); }
+				if (bytes) {
+					stats.bytesRead += bytes.length;
+					if (/\.pdf$/i.test(name)) pdfBytes += bytes.length;
+					if (bytes.length > max || stats.bytesRead > limit) budgetExceeded();
+				}
 				return bytes;
 			} catch (error) { if (remaining < max) budgetExceeded(); throw error; }
 		}, mkdir: deny, create: deny,
@@ -77,6 +86,14 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	const v = meter(vault), p = meter(plugin), sources = new Map<string, LibrarySourceObject>(), markdown = new Map<string, string>();
 	// Restrict discovery only. Full package verification must still see every file in the package.
 	const selectedPaths = options.sourcePaths && new Set(options.sourcePaths);
+	// Leave room for notes and history. Once the initial window is full, keep
+	// discovering PDF metadata without granting any verified capabilities.
+	const verifyPdf = (name: string) => {
+		checkScan();
+		if (options.verifyPdfPath) return options.verifyPdfPath === name;
+		if (selectedPaths) return selectedPaths.has(name);
+		return pdfBytes < 16 * 1024 * 1024 && limit - stats.bytesRead >= PDF_MAX_BYTES;
+	};
 	const parents = new Set<string>();
 	for (const name of selectedPaths ?? []) {
 		for (let i = name.indexOf("/"); i >= 0; i = name.indexOf("/", i + 1)) parents.add(name.slice(0, i));
@@ -139,7 +156,9 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			const item: LibrarySourceObject = { kind: "source", id: name, paperId: m.paperId, citekey: m.citekey, identifiers: { ...m.identity.identifiers }, title: m.identity.title,
 				source: { format: m.packageKind === "pdf-source" ? "pdf" : "jats", path: name, packageKey: m.packageKey, manifestDigest: m.digest, sourceVersionId: m.sourceVersionId,
 					...(m.packageKind === "jats-source" ? { projectionId: m.projectionId } : {}), saved: true, verification: { state: "unverified", reason: "等待完整原文核验" } } };
-			try {
+			if (m.packageKind === "pdf-source" && !verifyPdf(name)) {
+				item.source.verification = { state: "unverified", reason: "PDF 原文包待按需核验" };
+			} else try {
 				const loaded = await loadSourcePackage(v, m.packageKey);
 				if (loaded.manifest.digest !== m.digest) throw new Error("原文清单在扫描期间变化");
 				item.source.verification = { state: "verified", fingerprint: m.packageKind === "pdf-source" ? m.files[0].sha256 : structuredFingerprint({ version: 1, format: "jats", manifest: m }) };
@@ -206,7 +225,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	}
 	const readPdf = async (name: string) => {
 		let item = sources.get(name);
-		if (!item) { item = await readVaultPdf(v, name); addSource(item); }
+		if (!item) { item = verifyPdf(name) ? await readVaultPdf(v, name) : pendingVaultPdf(name); addSource(item); }
 		return item;
 	};
 	const paperDirectory = options.paperDirectory ?? "papers";
@@ -356,10 +375,16 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			linked.set(link.path, claims);
 		}
 	}
+	const pendingPdfLinks = new Map<string, { paperId: string; fingerprint: string }>();
 	for (const [name, claims] of linked) {
 		try {
 			const pdf = await readPdf(name), verified = pdf.source.verification, [claim] = claims;
 			if (claims.length > 1 || pdf.paperId && pdf.paperId !== claim.paperId) throw new Error("同一 PDF 被多篇文献关联，请核对归属");
+			if (verified.state === "unverified") {
+				pendingPdfLinks.set(name, claim);
+				issue("sources", name, "关联的 PDF 待核验，核验前不合并书目和原文", false);
+				continue;
+			}
 			if (verified.state !== "verified" || verified.fingerprint !== claim.fingerprint) throw new Error("关联的 PDF 内容已变化，请重新核对文件");
 			pdf.paperId = claim.paperId;
 		} catch (error) { issue("sources", name, error, false); }
@@ -407,5 +432,5 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		if (item.source.path.startsWith("Clippings/") && item.source.path.endsWith("/paper.md") && markdown.has(item.source.path.replace(/paper\.md$/, "paper.zh-CN.md"))) item.source.bilingual = true;
 	}
 	const result = projectLibrary(objects); stats.objects = objects.length; stats.elapsedMs = Math.round(performance.now() - started);
-	return { ...result, readIssues: issues, recordStates, stats, complete: issues.length === 0 };
+	return { ...result, ...(pendingPdfLinks.size ? { pendingPdfLinks } : {}), readIssues: issues, recordStates, stats, complete: issues.length === 0 };
 }

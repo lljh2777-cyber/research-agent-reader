@@ -22,7 +22,10 @@ function labeledAbstract(raw: string): string {
 async function readOutline(app: App, path: string, signal: AbortSignal, mineru: boolean, resolve: ReturnType<typeof topicFileResolver>) {
 	if (isAnnotationFile(app, path) || isLearningRecord(path)) throw new Error("非论文资料");
 	if (/\.pdf$/i.test(path)) {
-		const { pages } = await topicPdfText(app, path, signal, undefined, "first");
+		const expected = resolve(path)?.pdfFingerprint;
+		const { pages } = await topicPdfText(app, path, signal, (_size, digest) => {
+			if (expected && digest !== expected) throw new Error("PDF 已变化，需重新核验");
+		}, "first");
 		return { title: "", abstract: labeledAbstract(pages[0] || ""), sections: [] };
 	}
 	const file = app.vault.getFileByPath(path);

@@ -147,6 +147,7 @@ test("configured knowledge notes supply verified reading evidence without admitt
 	});
 	Object.assign(plugin.app.vault, {
 		getMarkdownFiles: () => files, getAbstractFileByPath: name => files.find(file => file.path === name),
+		getFileByPath: name => files.find(file => file.path === name) ?? null,
 		cachedRead: file => fs.promises.readFile(path.join(root, file.path), "utf8"),
 	});
 	plugin.app.metadataCache.getFileCache = file => ({ frontmatter: file.path === source ? { doi: "10.1234/estuary" } : {} });
@@ -191,6 +192,7 @@ for (const entry of ["knowledge search", "deep reading lexical search"]) {
 		});
 		Object.assign(plugin.app.vault, {
 			getMarkdownFiles: () => files, getAbstractFileByPath: name => files.find(file => file.path === name),
+			getFileByPath: name => files.find(file => file.path === name) ?? null,
 			cachedRead: file => fs.promises.readFile(path.join(root, file.path), "utf8"),
 		});
 		plugin.app.metadataCache.getFileCache = file => ({ frontmatter: file.frontmatter });
@@ -208,6 +210,9 @@ for (const entry of ["knowledge search", "deep reading lexical search"]) {
 				question, source: { kind: "article", path: "文献原件/实测.md", title: "Notes from the coast" }, signal: new AbortController().signal,
 			});
 			return result.evidence.map(e => [e.path, e.text]);
+		}
+		if (entry === "deep reading lexical search") {
+			assert.deepEqual(await citations("本文采用了什么方法？", "copper tracer"), [], "no unique source note");
 		}
 		for (const [question, keywords, expected, quote] of [
 			[doi, doi, targetPath, targetQuote],

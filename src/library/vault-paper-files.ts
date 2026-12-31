@@ -11,11 +11,17 @@ export function safeVaultFile(name: unknown): name is string {
 		part && !part.startsWith(".") && !/[<>:"|?*\\\x00-\x1f]/.test(part) && !/[. ]$/.test(part));
 }
 
-export async function readVaultPdf(storage: Storage, name: string): Promise<LibrarySourceObject> {
+export function pendingVaultPdf(name: string): LibrarySourceObject {
 	if (!safeVaultFile(name) || !/\.pdf$/i.test(name)) throw new Error("请选择库内的 PDF 文件");
+	return { kind: "source", id: name, title: name.split("/").pop()!.slice(0, -4), identifiers: {},
+		source: { format: "pdf", path: name, saved: true, verification: { state: "unverified", reason: "PDF 待按需核验" } } };
+}
+
+export async function readVaultPdf(storage: Storage, name: string): Promise<LibrarySourceObject> {
+	const item = pendingVaultPdf(name);
 	const bytes = await storage.read(name, PDF_MAX_BYTES);
 	if (!bytes) throw new Error("PDF 已移动或缺失");
 	pdfEnvelope(bytes);
-	return { kind: "source", id: name, title: name.split("/").pop()!.slice(0, -4), identifiers: {},
-		source: { format: "pdf", path: name, saved: true, verification: { state: "verified", fingerprint: bytesDigest(bytes) } } };
+	item.source.verification = { state: "verified", fingerprint: bytesDigest(bytes) };
+	return item;
 }
