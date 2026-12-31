@@ -14,7 +14,7 @@ import { validateReadingSession } from "../reading/session";
 import { structuredFingerprint } from "../reading/structured-source";
 import { readingCategory } from "../reading/catalog";
 import type { ReadingSession } from "../reading/types";
-import { excerptBindingMatches, libraryReadingKind, projectLibrary } from "./projection";
+import { excerptBindingMatches, LIBRARY_OBJECT_LIMIT, libraryReadingKind, projectLibrary } from "./projection";
 import { matchMineruOrigin, pdfOriginKey, type LibraryPdfCandidate } from "./mineru-origin";
 import { listPaperRecordIds, readPaperRecord, type PaperRecordStatus } from "./record-store";
 import { pendingVaultPdf, readVaultPdf, safeVaultFile } from "./vault-paper-files";
@@ -62,25 +62,49 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	if (!Number.isSafeInteger(limit) || limit <= 0 || !path.isAbsolute(options.vaultRoot)) throw new Error("文献读取预算或 Vault 根路径无效");
 	if (options.verifyMineruPath !== undefined && (!/^papers\/[^/\\<>:"|?*\x00-\x1f]+\/article\.md$/.test(options.verifyMineruPath)
 		|| options.verifyMineruPath.split("/").some(part => part === "." || part === "..") || !options.verifyMineru)) throw new Error("按需核验需要有效的旧 MinerU 路径及验证器");
+	// Preserve usable rows on a partial listing, but never treat it as a complete
+	// catalog for writes or substitute it for an explicit verification request.
+	const strict = options.sourcePaths !== undefined || (options.verifyMineru !== undefined && !options.verifyMineruPath);
+	let pendingTarget = options.verifyPdfPath ?? options.verifyMineruPath;
 	let exhausted: Error | undefined;
-	const checkScan = () => { options.signal?.throwIfAborted(); if (exhausted) throw exhausted; };
-	const budgetExceeded = (): never => { exhausted = new Error("文献读取超过总预算，请缩小范围或显式增加读取预算"); throw exhausted; };
-	const issue = (area: LibraryReadIssue["area"], name: string, error: unknown, blocksRecords = true) => { checkScan(); issues.push({ area, path: name, message: message(error), ...(blocksRecords ? {} : { blocksRecords: false }) }); };
+	const checkScan = () => {
+		options.signal?.throwIfAborted();
+		if (exhausted && (strict || pendingTarget || stats.bytesRead > limit)) throw exhausted;
+	};
+	const budgetError = (name: string): Error => {
+		if (!exhausted) {
+			exhausted = new Error("文献读取超过总预算，请缩小范围或显式增加读取预算");
+			issues.push({ area: "sources", path: name, message: "扫描达到读取预算，仅展示可用内容。未完整读取前无法保存文献关联。" });
+		}
+		return exhausted;
+	};
+	const issue = (area: LibraryReadIssue["area"], name: string, error: unknown, blocksRecords = true) => {
+		checkScan();
+		if (exhausted && error === exhausted) return;
+		issues.push({ area, path: name, message: message(error), ...(blocksRecords ? {} : { blocksRecords: false }) });
+	};
 	let pdfBytes = 0;
 	const meter = (reader: LibraryReadStorage): SourceStorage => ({
-		async list(name) { checkScan(); if (++stats.directoriesRead > 4096) budgetExceeded(); return [...await reader.list(name)].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0); },
+		async list(name) {
+			checkScan();
+			if (stats.directoriesRead >= 4096) throw budgetError(name);
+			stats.directoriesRead++;
+			return [...await reader.list(name)].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+		},
 		async read(name, max = 256 * 1024) {
-			checkScan(); if (++stats.filesRead > 10000 || stats.bytesRead >= limit) budgetExceeded();
+			checkScan();
+			if (stats.filesRead >= 10000 || stats.bytesRead >= limit) throw budgetError(name);
+			stats.filesRead++;
 			const remaining = limit - stats.bytesRead;
 			try {
 				const bytes = await reader.read(name, Math.min(max, remaining));
 				if (bytes) {
 					stats.bytesRead += bytes.length;
 					if (/\.pdf$/i.test(name)) pdfBytes += bytes.length;
-					if (bytes.length > max || stats.bytesRead > limit) budgetExceeded();
+					if (bytes.length > max || stats.bytesRead > limit) throw budgetError(name);
 				}
 				return bytes;
-			} catch (error) { if (remaining < max) budgetExceeded(); throw error; }
+			} catch (error) { if (remaining < max) throw budgetError(name); throw error; }
 		}, mkdir: deny, create: deny,
 	});
 	const v = meter(vault), p = meter(plugin), sources = new Map<string, LibrarySourceObject>(), markdown = new Map<string, string>();
@@ -140,16 +164,37 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			} catch (error) { issue(area, dir, error); }
 		}
 	};
-	const addSource = (item: LibrarySourceObject) => { sources.set(item.source.path, item); objects.push(item); };
+	// Deferred PDFs cost no byte reads, so they can hit the projection cap first.
+	const addObject = (item: LibraryObject) => {
+		if (objects.length >= LIBRARY_OBJECT_LIMIT) { budgetError(item.id); return; }
+		if (item.kind === "source") {
+			sources.set(item.source.path, item);
+			if (pendingTarget === item.source.path && item.source.verification.state === "verified") pendingTarget = undefined;
+		}
+		objects.push(item);
+	};
+	const paperDirectory = options.paperDirectory ?? "papers";
+	// The catalog and loose-file pass visit the same first-level directories.
+	// Reuse only discovery entries in this scan, never package verification reads.
+	const inventoryFolders = new Map<string, Awaited<ReturnType<LibraryReadStorage["list"]>>>();
+	let cachedEntries = 0;
 	try {
-		const inventory = await new SourceCatalog({ ...v, list: discover }).inspect();
+		const inventory = await new SourceCatalog({ ...v, async list(dir) {
+			const entries = await discover(dir);
+			if (paperDirectory === "papers" && cachedEntries + entries.length <= 10000) {
+				inventoryFolders.set(dir, entries);
+				cachedEntries += entries.length;
+			}
+			return entries;
+		} }).inspect();
 		const pdfIndex = new Map<string, LibraryPdfCandidate[]>();
 		checkScan();
 		if (options.verifyMineruPath && !inventory.legacyArticles.includes(options.verifyMineruPath)) issue("sources", options.verifyMineruPath, "所选旧 MinerU 包不存在或已改为其他来源类型");
 		for (const entry of inventory.packages) {
 			const m = entry.manifest;
 			if (!m) {
-				addSource({ kind: "source", id: entry.path, title: fileName(entry.path), identifiers: {}, source: { format: "unknown", path: entry.path, saved: false, verification: { state: "invalid", reason: entry.error || "原文包无效" } } });
+				if (exhausted && entry.error === exhausted.message) continue;
+				addObject({ kind: "source", id: entry.path, title: fileName(entry.path), identifiers: {}, source: { format: "unknown", path: entry.path, saved: false, verification: { state: "invalid", reason: entry.error || "原文包无效" } } });
 				issue("sources", entry.path, entry.error); continue;
 			}
 			const name = entry.path + (m.packageKind === "pdf-source" ? "/source.pdf" : "/article.md");
@@ -168,7 +213,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 				if (!pdfIndex.has(key)) pdfIndex.set(key, []);
 				pdfIndex.get(key)!.push({ manifest: m, verified: item.source.verification.state === "verified" });
 			}
-			addSource(item);
+			addObject(item);
 		}
 		for (const name of inventory.legacyArticles) {
 			const item: LibrarySourceObject = { kind: "source", id: name, title: fileName(name.replace(/\/article.md$/, "")), identifiers: {}, source: { format: "mineru", path: name, saved: true, verification: { state: "unverified", reason: "MinerU 包尚未完整核验" } } };
@@ -192,7 +237,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 					item.source.verification = { state: "verified", fingerprint };
 				} else issue("sources", name, "本次未执行 MinerU 完整核验；保留为未核验来源", false);
 			} catch (error) { item.source.verification = { state: "invalid", reason: message(error) }; issue("sources", name, error); }
-			addSource(item);
+			addObject(item);
 		}
 	} catch (error) { issue("sources", "papers", error); }
 	const readMarkdown = async (name: string): Promise<LibrarySourceObject> => {
@@ -202,7 +247,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); markdown.set(name, text);
 		let meta: ReturnType<typeof metadata> = { identifiers: {} }; try { meta = metadata(text); } catch (error) { issue("sources", name, error); }
 		const item: LibrarySourceObject = { kind: "source", id: name, title: meta.title || fileName(name), ...meta, source: { format: "markdown", path: name, saved: true, verification: { state: "verified", fingerprint: bytesDigest(bytes) } } };
-		addSource(item);
+		addObject(item);
 		return item;
 	};
 	await walk("Clippings", "sources", async name => { await readMarkdown(name); });
@@ -214,7 +259,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			for (const error of scan.issues) issue("sources", "Paper Clipper", error);
 			for (const paper of scan.papers) {
 				const source = clipSource(paper);
-				addSource(source);
+				addObject(source);
 				clippedFolders.set(paper.folder, source);
 				for (const file of ["paper.md", "paper.zh-CN.md"]) {
 					const local = sources.get(path.posix.join(paper.folder, file));
@@ -225,14 +270,14 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	}
 	const readPdf = async (name: string) => {
 		let item = sources.get(name);
-		if (!item) { item = verifyPdf(name) ? await readVaultPdf(v, name) : pendingVaultPdf(name); addSource(item); }
+		if (!item) { item = verifyPdf(name) ? await readVaultPdf(v, name) : pendingVaultPdf(name); addObject(item); }
 		return item;
 	};
-	const paperDirectory = options.paperDirectory ?? "papers";
 	const folders = safeVaultFile(paperDirectory) ? [paperDirectory] : [];
 	for (const folder of folders) {
 		let entries: Awaited<ReturnType<LibraryReadStorage["list"]>>;
-		try { entries = await discover(folder); }
+		checkScan();
+		try { entries = inventoryFolders.get(folder) ?? await discover(folder); }
 		catch (error) { issue("sources", folder, error); continue; }
 		const files = entries.filter(entry => !entry.directory && !entry.name.startsWith("."));
 		for (const { name } of files) if (isArticleAnnotationPath(name)) annotationFiles.add(folder + "/" + name);
@@ -288,7 +333,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 		const bytes = await v.read(name, 2 * 1024 * 1024); if (!bytes) throw new Error("论文笔记已不存在");
 		const text = decode(bytes); let meta: ReturnType<typeof metadata> = { identifiers: {} };
 		try { meta = metadata(text); } catch (error) { issue("notes", name, error); }
-		objects.push({ kind: "note", id: name, title: meta.title || fileName(name), ...meta, contentHash: bytesDigest(bytes) });
+		addObject({ kind: "note", id: name, title: meta.title || fileName(name), ...meta, contentHash: bytesDigest(bytes) });
 	}, false);
 	const readAnnotations = async (name: string) => {
 		const bytes = await v.read(name, (isArticleAnnotationPath(name) ? 16 : 2) * 1024 * 1024);
@@ -346,7 +391,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 					binding.reason = "摘录与当前已核验来源绑定不一致，保留历史摘录";
 				}
 				if (binding.state === "changed") issue("annotations", id, binding.reason, false);
-				objects.push(item);
+				addObject(item);
 			} catch (error) { issue("annotations", id, error, false); }
 		}
 	};
@@ -359,10 +404,10 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 			for (const error of state.errors) issue("records", "paper-records/" + paperId, error);
 			if (state.heads.length > 1) issue("records", "paper-records/" + paperId, "文献人工记录存在并发冲突，需选择保留的决定", false);
 			if (state.pending.length) issue("records", "paper-records/" + paperId, "存在未提交的人工记录尝试，已保留并忽略", false);
-			if (state.current) objects.push(state.current.record);
+			if (state.current) addObject(state.current.record);
 			else if (!state.errors.length && state.heads.length > 1) {
 				const { primaryNoteId: ignored, linkedPdfs: ignoredLinks, ...identity } = state.revisions[0].record;
-				objects.push({ ...identity, readingState: "unmarked", decisionConflict: true });
+				addObject({ ...identity, readingState: "unmarked", decisionConflict: true });
 			}
 		}
 	} catch (error) { issue("records", "paper-records", error); }
@@ -377,6 +422,7 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 	}
 	const pendingPdfLinks = new Map<string, { paperId: string; fingerprint: string }>();
 	for (const [name, claims] of linked) {
+		if (exhausted) break;
 		try {
 			const pdf = await readPdf(name), verified = pdf.source.verification, [claim] = claims;
 			if (claims.length > 1 || pdf.paperId && pdf.paperId !== claim.paperId) throw new Error("同一 PDF 被多篇文献关联，请核对归属");
@@ -422,12 +468,13 @@ export async function readPaperLibrary(vault: LibraryReadStorage, plugin: Librar
 							else binding = { state: "changed", sourceId: source.id, reason: "当前路径的来源类型或指纹与历史不同，未重新绑定" };
 						}
 					}
-					objects.push({ kind: "session", id: session.id, title: session.title, identifiers, ...(paperId ? { paperId } : {}), ...(citekey ? { citekey } : {}), session, ...(binding ? { binding } : {}) });
+					addObject({ kind: "session", id: session.id, title: session.title, identifiers, ...(paperId ? { paperId } : {}), ...(citekey ? { citekey } : {}), session, ...(binding ? { binding } : {}) });
 				} catch (error) { issue("sessions", name, error); }
 			}
 		} catch (error) { issue("sessions", directory, error); }
 	}
 	checkScan();
+	if (exhausted && !objects.some(item => item.kind !== "source" || item.source.verification.state !== "invalid")) throw exhausted;
 	for (const item of sources.values()) {
 		if (item.source.path.startsWith("Clippings/") && item.source.path.endsWith("/paper.md") && markdown.has(item.source.path.replace(/paper\.md$/, "paper.zh-CN.md"))) item.source.bilingual = true;
 	}

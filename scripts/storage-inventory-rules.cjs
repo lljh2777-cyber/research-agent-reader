@@ -16,7 +16,7 @@ function classify(relative) {
 	if (["main.js", "manifest.json", "styles.css"].includes(relative)) return { group: "plugin-code", category: "installed-code", action: "reinstall" };
 	if (CANDIDATES.has(group)) return { group, category: "durable", action: "candidate-copy-after-validation" };
 	if (DEFERRED.has(group)) return { group, category: "durable-deferred", action: "keep-current-location" };
-	if (CACHES.has(group) && (relative === group || /^(retrieval-index|learning-index)\/bge-v1\.bin(?:\.pending)?$/.test(relative))) return { group, category: "rebuildable-cache", action: "rebuild-later" };
+	if (CACHES.has(group) && (relative === group || /^(retrieval-index|learning-index)\/bge-v1\.bin(?:\.(?:pending|journal))?$/.test(relative))) return { group, category: "rebuildable-cache", action: "rebuild-later" };
 	return { group, category: "unknown", action: "hold-for-review" };
 }
 

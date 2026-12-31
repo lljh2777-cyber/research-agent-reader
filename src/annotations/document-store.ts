@@ -25,8 +25,10 @@ export async function readAnnotationDocument(app: App, path: string): Promise<st
 	return app.vault.read(file);
 }
 
-export async function createAnnotationDocument(app: App, path: string, content: string): Promise<void> {
-	await app.vault.create(await annotationFile(app, path), content);
+export async function createAnnotationDocument(app: App, path: string, content: string, checkSource?: () => void): Promise<void> {
+	path = await annotationFile(app, path);
+	checkSource?.();
+	await app.vault.create(path, content);
 }
 
 export async function processAnnotationDocument(app: App, path: string, edit: (content: string) => string, conflict = "批注文件已被删除、移动或替换，请刷新后重试"): Promise<string> {

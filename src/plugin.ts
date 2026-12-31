@@ -803,12 +803,11 @@ export default class AgentDashboardPlugin extends Plugin {
 				this.hideAnnotationChip();
 				if (!service || !restoreSelection()) return;
 				try {
-					const selected = await service.captureSelection();
 					if (color === "none") {
-						const count = await service.clearExcerptColor(selected);
+						const count = await service.clearExcerptColor(await service.captureSelection());
 						new Notice(count ? "已去除选区的摘录颜色" : "选区中没有摘录颜色");
 					} else {
-						const record = await service.markExcerpt(selected, color);
+						const record = await service.markCurrentExcerpt(color);
 						savedNotice("原句摘录", record.annotationPath, () => this.openExcerptBrowser({ annotationPath: record.annotationPath, id: record.id }));
 					}
 				} catch (error) { new Notice(error instanceof Error ? error.message : String(error)); }

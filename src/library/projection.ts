@@ -10,6 +10,7 @@ import type {
 	LibraryRecordObject, LibrarySourceCapabilities, LibrarySourceDescription, LibraryAnnotationObject, LibrarySourceObject,
 } from "./types";
 
+export const LIBRARY_OBJECT_LIMIT = 10000;
 const ID_KINDS = ["doi", "pmid", "pmcid"] as const;
 const ref = (item: LibraryObjectRef): LibraryObjectRef => ({ kind: item.kind, id: item.id });
 const refKey = (item: LibraryObjectRef): string => JSON.stringify([item.kind, item.id]);
@@ -143,7 +144,7 @@ function paper(items: LibraryObject[], conflicts: LibraryDiagnostic[], issues: M
  * including ambiguous bridges; its objects remain separate and retain their own metadata.
  */
 export function projectLibrary(input: readonly LibraryObject[]): LibraryProjection {
-	if (input.length > 10000) throw new Error("文献聚合超过 10000 个对象，请缩小范围");
+	if (input.length > LIBRARY_OBJECT_LIMIT) throw new Error(`文献聚合超过 ${LIBRARY_OBJECT_LIMIT} 个对象，请缩小范围`);
 	const seen = new Set<string>(), excluded: LibraryObjectRef[] = [], items: LibraryObject[] = [];
 	for (const item of input) {
 		checkObject(item);

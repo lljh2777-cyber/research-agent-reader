@@ -37,6 +37,7 @@ export class TopicWorkspaceController {
 	private repairingSearch = false;
 	private catalog: TopicListItem[] = [];
 	private catalogReady = false;
+	private refreshing?: Promise<void>;
 	loadingTotal = 0;
 	get items(): TopicListItem[] { return this.catalog.slice(0, this.limit); }
 	get total(): number { return this.catalog.length; }
@@ -139,10 +140,13 @@ export class TopicWorkspaceController {
 		if (!this.catalogReady) await this.refresh();
 	}
 	async refresh(): Promise<void> {
-		await this.operation("loading", async () => {
+		if (this.refreshing) return this.refreshing;
+		const scan = this.operation("loading", async () => {
 			const stamp = await this.readSelected();
 			await this.readList({ selectedStamp: stamp });
 		});
+		this.refreshing = scan;
+		try { await scan; } finally { this.refreshing = undefined; }
 	}
 	private async readList({ selectedStamp, savedId, missing }: {
 		selectedStamp?: string; savedId?: string; missing?: Set<TopicListItem | Activity>;

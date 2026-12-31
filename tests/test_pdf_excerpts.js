@@ -15,15 +15,27 @@ const {projectLibrary}=loadReading("library/projection.ts",mocks);
 const {readPaperLibrary}=loadReading("library/reader.ts",mocks);
 const {openPdfExcerpt,pdfHighlightRanges}=loadReading("annotations/native-pdf-excerpt.ts",mocks);
 function fixture(){
- const f=current={bytes:Buffer.from("%PDF-1.7\nunique immutable bytes\n%%EOF"),pageCount:3,loads:0,destroyed:0,items:[{str:"😀 repeated",hasEOL:true},{str:" sentence",hasEOL:true},{str:"",hasEOL:true},{str:"😀 repeated",hasEOL:true},{str:" sentence",hasEOL:false},{str:" <script>not executable</script> <!-- agent-dashboard:manual-end -->",hasEOL:false}]};
+ const f=current={bytes:Buffer.from("%PDF-1.7\nunique immutable bytes\n%%EOF"),pageCount:3,reads:0,loads:0,destroyed:0,items:[{str:"😀 repeated",hasEOL:true},{str:" sentence",hasEOL:true},{str:"",hasEOL:true},{str:"😀 repeated",hasEOL:true},{str:" sentence",hasEOL:false},{str:" <script>not executable</script> <!-- agent-dashboard:manual-end -->",hasEOL:false}]};
  const source="papers/native/source.pdf",files=new Map([[source,{file:new TFile(source)}]]),writes=[],opened=[];
  const app={vault:{getAbstractFileByPath:p=>files.get(p)?.file||null,getMarkdownFiles:()=>[...files.values()].map(v=>v.file).filter(v=>v instanceof TFile&&v.extension==="md"),
- read:async file=>{assert.equal(file.extension,"md","PDF must never be decoded as Markdown");return files.get(file.path).text;},readBinary:async()=>{await f.onRead?.();return Uint8Array.from(f.bytes).buffer;},
+ read:async file=>{assert.equal(file.extension,"md","PDF must never be decoded as Markdown");return files.get(file.path).text;},readBinary:async()=>{f.reads++;await f.onRead?.();return Uint8Array.from(f.bytes).buffer;},
  createFolder:async p=>files.set(p,{file:{path:p}}),create:async(p,text)=>{assert.ok(!files.has(p));const file=new TFile(p);files.set(p,{file,text});writes.push(p);return file;},
  process:async(file,fn)=>{const v=files.get(file.path);v.text=fn(v.text);writes.push(file.path);}},workspace:{getLeaf:()=>{opened.push("opened");throw Error("unexpected navigation");}}};
- const creator=new AnnotationService(app,new Proxy({},{get(){throw Error("No model/settings access");}})),service=new ExcerptLibraryService(app);
+ const creator=new AnnotationService(app,new Proxy({},{get(_,key){if(key==="settings")return {libraryDirectories:{papers:"papers"}};throw Error("No model access");}})),service=new ExcerptLibraryService(app);
  const selection=(page=2,start=pdfPageText(f.items).text.lastIndexOf("😀 repeated"))=>{const t=pdfPageText(f.items),end=start+"😀 repeated\n sentence".length;return {sourcePath:source,selectedText:t.text.slice(start,end),sourceStart:start,sourceEnd:end,prefix:t.text.slice(Math.max(0,start-80),start),suffix:t.text.slice(end,end+80),section:"untrusted",context:"untrusted",isTableCell:false,anchorRect:{},pdfExcerpt:pdfReceipt(f.bytes,page,f.pageCount,t,start,end)};};
  return Object.assign(f,{source,files,writes,opened,app,creator,service,selection});
+}
+// Exercise the palette path with the viewer's existing page and a separate PDF.js verifier.
+function display(f) {
+ const shown=Buffer.from(f.bytes),nodes=f.items.map((item,i)=>({nodeType:1,dataset:{idx:String(i)},textContent:item.str,closest:q=>q==="[data-idx]"?nodes[i]:layer}));
+ const range={startContainer:nodes[3],endContainer:nodes[4],startOffset:0,endOffset:nodes[4].textContent.length,cloneRange:()=>range,getBoundingClientRect:()=>({})};
+ const ownerDocument={defaultView:{getSelection:()=>({rangeCount:1,isCollapsed:false,getRangeAt:()=>range})},createRange(){
+  let text;return {selectNodeContents(){},setEnd(node,offset){text=node.textContent.slice(0,offset);},toString:()=>text};
+ }};
+ const layer={ownerDocument,isConnected:true,closest:()=>({dataset:{pageNumber:"2"}}),contains:n=>nodes.includes(n),querySelectorAll:()=>nodes};
+ const doc={numPages:f.pageCount,getData:async()=>shown,getPage:async()=>({getTextContent:async()=>({items:f.items})})};
+ const view={getViewType:()=>"pdf",file:f.files.get(f.source).file,contentEl:{ownerDocument,contains:n=>n===layer||nodes.includes(n)},viewer:{child:{pdfViewer:{pdfDocument:doc}}}};
+ f.app.workspace.activeLeaf={view};
 }
 let count=0;async function test(name,run){await run();count++;console.log("PASS PDF excerpts: "+name);}
 (async()=>{
@@ -39,11 +51,65 @@ let count=0;async function test(name,run){await run();count++;console.log("PASS 
   assert.equal((raw.match(/<!-- agent-dashboard:manual-end -->/g)||[]).length,1);assert.deepEqual(readLibraryAnnotations(raw,r.annotationPath,()=>({})).records[0].roles,["original_quote","personal_note"]);
   assert.equal(f.loads,f.destroyed);assert.ok(f.writes.every(p=>p===f.source+".annotations.md"));
  });
+ await test("each PDF mark validates one document and re-reads bytes once just before writing",async()=>{
+  const f=fixture(),s=f.selection(),first=await f.creator.markExcerpt(s,"green");
+  assert.deepEqual([f.reads,f.loads,f.destroyed],[2,1,1]);
+  const same=await f.creator.markExcerpt(s,"blue");
+  assert.equal(first.id,same.id);assert.equal(same.color,"blue");
+  assert.deepEqual([f.reads,f.loads,f.destroyed],[4,2,2]);
+  const next=await f.creator.createExcerpt(f.selection(1));
+  assert.notEqual(first.id,next.id);assert.deepEqual([f.reads,f.loads,f.destroyed],[6,3,3]);
+ });
  await test("same occurrence is create-only, including concurrent save, response loss and service reload",async()=>{
   const f=fixture(),[a,b]=await Promise.all([f.creator.createExcerpt(f.selection(),"keep"),f.creator.createExcerpt(f.selection(),"other")]);assert.equal(a.id,b.id);assert.equal(f.writes.length,1);
   const restarted=new AnnotationService(f.app,{}),before=f.files.get(a.annotationPath).text;assert.equal((await restarted.findAnnotationForSelection(f.selection())).id,a.id);
   await restarted.createExcerpt(f.selection(),"replacement");assert.equal(f.files.get(a.annotationPath).text,before);
   const create=f.app.vault.create;f.app.vault.create=async(...args)=>{await create(...args);throw Error("response lost");};assert.ok((await restarted.createExcerpt(f.selection(1))).pdfExcerpt);assert.equal(f.writes.length,2);
+ });
+ await test("native palette shares verification across capture, lookup and write but not across clicks",async()=>{
+  const f=fixture();display(f);
+  const first=await f.creator.markCurrentExcerpt("green");
+  assert.equal(first.selectedText,f.selection().selectedText);assert.equal(first.sourceAnchor.start,f.selection().sourceStart);
+  assert.deepEqual([f.reads,f.loads,f.destroyed,f.writes.length],[2,1,1,1]);
+  const second=await f.creator.markCurrentExcerpt("blue");
+  assert.equal(second.id,first.id);assert.equal(second.color,"blue");
+  assert.deepEqual([f.reads,f.loads,f.destroyed,f.writes.length],[4,2,2,2]);
+  f.bytes[12]^=1;
+  await assert.rejects(f.creator.markCurrentExcerpt("red"),/版本已变化/);
+  assert.equal(f.writes.length,2);assert.equal(f.loads,2);
+ });
+ await test("same-size PDF edits during verification block creation, append and recolor",async()=>{
+  for(const mode of ["create","append","recolor"]){
+   const f=fixture();display(f);
+   if(mode!=="create")await f.creator.createExcerpt(f.selection(mode==="append"?1:2),"kept note");
+   const before=f.writes.length,path=f.source+".annotations.md",text=f.files.get(path)?.text;
+   f.onPage=()=>{f.bytes[10]^=1;};
+   await assert.rejects(f.creator.markCurrentExcerpt("red"),/版本已变化/);
+   assert.equal(f.writes.length,before);assert.equal(f.files.get(path)?.text,text);assert.equal(f.loads,f.destroyed);
+  }
+ });
+ await test("an edit or cancellation while waiting for the annotation transaction also blocks the append",async()=>{
+  for(const event of ["change","cancel"]){
+   const f=fixture();display(f);
+   await f.creator.createExcerpt(f.selection(1));
+   const process=f.app.vault.process;
+   f.app.vault.process=async(file,fn)=>{
+    if(event==="cancel")await f.creator.dispose();
+    else f.files.get(f.source).file.stat.mtime=42;
+    return process(file,fn);
+   };
+   await assert.rejects(f.creator.markCurrentExcerpt("red"),event==="cancel"?/abort/i:/版本已变化/);
+   assert.equal(f.writes.length,1);
+  }
+ });
+ await test("closing during page extraction or last read aborts the mark without reusing the task",async()=>{
+  for(const phase of ["page","commit"]){
+   const f=fixture();display(f);
+   if(phase==="page")f.onPage=()=>{void f.creator.dispose();return new Promise(()=>{});};
+   else f.onRead=()=>{if(f.reads===2)void f.creator.dispose();};
+   await assert.rejects(f.creator.markCurrentExcerpt("blue"),/abort/i);
+   assert.deepEqual([f.writes.length,f.loads,f.destroyed],[0,1,1]);
+  }
  });
  await test("changed PDF bytes fail status, saving and navigation before opening any leaf",async()=>{
   const f=fixture(),s=f.selection(),r=await f.creator.createExcerpt(s);f.bytes=Buffer.from("%PDF changed");

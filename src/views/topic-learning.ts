@@ -49,7 +49,7 @@ export class TopicLearningView extends ItemView {
 		}, host.getTopicStudy().store, this.app);
 		this.map = new TopicStudyPanel(this.app, this.contentEl, host, {
 			back: () => this.showHome(),
-			editRoute: () => this.navigate(() => this.openRoute(this.studyController.topicId)),
+			editRoute: () => this.navigate(() => this.openRoute(this.studyController.topicId), true),
 			source: () => this.contextTopic === this.studyController.topicId ? this.source : {},
 			visible: () => this.screen === "map",
 			backgroundChanged: () => {
@@ -135,6 +135,9 @@ export class TopicLearningView extends ItemView {
 		});
 	}
 	private get busy(): boolean { return this.opening || this.controller.busy || this.studyController.busy || !!this.review?.busy; }
+	private get readingCatalogOnly(): boolean {
+		return this.controller.phase === "loading" && this.controller.loadingTotal > 0 && !this.opening && !this.studyController.busy && !this.review;
+	}
 	private closeReview(): void {
 		if (!this.review) return;
 		this.review.dispose(); this.review = undefined; this.contentEl.scrollTop = 0;
@@ -178,6 +181,12 @@ export class TopicLearningView extends ItemView {
 	private async showHome(): Promise<void> {
 		this.backgroundTopic = this.studyController.generating ? this.studyController.topicId : "";
 		this.setScreen("home");
+		if (this.controller.loadingTotal) {
+			// An early-opened map can change while other topics are still being checked.
+			const task = this.studyController;
+			if (!task.busy && task.study) this.controller.recordActivity(task.study, task.lastActivity);
+			this.render();
+		}
 		await this.controller.refresh();
 		// The refresh already rendered the final page. A background answer may have arrived during the scan.
 		if (this.backgroundTopic && !this.studyController.busy) {
@@ -459,7 +468,7 @@ export class TopicLearningView extends ItemView {
 		const more = this.moreButton(history);
 		// Leave the composer and search input intact during incremental loading, including IME composition.
 		this.paintHistory = () => {
-			if (c.loadingTotal) {
+			if (c.loadingTotal && !this.opening) {
 				progress?.setText("正在核对已有主题，已读取 " + c.total + " / " + c.loadingTotal + " 个");
 				review.setText("待复习 " + c.reviewCount + " 题");
 			}
@@ -476,11 +485,14 @@ export class TopicLearningView extends ItemView {
 		const c = this.controller, task = this.studyController;
 		const page = c.page(this.query, this.filter, task.hasDrafts ? { topicId: task.topicId, route: task.route, nodeId: task.firstDraft } : undefined);
 		const dirty = this.filter === "draft" && c.dirty;
+		const canOpenDuringScan = this.readingCatalogOnly && !c.dirty && !task.hasDrafts && !this.map.model.needsChoice;
 		homeDate ??= new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" });
 		for (const item of page.items) {
 			const { route, nodeId, editor } = item.match ?? {};
 			const resume = this.filter === "draft" && !this.busy && (editor ? dirty && c.draft.id === item.id
 				: !dirty && task.hasDrafts && task.topicId === item.id && task.route === route);
+			// A verified map is independent of the rest of the catalog. Editing and review need the full list.
+			const early = canOpenDuringScan && !editor && !!(route || item.scope);
 			const row = this.button(list, "", "open-map", () => { void this.navigate(async () => {
 				await this.openSavedSession(item.id, editor ? "route" : undefined, route);
 				if (this.screen !== "map" || !nodeId || nodeId === "__root__") return;
@@ -488,7 +500,7 @@ export class TopicLearningView extends ItemView {
 					throw new Error("匹配的问答已变化，请返回首页重新检索。");
 				}
 				this.map.revealNode(nodeId);
-			}); }, blocked && !resume);
+			}, early); }, blocked && !resume && !early);
 			row.dataset.topicId = item.id;
 			setIcon(row.createSpan({ cls: "rar-topic-row-icon", attr: { "aria-hidden": "true" } }), "git-branch");
 			const info = row.createSpan({ cls: "rar-topic-row-info" });
@@ -505,8 +517,8 @@ export class TopicLearningView extends ItemView {
 		else if (!page.count && !c.busy && !c.message) list.createEl("p", { cls: "rar-topic-empty", text: c.total ? "没有符合条件的主题。" : "还没有保存的主题。" });
 		more.hidden = !!c.loadingTotal || page.items.length >= page.count;
 	}
-	private async navigate(run: () => Promise<void>): Promise<void> {
-		if (this.closed || this.busy) return;
+	private async navigate(run: () => Promise<void>, allowDuringScan = false): Promise<void> {
+		if (this.closed || (this.busy && !(allowDuringScan && this.readingCatalogOnly))) return;
 		this.opening = true; this.controller.message = ""; this.render();
 		try { await run(); }
 		catch (error) {

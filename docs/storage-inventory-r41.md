@@ -36,7 +36,7 @@ pnpm storage:inventory --vault E:\paper-test --plugin-dir .obsidian/plugins/rese
 | `fulltext/`、`jats/` | 获取日志、快照及可能的唯一 PDF／XML／图像；暂留旧位置 | `src/fulltext/file-storage.ts`、`src/jats/provider.ts` |
 | `source-intake/`、`local-pdf-intake/`、`jats-intake/`、`jats-wiki/`、`ingest-records/` | 入库请求、事务、来源验证与生成记录，涉及任务所有权；暂留 | 对应入库服务和 `src/agent/ingest-records.ts` |
 | `task-output/`、`reading-runs/`、`reading-test-sessions/` | 任务完整输出、CLI 请求产物、验收历史；无法统一认定为缓存，暂留 | `src/runtime/task-output-persistence.ts`、`src/reading/backend.ts`、`store.ts` |
-| `retrieval-index/bge-v1.bin`、`learning-index/bge-v1.bin`（及 pending） | 派生向量缓存，未来可重建；本工具不清理 | `src/retrieval/store.ts` |
+| `retrieval-index/bge-v1.bin`、`learning-index/bge-v1.bin`（含 `.pending`、`.journal`） | 可重建的向量缓存，本工具不清理 | `src/retrieval/store.ts` |
 | `data.json` | 设置与问答／任务历史混合；保持本机，须专门拆分设计，不能整文件搬到共享根或整体丢弃 | `src/runtime/persistence.ts` |
 | 安装代码与未知文件 | 已知插件代码可重装；未知文件继续保留并报告 | 清单与保守兜底 |
 

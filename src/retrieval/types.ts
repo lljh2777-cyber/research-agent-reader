@@ -5,6 +5,7 @@ export const EMBEDDING_MODEL = "BAAI/bge-m3";
 export const RERANK_MODEL = "BAAI/bge-reranker-v2-m3";
 export const DIMENSIONS = 1024;
 export const INDEX_VERSION = 1;
+export const MAX_VECTORS = 20000;
 export const KNOWLEDGE_FOLDERS = ["sources", "concepts", "methods", "datasets", "synthesis", "mocs", "projects", "entities", "code", "r", "linux"];
 export const KNOWLEDGE_PREFIXES = KNOWLEDGE_FOLDERS.map(name => "wiki/" + name + "/");
 export interface KnowledgeDocument {
@@ -26,6 +27,10 @@ export interface RetrievalModels {
 	embed(input: string[], signal?: AbortSignal): Promise<Float32Array[]>;
 	rerank(query: string, input: string[], signal?: AbortSignal): Promise<Array<{ index: number; score: number }>>;
 }
-export interface VectorSnapshot { version: number; model: string; updated: string; vectors: Map<string, Float32Array>; documentHashes: Record<string, string>; }
-export interface VectorStorage { read(): Promise<VectorSnapshot | null>; write(snapshot: VectorSnapshot): Promise<void>; }
+export interface VectorSnapshot { version: number; model: string; updated: string; vectors: Map<string, Float32Array>; documentHashes: Record<string, string>; interrupted?: boolean; }
+export interface VectorStorage {
+	read(): Promise<VectorSnapshot | null>;
+	checkpoint?(batch: VectorSnapshot): Promise<void>;
+	write(snapshot: VectorSnapshot): Promise<void>;
+}
 export interface IndexStatus { state: "idle" | "building" | "ready" | "interrupted" | "error"; done: number; total: number; documents: number; changed: number; updated: string; message: string; }

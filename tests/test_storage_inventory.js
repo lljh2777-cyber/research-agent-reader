@@ -28,6 +28,9 @@ async function test(name, run) { await run(); count++; console.log("PASS storage
 		assert.equal(classify("fulltext/production/x.pdf").category, "durable-deferred");
 		assert.equal(classify("reading-runs/a/response.txt").category, "durable-deferred");
 		assert.equal(classify("retrieval-index/bge-v1.bin").category, "rebuildable-cache");
+		assert.equal(classify("retrieval-index/bge-v1.bin.journal").category, "rebuildable-cache");
+		assert.equal(classify("learning-index/bge-v1.bin.journal").category, "rebuildable-cache");
+		assert.equal(classify("learning-index/personal.journal").category, "unknown");
 		assert.equal(classify("retrieval-index/personal-note.md").category, "unknown");
 		assert.equal(classify("unrecognized/backups.json").category, "unknown");
 		assert.equal(classify("knowledge-pages/x.json").category, "durable");

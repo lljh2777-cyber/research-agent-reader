@@ -304,6 +304,74 @@ async function check(name, work) { await work(); checks++; console.log("PASS lib
 		const controller = new AbortController(); controller.abort();
 		await assert.rejects(scan(last, controller.signal), /abort/i);
 	});
+	await check("package discovery and loose papers share one directory inventory only within a scan", async () => {
+		const visits = new Map(), count = 2100;
+		const shelf = {
+			async list(dir) {
+				visits.set(dir, (visits.get(dir) || 0) + 1);
+				if (dir === "papers") return Array.from({ length: count }, (_, i) => ({ name: "p" + i, directory: true }));
+				return dir.startsWith("papers/") ? [{ name: "paper.md", directory: false }] : [];
+			},
+			async read() { return Buffer.from("Article"); },
+		};
+		const scan = () => readPaperLibrary(shelf, readonly(f.storage()), options);
+		const result = await scan();
+		assert.equal(result.papers.length, count);
+		assert.equal(result.complete, true);
+		assert.equal(visits.get("papers"), 1);
+		assert.equal(visits.get("papers/p0"), 1);
+		assert.ok(result.stats.directoriesRead < count + 20);
+		await scan();
+		assert.equal(visits.get("papers/p0"), 2);
+	});
+	await check("a mixed shelf stays usable when text exhausts the scan budget without implying verification", async () => {
+		const local = f.storage(), records = readonly(f.storage());
+		put(local, "papers/a.md", "first");
+		put(local, "papers/b.md", "overflow");
+		put(local, "papers/c.pdf", "%PDF-1.4\nBody\n%%EOF");
+		const reads = [], io = { ...readonly(local), async read(name, max) { reads.push(name); return local.read(name, max); } };
+		const scan = extra => readPaperLibrary(io, records, { ...options, maxBytes: 5, ...extra });
+		const result = await scan();
+		assert.equal(result.complete, false);
+		assert.ok(result.readIssues.some(issue => /预算/.test(issue.message) && issue.blocksRecords !== false));
+		assert.equal(result.stats.bytesRead, 5);
+		assert.deepEqual(reads, ["papers/a.md"]);
+		assert.equal(find(result, "papers/a.md").objects[0].source.verification.state, "verified");
+		assert.equal(find(result, "papers/c.pdf").objects[0].source.verification.state, "unverified");
+		assert.equal(find(result, "papers/b.md"), undefined);
+		await assert.rejects(scan({ sourcePaths: ["papers/a.md", "papers/b.md"] }), /预算/);
+		put(local, "papers/d.md", "ok");
+		const partial = await scan({ maxBytes: 7 });
+		assert.equal(partial.stats.bytesRead, 7);
+		assert.ok(find(partial, "papers/d.md"));
+		assert.equal(partial.complete, false);
+		const target = "papers/0.pdf";
+		put(local, target, "%PDF-1.4\nTarget\n%%EOF");
+		await assert.rejects(scan({ verifyPdfPath: target }), /预算/);
+		const verified = await scan({ verifyPdfPath: target, maxBytes: local.files.get(target).length });
+		assert.equal(verified.complete, false);
+		assert.equal(find(verified, target).objects[0].source.verification.state, "verified");
+		const controller = new AbortController();
+		const cancelled = { ...io, async read(name, max) { controller.abort(); return io.read(name, max); } };
+		await assert.rejects(readPaperLibrary(cancelled, records, { ...options, maxBytes: 5, signal: controller.signal }), /abort/i);
+	});
+	await check("deferred PDF metadata cannot exceed the projection ceiling or suppress already listed rows", async () => {
+		const folders = ["a", "b", "c"];
+		const io = {
+			async list(dir) {
+				if (dir === "papers") return folders.map(name => ({ name, directory: true }));
+				if (!dir.startsWith("papers/")) return [];
+				return Array.from({ length: 3400 }, (_, i) => ({ name: i + ".pdf", directory: false }));
+			},
+			async read() { assert.fail("the list must not read PDF bytes"); },
+		};
+		const result = await readPaperLibrary(io, readonly(f.storage()), { ...options, maxBytes: 1024 });
+		assert.equal(result.stats.filesRead, 0);
+		assert.equal(result.papers.length, 10000);
+		assert.equal(result.complete, false);
+		assert.equal(result.readIssues.filter(issue => /预算/.test(issue.message)).length, 1);
+		assert.ok(result.papers.every(p => !p.objects[0].capabilities.openOriginal.available));
+	});
 	await check("cancellation and byte budgets fail visibly without mutating any storage", async () => {
 		const controller = new AbortController(); controller.abort(); await assert.rejects(readPaperLibrary(v, p, { ...options, signal: controller.signal }), /abort/i);
 		const before = snapshot(vault); await assert.rejects(readPaperLibrary(v, p, { ...options, maxBytes: 1 }), /预算/);

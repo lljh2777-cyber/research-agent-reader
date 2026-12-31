@@ -49,7 +49,10 @@ async function main() {
 	const before = embeddings; await service.update(); assert.equal(embeddings - before, 1, "Only changed chunk should be embedded");
 	failModels = true; const fallback = await service.search("alpha"); assert.equal(fallback.mode, "lexical"); assert(fallback.warnings.some((line) => line.includes("回退"))); failModels = false;
 	const cancelled = new AbortController(); cancelled.abort(); await assert.rejects(service.search("alpha", { signal: cancelled.signal }), /abort/i);
-	failSave = true; await assert.rejects(service.update(), /disk full/); assert.equal(service.status.state, "error"); failSave = false;
+	failSave = true;
+	await service.update(); // No changed document or vector, so the store is untouched.
+	docs = [{ ...docs[0], path: "wiki/sources/renamed.md" }, other];
+	await assert.rejects(service.update(), /disk full/); assert.equal(service.status.state, "error"); failSave = false;
 	// Changes while the model is running must not return old evidence.
 	const racing = new KnowledgeRetrievalService(async () => docs, store, { ...models, async rerank(query, input) { const result = await models.rerank(query, input); docs = []; return result; } }, () => "rerank");
 	const raced = await racing.search("alpha"); assert.equal(raced.hits.length, 0); assert(raced.warnings.some((warning) => warning.includes("发生变化")));

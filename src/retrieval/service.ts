@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { chunkDocument, lexicalChunks, paperScope, queryDois } from "./chunks";
-import { EMBEDDING_MODEL, INDEX_VERSION, type DocumentScope, type IndexStatus, type KnowledgeChunk, type KnowledgeDocument, type KnowledgeHit, type KnowledgeResult, type RetrievalMode, type RetrievalModels, type SearchOptions, type VectorSnapshot, type VectorStorage } from "./types";
+import { EMBEDDING_MODEL, INDEX_VERSION, MAX_VECTORS, type DocumentScope, type IndexStatus, type KnowledgeChunk, type KnowledgeDocument, type KnowledgeHit, type KnowledgeResult, type RetrievalMode, type RetrievalModels, type SearchOptions, type VectorSnapshot, type VectorStorage } from "./types";
 
 export function reciprocalRankFusion(lists: KnowledgeChunk[][], limit = 64): KnowledgeChunk[] {
 	const values = new Map<string, { chunk: KnowledgeChunk; score: number }>();
@@ -18,14 +18,21 @@ export class KnowledgeRetrievalService {
 	private emit(): void { this.listeners.forEach((listener) => { try { listener(); } catch { /* View may have closed. */ } }); }
 	private load(): Promise<void> {
 		if (!this.loading) this.loading = (async () => {
-			try { this.snapshot = await this.storage.read(); if (this.snapshot) this.status = { ...this.status, state: "ready", updated: this.snapshot.updated, documents: Object.keys(this.snapshot.documentHashes).length, done: this.snapshot.vectors.size, total: this.snapshot.vectors.size, message: "已恢复本地索引" }; }
-			catch { this.status = { ...this.status, state: "error", message: "索引无法读取，查询会回退关键词；可重新更新索引" }; }
+			try {
+				const snapshot = await this.storage.read();
+				if (snapshot) {
+					this.snapshot = snapshot;
+					this.status = { ...this.status, state: snapshot.interrupted ? "interrupted" : "ready", updated: snapshot.updated,
+						documents: Object.keys(snapshot.documentHashes).length, done: snapshot.vectors.size, total: snapshot.vectors.size,
+						message: snapshot.interrupted ? "已恢复完成的批次，可继续更新索引" : "已恢复本地索引" };
+				}
+			} catch { this.status = { ...this.status, state: "error", message: "索引无法读取，查询会回退关键词；可重新更新索引" }; }
 			this.emit();
 		})(); return this.loading;
 	}
 	private async corpus(signal?: AbortSignal, scope?: DocumentScope): Promise<{ docs: KnowledgeDocument[]; chunks: KnowledgeChunk[] }> {
 		const docs = await this.readDocuments(signal, scope); const chunks: KnowledgeChunk[] = [];
-		for (const [i, doc] of docs.entries()) { signal?.throwIfAborted(); chunks.push(...chunkDocument(doc)); if (chunks.length > 20000) throw new Error("知识库超过 20,000 个片段上限"); if (i % 20 === 19) await delay(0, undefined, { signal }); }
+		for (const [i, doc] of docs.entries()) { signal?.throwIfAborted(); chunks.push(...chunkDocument(doc)); if (chunks.length > MAX_VECTORS) throw new Error("知识库超过 20,000 个片段上限"); if (i % 20 === 19) await delay(0, undefined, { signal }); }
 		return { docs, chunks };
 	}
 	async inspect(): Promise<IndexStatus> {
@@ -48,17 +55,54 @@ export class KnowledgeRetrievalService {
 		this.status = { ...this.status, state: "building", message: "正在读取知识笔记…" }; this.emit();
 		try {
 			const { docs, chunks } = await this.corpus(signal); const vectors = new Map<string, Float32Array>();
-			for (const chunk of chunks) { const vector = this.snapshot?.vectors.get(chunk.vectorKey); if (vector) vectors.set(chunk.vectorKey, vector); }
-			const pending = [...new Map(chunks.filter((chunk) => !vectors.has(chunk.vectorKey)).map((chunk) => [chunk.vectorKey, chunk])).values()];
-			this.status = { ...this.status, state: "building", total: chunks.length, documents: docs.length, done: chunks.filter((chunk) => vectors.has(chunk.vectorKey)).length, message: "正在构建向量；已有片段复用缓存，限流时会等待" }; this.emit();
-			const save = async () => { const snapshot: VectorSnapshot = { version: INDEX_VERSION, model: EMBEDDING_MODEL, vectors: new Map(vectors), documentHashes: Object.fromEntries(docs.map((doc) => [doc.path, doc.hash])), updated: new Date().toISOString() }; await this.storage.write(snapshot); this.snapshot = snapshot; };
-			for (let i = 0; i < pending.length; i += 16) {
-				signal.throwIfAborted(); const batch = pending.slice(i, i + 16); const result = await this.models.embed(batch.map((chunk) => chunk.input), signal); signal.throwIfAborted();
-				if (result.length !== batch.length) throw new Error("嵌入响应数目不一致"); result.forEach((vector, index) => vectors.set(batch[index].vectorKey, vector));
-				// Checkpoint successful batches so stop/restart never repeats all uploads.
-				await save(); this.status.done = chunks.filter((chunk) => vectors.has(chunk.vectorKey)).length; this.emit(); await delay(0, undefined, { signal });
+			const missing = new Map<string, { input: string; count: number }>();
+			let done = 0;
+			for (const { vectorKey, input } of chunks) {
+				const vector = this.snapshot?.vectors.get(vectorKey);
+				if (vector) { vectors.set(vectorKey, vector); done++; continue; }
+				const item = missing.get(vectorKey);
+				if (item) item.count++;
+				else missing.set(vectorKey, { input, count: 1 });
 			}
-			signal.throwIfAborted(); await save();
+			const pending = [...missing];
+			const documentHashes = Object.fromEntries(docs.map(doc => [doc.path, doc.hash]));
+			const snapshot = (): VectorSnapshot => ({ version: INDEX_VERSION, model: EMBEDDING_MODEL, vectors, documentHashes, updated: new Date().toISOString() });
+			const save = async () => { const value = snapshot(); await this.storage.write(value); this.snapshot = value; };
+			this.status = { ...this.status, state: "building", total: chunks.length, documents: docs.length, done, message: "正在构建向量；已有片段复用缓存，限流时会等待" }; this.emit();
+			signal.throwIfAborted();
+			if (!pending.length && this.snapshot && !this.snapshot.interrupted && this.snapshot.vectors.size === vectors.size
+				&& Object.keys(this.snapshot.documentHashes).length === docs.length && docs.every(doc => this.snapshot!.documentHashes[doc.path] === doc.hash)) {
+				this.status = { ...this.status, state: "ready", changed: 0, message: "索引已是最新" };
+				return;
+			}
+			// Prune obsolete keys before appending if the old cache and new batches would exceed the recovery limit.
+			if ((this.snapshot?.vectors.size || 0) + pending.length > MAX_VECTORS) await save();
+			// Until the final merge, memory and replay both expose the base plus confirmed batches.
+			const available = new Map(this.snapshot?.vectors);
+			try {
+				for (let i = 0; i < pending.length; i += 16) {
+					signal.throwIfAborted();
+					const batch = pending.slice(i, i + 16);
+					const result = await this.models.embed(batch.map(([, item]) => item.input), signal);
+					signal.throwIfAborted();
+					if (result.length !== batch.length) throw new Error("嵌入响应数目不一致");
+					const delta = new Map(batch.map(([key], index) => [key, result[index]]));
+					const current = snapshot();
+					await this.storage.checkpoint?.({ ...current, vectors: delta, documentHashes: {} });
+					for (const [key, item] of batch) {
+						const vector = delta.get(key)!;
+						available.set(key, vector); vectors.set(key, vector); this.status.done += item.count;
+					}
+					this.snapshot = { ...current, vectors: available, documentHashes: this.snapshot?.documentHashes || {}, interrupted: true };
+					this.emit(); await delay(0, undefined, { signal });
+				}
+				signal.throwIfAborted();
+			} catch (error) {
+				// Snapshot-only adapters can still keep completed work on a controlled stop.
+				if (!this.storage.checkpoint && this.status.done > done) await save();
+				throw error;
+			}
+			await save();
 			const latest = await this.readDocuments(signal); const latestHashes = Object.fromEntries(latest.map((doc) => [doc.path, doc.hash]));
 			const changed = [...new Set([...Object.keys(latestHashes), ...Object.keys(this.snapshot!.documentHashes)])].filter((file) => latestHashes[file] !== this.snapshot!.documentHashes[file]).length;
 			this.status = { ...this.status, state: "ready", changed, updated: this.snapshot!.updated, message: changed ? "构建期间原文有变化，请再次更新；旧向量不会关联新文本" : "索引已更新" };

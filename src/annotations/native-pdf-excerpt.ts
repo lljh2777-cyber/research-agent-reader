@@ -1,7 +1,7 @@
 import { App, TFile, loadPdfJs, type WorkspaceLeaf } from "obsidian";
 import { bytesDigest } from "../papers/identity";
 import type { ColorSpan } from "./color-ranges";
-import { PDF_EXCERPT_MAX_BYTES, PDF_EXCERPT_MAX_PAGES, pdfPageText, pdfReceipt, pdfRecordSelection, preparePdfExcerpt, supportsPdfExcerpt, type PdfPageText } from "./pdf-excerpt";
+import { PDF_EXCERPT_MAX_BYTES, PDF_EXCERPT_MAX_PAGES, pdfPageText, pdfReceipt, pdfRecordSelection, preparePdfExcerpt, supportsPdfExcerpt, validPdfExcerpt, type PdfPageText } from "./pdf-excerpt";
 import type { AnnotationRecord, AnnotationSelection } from "./types";
 
 export interface PdfDocument {
@@ -72,7 +72,9 @@ function validateLayer(layer: HTMLElement, page: PdfPageText): void {
 	}
 	if (page.items.some((item, i) => item.str && !seen.has(i))) throw failure();
 }
-export async function captureNativePdfSelection(app: App): Promise<AnnotationSelection> {
+/** Capture only what the viewer displayed. Callers must verify against the vault before using it. */
+export async function captureDisplayedPdfSelection(app: App, signal?: AbortSignal): Promise<AnnotationSelection> {
+	signal?.throwIfAborted();
 	const current = selectionView(app), view = current?.view, selection = view?.contentEl.ownerDocument.defaultView?.getSelection();
 	if (!view?.file || !selection || selection.rangeCount !== 1 || selection.isCollapsed) throw failure();
 	const range = selection.getRangeAt(0).cloneRange(), layer = element(range.startContainer)?.closest<HTMLElement>(".textLayer"), last = element(range.endContainer)?.closest(".textLayer");
@@ -80,27 +82,43 @@ export async function captureNativePdfSelection(app: App): Promise<AnnotationSel
 	if (!layer || layer !== last || !pageEl || !view.contentEl.contains(layer) || !doc || typeof doc.getData !== "function") throw failure();
 	const page = Number(pageEl.dataset.pageNumber);
 	if (!Number.isSafeInteger(page) || page < 1 || page > doc.numPages || doc.numPages > PDF_EXCERPT_MAX_PAGES) throw failure();
-	const anchorRect = range.getBoundingClientRect(), bytes = await readPdfBytes(app, sourcePath);
-	const shown = await doc.getData();
-	if (shown.length !== bytes.length || bytesDigest(shown) !== bytesDigest(bytes)) throw new Error("阅读器仍显示另一版本的 PDF，请关闭此页并重新打开后划选");
+	const file = view.file, anchorRect = range.getBoundingClientRect();
+	if (file.stat?.size > PDF_EXCERPT_MAX_BYTES) throw new Error("PDF 超过 64 MiB 摘录核对上限");
+	const bytes = await doc.getData(); signal?.throwIfAborted();
+	if (!bytes.length || bytes.length > PDF_EXCERPT_MAX_BYTES) throw new Error("PDF 文件为空或超过 64 MiB 上限");
 	const text = pdfPageText((await (await doc.getPage(page)).getTextContent({ disableNormalization: true })).items);
-	if (!current?.isCurrent() || view.file?.path !== sourcePath || view.viewer?.child?.pdfViewer?.pdfDocument !== doc || !layer.isConnected) throw new Error("PDF 阅读视图已变化，请重新选择");
+	signal?.throwIfAborted();
+	if (!current?.isCurrent() || view.file !== file || file.path !== sourcePath || app.vault.getAbstractFileByPath(sourcePath) !== file
+		|| view.viewer?.child?.pdfViewer?.pdfDocument !== doc || !layer.isConnected) throw new Error("PDF 阅读视图已变化，请重新选择");
 	validateLayer(layer, text);
 	const start = boundary(layer, text, range.startContainer, range.startOffset), end = boundary(layer, text, range.endContainer, range.endOffset);
 	if (end - start > 600) throw new Error("单次最多保存 600 个字符，请缩小 PDF 选区");
 	const result: AnnotationSelection = { sourcePath, selectedText: text.text.slice(start, end), sourceStart: start, sourceEnd: end,
 		prefix: text.text.slice(Math.max(0, start - 80), start), suffix: text.text.slice(end, end + 80), section: `PDF 第 ${page} 页（文件页码）`,
 		context: "", isTableCell: false, anchorRect, pdfExcerpt: pdfReceipt(bytes, page, doc.numPages, text, start, end) };
-	preparePdfExcerpt(result, bytes, text, doc.numPages);
+	if (!validPdfExcerpt(result.pdfExcerpt, { start, end, prefix: result.prefix, suffix: result.suffix }, result.selectedText)) throw failure();
 	result.context = result.pdfExcerpt!.context;
 	return result;
 }
-export async function verifyPdfSelection(app: App, selection: AnnotationSelection, signal?: AbortSignal): Promise<ReturnType<typeof preparePdfExcerpt>> {
+export async function captureNativePdfSelection(app: App): Promise<AnnotationSelection> {
+	const selection = await captureDisplayedPdfSelection(app);
+	await checkPdfVersion(app, selection);
+	return selection;
+}
+
+export async function checkPdfVersion(app: App, selection: AnnotationSelection, signal?: AbortSignal): Promise<Uint8Array> {
 	const bytes = await readPdfBytes(app, selection.sourcePath, signal), r = selection.pdfExcerpt;
 	if (!r || bytes.length !== r.byteLength || bytesDigest(bytes) !== r.digest) throw new Error("PDF 文件版本已变化；保留历史摘录，需复查");
+	return bytes;
+}
+
+export async function verifyPdfSelection(app: App, selection: AnnotationSelection, signal?: AbortSignal): Promise<ReturnType<typeof preparePdfExcerpt>> {
+	const bytes = await checkPdfVersion(app, selection, signal), r = selection.pdfExcerpt!;
 	const pdfjs = await loadPdfJs(); signal?.throwIfAborted();
 	const task = pdfjs.getDocument({ data: bytes.slice(), isEvalSupported: false });
-	const abort = () => { void Promise.resolve(task.destroy()).catch(() => {}); };
+	let cancel: (reason: unknown) => void;
+	const cancelled = new Promise<never>((_, reject) => { cancel = reject; });
+	const abort = () => cancel(signal?.reason);
 	signal?.addEventListener("abort", abort, { once: true });
 	let timeout: ReturnType<typeof setTimeout> | undefined;
 	try {
@@ -110,7 +128,7 @@ export async function verifyPdfSelection(app: App, selection: AnnotationSelectio
 			const page = pdfPageText((await (await doc.getPage(r.page)).getTextContent({ disableNormalization: true })).items); signal?.throwIfAborted();
 			return preparePdfExcerpt(selection, bytes, page, doc.numPages);
 		};
-		return await Promise.race([operation(), new Promise<never>((_, reject) => { timeout = setTimeout(() => { abort(); reject(new Error("PDF 页内核对超时，请稍后重试")); }, 15000); })]);
+		return await Promise.race([operation(), cancelled, new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("PDF 页内核对超时，请稍后重试")), 15000); })]);
 	} finally { if (timeout) clearTimeout(timeout); signal?.removeEventListener("abort", abort); await task.destroy(); }
 }
 export async function pdfExcerptStatus(app: App, record: AnnotationRecord, signal?: AbortSignal): Promise<string> {

@@ -742,6 +742,54 @@ async function crossTopicReview() {
 	}
 	await view.onClose();
 }
+async function openVerifiedHistoryDuringScan() {
+	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
+	const study = new TopicStudyService(new TopicStudyStore(io), topics);
+	const app = { workspace: { requestSaveLayout() {} } };
+	const host = { getTopicLearning:()=>topics, getTopicStudy:()=>study, getTopicModels:()=>[], getTopicLayout:()=>"side" };
+	const routes = new Map();
+	for (let i=0; i<7; i++) {
+		const rev = await topics.createMap("已确认 " + i, { mode:"free", papers:[] });
+		const id = rev.session.id, route = await study.start(id, rev.digest);
+		routes.set(id, route);
+		const { study:s } = await study.generate(id, route, (await study.get(id, route)).head, { kind:"next" },
+			() => ({ name:"mock", model:"mock", complete:async()=>"# 讲解\n\n正文" }));
+		await study.mark(id, route, s.head, s.nodes[0].id, "question");
+	}
+	const read = topics.store.readForList.bind(topics.store);
+	let release, checks = 0;
+	const tail = new Promise(resolve=>{release=resolve;});
+	topics.store.readForList = async (...args) => { if (++checks > 4) await tail; return read(...args); };
+	const view = new TopicLearningView({app},host), el = view.contentEl;
+	const action = key=>el.querySelector('[data-topic-action="'+key+'"]');
+	const loaded = view.setState({ screen:"home" });
+	try {
+		await until(()=>view.controller.loadingTotal === 7);
+		const first = action("open-map"), id = first.dataset.topicId;
+		assert(!first.disabled, "verified maps should open before unrelated history finishes");
+		assert(action("review-queue").disabled && action("plan-route").disabled);
+		const input = el.querySelector('[data-topic-field="question"]');
+		input.value = "未发送"; input.oninput(); first.click();
+		await until(()=>!view.opening);
+		assert.equal(view.getState().screen,"home");
+		assert.equal(view.getState().question,"未发送");
+		action("clear-home-draft").click();
+		action("open-map").click();
+		await until(()=>!view.opening && view.getState().screen==="map");
+		assert.equal(view.studyController.route,routes.get(id));
+		assert.equal(view.studyController.topicId,id);
+		await view.studyController.mark("understood");
+		el.querySelector('[data-study-action="back-topics"]').click();
+		await until(()=>!!action("open-map"));
+		assert(!action("open-map").disabled && action("review-queue").disabled);
+		assert.equal(view.controller.total,4);
+	} finally { release(); await loaded; }
+	assert.equal(checks,7);
+	assert.equal(view.controller.total,7);
+	assert.equal(view.controller.reviewCount,6);
+	assert(!action("review-queue").disabled);
+	await view.onClose();
+}
 async function reopenHistory() {
 	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
 	const study = new TopicStudyService(new TopicStudyStore(io),topics), free = {mode:"free",papers:[]};
@@ -1095,6 +1143,7 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	await paperPlanning();
 	await assessmentReview();
 	await crossTopicReview();
+	await openVerifiedHistoryDuringScan();
 	await reopenHistory();
 	await backgroundAndFigures();
 	await fileRefsAndPassages(topics, vault, md);
