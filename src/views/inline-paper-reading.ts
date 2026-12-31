@@ -1,3 +1,4 @@
+import { questionStatus, readingRecipient } from "../reading/question-status";
 import { isAnnotationFile } from "../runtime/library-directories";
 import { renderReadingCitations } from "./reading-citations";
 import { Component, MarkdownRenderer, Notice } from "obsidian";
@@ -36,6 +37,8 @@ export class InlinePaperReading {
 	private readonly mounts = new Map<HTMLElement, HTMLElement>();
 	private selected = "";
 	private readonly profileSelect: HTMLSelectElement;
+	private displayedKey?: string;
+	private readonly connect: HTMLButtonElement;
 	private readonly guideIndex: GuideEvidenceIndex;
 	private readonly guideFallback: HTMLElement;
 	private guideLinks = new Map<string, GuideTarget[]>();
@@ -49,11 +52,11 @@ export class InlinePaperReading {
 	constructor(readonly reader: BilingualReader, toolbar: HTMLElement, private annotations: AnnotationService,
 		private workspace: ReadingWorkspaceService, private canonical: () => Promise<{ key: string; aliases: string[] }>,
 		private edit: (record: AnnotationRecord, rect: DOMRect, origin: HTMLElement) => void,
-		private models: { profiles(): {id:string;name:string;model:string}[]; resolve(id?:string):string }) {
+		private models: { profiles(): import("../providers/profile").ProviderProfile[]; resolve(id?:string):string; configure(onReturn:()=>void):void }) {
 		this.profileSelect = toolbar.createEl("select",{attr:{"aria-label":"本篇论文的阅读模型",title:"本篇论文后续回答使用的 API"}});
-		this.profileSelect.createEl("option",{value:"",text:"选择阅读模型"});
-		for (const profile of models.profiles()) this.profileSelect.createEl("option",{value:profile.id,text:profile.name+" · "+profile.model});
-		this.profileSelect.onchange = () => { void this.changeModel().catch(e=>new Notice(String(e))); };
+		this.connect = button(toolbar, "连接并测试模型", () => this.configure());
+		this.refreshProfiles();
+		this.profileSelect.onchange = () => { void this.changeModel().catch(e=>new Notice(String(e))).finally(() => { if (!this.signal.aborted) { this.refreshProfiles(); this.render(true); } }); };
 
 		const body = reader.options.host.querySelector<HTMLElement>(".agent-bilingual-workspace")!;
 		this.guideIndex = new GuideEvidenceIndex(this.doc.files.en);
@@ -65,9 +68,29 @@ export class InlinePaperReading {
 			if (kind === "guide") { void this.openGuide().catch(error => this.showGuideError(error)); return; }
 			if (kind === "turn" && this.session) this.reveal(this.session.id, id);
 			if (kind === "passage") this.revealPassage(id);
-		});
+		}, () => questionStatus(this.activeProfile()?.model, "本文", false));
 		this.renderer.load();
 		this.indexTargets();
+	}
+	private activeProfile() {
+		const id = this.models.resolve(this.session?.backend);
+		return this.models.profiles().find(p => p.id === id);
+	}
+	private refreshProfiles() {
+		this.profileSelect.empty();
+		this.profileSelect.createEl("option", { value: "", text: "选择阅读模型" });
+		for (const profile of this.models.profiles()) this.profileSelect.createEl("option", { value: profile.id, text: profile.name + " · " + profile.model });
+		const model = readingRecipient(this.activeProfile());
+		this.profileSelect.value = model?.id || "";
+		this.displayedKey = model?.key;
+		this.connect.hidden = !!this.profileSelect.value;
+	}
+	private configure() {
+		this.models.configure(() => {
+			if (this.signal.aborted) return;
+			this.refreshProfiles();
+			this.render(true);
+		});
 	}
 	private async changeModel() {
 		const profileId = this.profileSelect.value;
@@ -96,7 +119,7 @@ export class InlinePaperReading {
 	}
 	async start() {
 		const {app} = this.reader.options;
-		const clean = () => { this.renderer.unload(); this.profileSelect.remove(); for (const mount of this.mounts.values()) mount.remove(); this.map.dispose(); this.guideFallback.remove(); };
+		const clean = () => { this.renderer.unload(); this.profileSelect.remove(); this.connect.remove(); for (const mount of this.mounts.values()) mount.remove(); this.map.dispose(); this.guideFallback.remove(); };
 		this.signal.addEventListener("abort",clean,{once:true});
 		const { key, aliases } = await this.canonical();
 		this.key = key;
@@ -104,7 +127,7 @@ export class InlinePaperReading {
 		await this.workspace.ready();
 		if (this.signal.aborted) return;
 		const current = this.session;
-		this.profileSelect.value = this.models.resolve(current?.backend);
+		this.refreshProfiles();
 		this.opened = current?.ui.inlineBranchId || "";
 		const branch = current?.branches.find(b => b.id === this.opened);
 		this.selected = current?.ui.inlineFocusId || branch?.nodeIds[branch.nodeIds.length - 1] || current?.ui.selectedId || "";
@@ -219,19 +242,23 @@ export class InlinePaperReading {
 		if (this.workspace.repository.isCloseError(error, this.workspace.closeReason)) return;
 		new Notice(String(error));
 	}
-	async openGuide() {
+	async openGuide(expectedKey?: string) {
 		if (this.reader.stale || !this.key) throw new Error("请重新打开论文后开始带读");
 		const s = this.session;
 		const id = s && (guideParent(s,this.selected)?.id || s.mainIds[s.mainIds.length-1]);
 		if (s && id) this.reveal(s.id,id);
-		else await this.advanceGuide();
+		else await this.advanceGuide(undefined, expectedKey);
 	}
-	private async advanceGuide(previous?: string) {
+	private async advanceGuide(previous?: string, expectedKey = this.displayedKey) {
 		if (this.guideStarting || this.reader.stale) return;
+		const model = readingRecipient(this.activeProfile());
+		if (!model) { this.configure(); return; }
+		if (model.key !== expectedKey || model.id !== this.profileSelect.value) throw new Error("带读模型与页面显示不符，请在正文中确认阅读模型后再开始");
 		this.guideStarting = true;
 		try {
-			const {id} = await this.workspace.open("article", this.key, this.profileSelect.value, "");
+			const {id} = await this.workspace.open("article", this.key, model.id, "");
 			if (this.session?.id !== id) throw new Error("论文版本已变化，请核对正文后继续");
+			if (readingRecipient(this.activeProfile())?.key !== model.key) throw new Error("带读模型已变化，请确认后再开始");
 			let started = "";
 			await this.workspace.advance(id, {expectedParentId:previous, prepared:async nodeId => {
 				started = nodeId;
@@ -290,8 +317,9 @@ export class InlinePaperReading {
 	private render(force=false) {
 		if(this.signal.aborted)return;
 		const s=this.session;
-		const signature=JSON.stringify(s?.nodes.map(n=>[n.id,n.status,n.title,n.content.length,n.error]));
+		const signature=JSON.stringify([s?.backend, s?.nodes.map(n=>[n.id,n.status,n.title,n.content.length,n.error])]);
 		if(!force && signature===this.signature)return;
+		if (this.displayedKey !== readingRecipient(this.activeProfile())?.key) this.refreshProfiles();
 		this.signature=signature || "";this.renderer.unload();this.renderer=new Component();this.renderer.load();
 		for(const m of this.mounts.values())m.remove();this.mounts.clear();
 		this.guideFallback.empty();
@@ -397,7 +425,10 @@ export class InlinePaperReading {
 		if (!b) {
 			const id = main!.id, next = s.mainIds[s.mainIds.indexOf(id)+1];
 			if (next) button(actions,"下一轮",()=>this.reveal(s.id,next));
-			else if (main!.status === "done" && !s.completed) button(actions,"继续主线",()=>void this.advanceGuide(id).catch(error => this.showGuideError(error)));
+			else if (main!.status === "done" && !s.completed) {
+				actions.createEl("small", { cls: "rar-question-status", text: questionStatus(this.activeProfile()?.model, "本文", false) });
+				button(actions,"继续主线",()=>void this.advanceGuide(id).catch(error => this.showGuideError(error)));
+			}
 			for (const child of s.branches.filter(x=>x.parentNodeId===id && !x.annotation)) {
 				const first = s.nodes.find(n=>n.id===child.nodeIds[0]);
 				if (first) button(actions,"↳ "+first.question,()=>this.reveal(s.id,first.id));
@@ -422,18 +453,24 @@ export class InlinePaperReading {
 		if(f.selection)form.createEl("blockquote",{text:annotationDisplayText(f.selection.selectedText)});
 		const input=form.createEl("textarea",{attr:{"aria-label":"分支问题",placeholder:f.child?"从这个回答展开什么新问题？":"你想弄清什么？",maxlength:String(4000 - (f.evidenceLabel ? f.evidenceLabel.length+1 : 0)),rows:"2"}});
 		input.value=f.value;input.oninput=()=>{f.value=input.value;};input.disabled=this.busy;
-		form.createEl("button",{text:f.parent?(f.child?"创建子分支":"发送追问"):"创建分支",attr:{type:"submit"}}).disabled=this.busy;
+		const profile = readingRecipient(this.activeProfile());
+		form.createEl("small", { cls: "rar-question-status", text: questionStatus(profile?.label, f.selection ? "选区与本文" : "本文与当前讨论", false) });
+		if (!profile) button(form, "连接并测试模型", () => this.configure());
+		form.createEl("button",{text:f.parent?(f.child?"创建子分支":"发送追问"):"创建分支",attr:{type:"submit"}}).disabled=this.busy || !profile;
 		button(form,"取消",()=>{if(!this.busy){this.composer=undefined;this.render(true);}});
-		form.onsubmit=e=>{e.preventDefault();if(!this.busy && f.value.trim())void this.send(f);};
+		form.onsubmit=e=>{e.preventDefault();if(profile && !this.busy && f.value.trim())void this.send(f,profile.key);};
 	}
-	private async send(f:Composer) {
+	private async send(f:Composer, expectedKey:string) {
+		if (!this.activeProfile()) { this.configure(); return; }
 		this.busy=true;this.render(true);
 		try {
 			if(this.reader.stale)throw new Error("原文已变化，请重新打开核对");
+			if (readingRecipient(this.activeProfile())?.key !== expectedKey) throw new Error("带读模型已变化，请确认后再发送");
 			let target:{sessionId:string;nodeId:string};
 			if(f.selection){
 				const record=await this.annotations.findAnnotationForSelection(f.selection) || await this.annotations.saveSelectionAnnotation(f.selection,{manualText:""},true);
 				this.signal.throwIfAborted();
+				if (readingRecipient(this.activeProfile())?.key !== expectedKey) throw new Error("带读模型已变化，请确认后再发送");
 				target=await this.annotations.attachForReading(record,f.value,record.aiText,this.signal,record.manualText,this.profileSelect.value);
 			}else{
 				const s=this.session!;const parent=s.nodes.find(n=>n.id===f.parent)!;

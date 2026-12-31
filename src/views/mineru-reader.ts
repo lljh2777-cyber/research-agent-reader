@@ -19,6 +19,7 @@ import { PdfPageWindow } from "../mineru/pdf-page-window";
 import { ReaderDocumentLoader } from "../reader/document-loader";
 import { isBilingualEntry, loadBilingualDocument } from "../reader/bilingual-document";
 import { FileSourceStorage } from "../sources/storage";
+import { paperGuideEntry } from "../reading/entry";
 import { type PaperDiscussionHost, BilingualReader } from "./bilingual-reader";
 import { verifyBilingual } from "../annotations/bilingual";
 import type { AnnotationRecord } from "../annotations/types";
@@ -456,13 +457,14 @@ export class MineruReaderView extends ItemView {
 			attr: { title: readerPackage.title },
 		});
 		const controls = header.createDiv({ cls: "agent-dashboard-mineru-top-controls" });
-		if (this.plugin.startTopicFromSource) {
-			const study = controls.createEl("button", { text: "以本文开始学习", attr: { type: "button" } });
-			this.onWorkspaceEvent(study, "click", () => { void this.plugin.startTopicFromSource?.(readerPackage.articlePath).catch(error => new Notice(String(error))); });
+		if (this.plugin.activateReadingWorkspace) {
+			const read = controls.createEl("button", { text: "带读本文", attr: { type: "button", title: "打开带读并核对原文与模型" } });
+			if (readerPackage.sourceKind === "jats") read.dataset.jatsAction = "interactive";
+			this.onWorkspaceEvent(read, "click", () => { void this.plugin.activateReadingWorkspace!(paperGuideEntry(readerPackage.articlePath)).catch(error => new Notice(String(error))); });
 		}
-		if (readerPackage.sourceKind === "jats" && this.plugin.activateReadingWorkspace) {
-			const read = controls.createEl("button", { text: "交互深读", attr: { "data-jats-action": "interactive" } });
-			this.onWorkspaceEvent(read, "click", () => { void this.plugin.activateReadingWorkspace!({ domain: "paper", source: { kind: "structured", path: readerPackage.articlePath } }).catch(error => new Notice(String(error))); });
+		if (this.plugin.startTopicFromSource) {
+			const study = controls.createEl("button", { text: "主题学习", attr: { type: "button", title: "带上本文，可加入其他文献做跨篇比较" } });
+			this.onWorkspaceEvent(study, "click", () => { void this.plugin.startTopicFromSource?.(readerPackage.articlePath).catch(error => new Notice(String(error))); });
 		}
 		const layout = controls.createEl("select", { cls: "agent-dashboard-reader-layout", attr: { "aria-label": "双栏阅读模式" } });
 		layout.createEl("option", { value: "reference", text: "正文＋图文／PDF" });

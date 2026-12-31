@@ -1,4 +1,5 @@
-import { Component, MarkdownRenderer, Modal, Notice, type App } from "obsidian";
+import { Component, MarkdownRenderer, Modal, type App } from "obsidian";
+import { savedNotice } from "./saved-notice";
 import { exportReading, readingExportHash, reviewReadingExport, safeReadingMarkdown, type ReadingExportReview, type ReadingExportScope } from "../reading/export";
 import { exportBodyText, readingAssociations, readingExportDiff, type AssociationSearch, type ReadingAssociation } from "../reading/export-review";
 import type { ReadingSession } from "../reading/types";
@@ -90,8 +91,11 @@ export class ReadingExportModal extends Modal {
 			const session = this.getSession(); const related = [...this.selected];
 			if (readingExportHash(session, this.exportScope, this.nodeId, { related, noteRoot: noteDirectory(this.app) }) !== this.review.hash) throw new Error("阅读内容已变化，请刷新预览后保存");
 			const result = await exportReading(this.app, session, this.exportScope, this.nodeId, { related, noteRoot: this.review.noteRoot, expectedHash: this.review.hash, relatedHashes: Object.fromEntries(this.candidates.map(candidate => [candidate.path, candidate.hash])) }, receipt => this.hooks?.prepared(receipt) || Promise.resolve());
-			await this.hooks?.finished(result);
-			this.close(); new Notice(result.warning || (result.reused ? "已打开已有学习笔记" : "已保存学习笔记")); this.openFile(result.path);
+			const warnings = result.warning ? [result.warning] : [];
+			try { await this.hooks?.finished(result); } catch { warnings.push("导出回执未能同步"); }
+			this.close();
+			try { await this.openFile(result.path); } catch { warnings.push("自动打开失败，请重试"); }
+			savedNotice("学习记录", result.path, () => this.openFile(result.path), warnings.join("。"));
 		} catch (error) { await this.hooks?.failed(error); if (!this.closed) this.status.textContent = error instanceof Error ? error.message : "导出失败，请重试"; }
 		finally { this.sending = false; if (!this.closed) { controls.forEach((control, index) => { control.disabled = disabled[index]; }); this.submit.disabled = false; this.scopeSelect.disabled = false; } }
 	}

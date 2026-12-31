@@ -99,7 +99,7 @@ export class PaperDiscussionMap {
 	private expanded = new Set<string>();
 
 	constructor(toolbar: HTMLElement, private workspace: HTMLElement,
-		private jump: (id: string, kind: MapNode["kind"], link?: GuideTarget) => void) {
+		private jump: (id: string, kind: MapNode["kind"], link?: GuideTarget) => void, private guideStatus?: () => string) {
 		this.toggle = toolbar.createEl("button", { text: "本文思路", attr: { type: "button", "aria-expanded": "false" } });
 		this.stage = document.createElement("div");
 		this.stage.className = "rar-map-stage";
@@ -142,7 +142,9 @@ export class PaperDiscussionMap {
 	private draw() {
 		this.list.empty();
 		if (!this.tree.nodes.has(MAIN_GUIDE)) {
-			const start = this.list.createEl("li").createEl("button", {text:"开始全文带读", attr:{type:"button"}});
+			const item = this.list.createEl("li");
+			if (this.guideStatus) item.createEl("small", { cls: "rar-question-status", text: this.guideStatus() });
+			const start = item.createEl("button", {text:"带读本文", attr:{type:"button"}});
 			start.onclick = () => { if (this.stage.clientWidth < 1040) this.setOpen(false); this.jump(MAIN_GUIDE, "guide"); };
 		}
 		const path = new Set<string>();

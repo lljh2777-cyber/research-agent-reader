@@ -13,6 +13,9 @@ for (const [query, page, label] of [
 	["API key", "direct-api", "API Key / 凭据"], ["导出", "library", "导出 Wiki 知识页"],
 	["ＳｉｌｉｃｏｎＦｌｏｗ", "retrieval", "硅基流动凭据"], ["embedding", "retrieval", "检索模型"],
 	["Codex 路径", "runtime", "Codex 可执行文件"], ["默认批注配置", "direct-api", "默认批注配置"],
+	["待处理", "library", "待处理"], ["需处理", "library", "待处理"], ["连接与测试", "direct-api", "模型连接"],
+	["带读本文", "direct-api", "全文带读使用的模型"], ["解释这一段", "direct-api", "默认批注配置"],
+	...["主题学习", "讲解模型", "知识库对话", "库内问答"].map(term => [term, "direct-api", "主题学习与知识库对话的讲解模型"]),
 ]) {
 	assert.ok(searchSettings(query).some(hit => hit.entry.page === page && hit.label === label), query);
 }

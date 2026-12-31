@@ -1,3 +1,4 @@
+import { paperGuideEntry } from "../reading/entry";
 import { Component, ItemView, MarkdownRenderer, Menu, Notice, TFile, setIcon, type App, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import { BILINGUAL_MARKDOWN_LIMIT, loadSelectedBilingualDocument } from "../reader/bilingual-document";
 import { applySplitDigests, bilingualEntryState, normalizeManualSplit, splitEntryPosition, splitProgress, type ManualSplitState } from "../reader/manual-split";
@@ -19,6 +20,7 @@ interface SplitHost extends PaperDiscussionHost {
 	app: App; openSelectionAnnotation(): Promise<void>;
 	chooseSplitReading(path: string, leaf?: WorkspaceLeaf): void;
 	openSplitSource(path: string, leaf: WorkspaceLeaf): Promise<void>;
+	activateReadingWorkspace(entry: import("../reading/entry").ReadingEntry): Promise<void>;
 	startTopicFromSource(path: string): Promise<void>;
 	rememberPaperSplit?(state: ManualSplitState): void;
 }
@@ -125,7 +127,10 @@ export class ManualSplitReaderView extends ItemView {
 		swap.addEventListener("click", () => { if (!swap.disabled) this.swap(); }, { signal });
 		const exit = bar.createEl("button", { text: "退出双栏", attr: { type: "button", "data-split-exit": "true" } });
 		exit.addEventListener("click", () => void this.host.openSplitSource(state.entry, this.leaf), { signal });
-		bar.createEl("button", { text: "以本文开始学习", attr: { type: "button", "data-split-study": "true" } }).addEventListener("click", () => {
+		bar.createEl("button", { text: "带读本文", attr: { type: "button", title: "打开带读并核对原文与模型" } }).addEventListener("click", () => {
+			void this.host.activateReadingWorkspace(paperGuideEntry(state.entry)).catch(error => new Notice(String(error)));
+		}, { signal });
+		bar.createEl("button", { text: "主题学习", attr: { type: "button", title: "带上本文，可加入其他文献做跨篇比较", "data-split-study": "true" } }).addEventListener("click", () => {
 			void this.host.startTopicFromSource(state.entry).catch(error => new Notice(String(error)));
 		}, { signal });
 		this.updateOrder();

@@ -1,3 +1,4 @@
+import { questionStatus } from "../reading/question-status";
 import { Component, MarkdownRenderer, Modal, Notice, type App } from "obsidian";
 import { setTimeout, clearTimeout } from "node:timers";
 import type AgentDashboardPlugin from "../plugin";
@@ -25,12 +26,17 @@ export class ReadingAssistantModal extends Modal {
 		const top = this.contentEl.createDiv("assistant-context"); top.createEl("small", { text: this.session.title });
 		button(top, "当前目标 · " + node.title, () => { this.close(); return this.plugin.openLearningRecord(this.sessionId, this.nodeId); });
 		const toolbar = this.contentEl.createDiv("assistant-toolbar"); this.profile = toolbar.createEl("select", { attr: { "aria-label": "助手 Direct API 模型" } });
-		const profiles = this.plugin.getVerifiedProviderProfiles(); for (const p of profiles) this.profile.createEl("option", { value: p.id, text: p.name + " · " + p.model });
-		this.profile.value = profiles.some(p => p.id === this.session.backend) ? this.session.backend : profiles.some(p => p.id === this.plugin.settings.activeProviderId) ? this.plugin.settings.activeProviderId : profiles[0]?.id || "";
+		const refreshProfiles = () => {
+			const profiles = this.plugin.getVerifiedProviderProfiles();
+			this.profile.empty();
+			for (const p of profiles) this.profile.createEl("option", { value: p.id, text: p.name + " · " + p.model });
+			this.profile.value = profiles.some(p => p.id === this.session.backend) ? this.session.backend : profiles.some(p => p.id === this.plugin.settings.activeProviderId) ? this.plugin.settings.activeProviderId : profiles[0]?.id || "";
+		};
+		refreshProfiles();
 		this.history = toolbar.createEl("select", { attr: { "aria-label": "助手请求历史" } }); this.history.onchange = () => { this.selectedRun = this.history.value; this.following = false; this.render(); };
 		button(toolbar, "刷新执行结果", () => this.service.refreshActions());
 		const formats = this.contentEl.createEl("details", { cls: "assistant-formats" }); formats.createEl("summary", { text: "模型格式与调用边界" });
-		const formatStatus = formats.createEl("p"); const showFormat = () => { const p = this.plugin.getProviderProfile(this.profile.value); formatStatus.setText(p ? (supportsReadingSchema(p) ? "原生 Schema 已验证。" : "使用本地严格结构校验。") + " " + (p.structuredOutput?.message || "可通过一次短请求检测接口是否支持 Schema。") + (supportsFastCoordination(p.baseUrl, p.model) ? " 助手协调使用非思考模式以减少开销；论文讲解沿用原有配置。" : "") : "请在插件设置中添加并测试 Direct API。"); }; this.profile.onchange = showFormat; showFormat();
+		const formatStatus = formats.createEl("p"); const showFormat = () => { const p = this.plugin.getProviderProfile(this.profile.value); formatStatus.setText(p ? (supportsReadingSchema(p) ? "原生 Schema 已验证。" : "使用本地严格结构校验。") + " " + (p.structuredOutput?.message || "可通过一次短请求检测接口是否支持 Schema。") + (supportsFastCoordination(p.baseUrl, p.model) ? " 助手协调使用非思考模式以减少开销；论文讲解沿用原有配置。" : "") : "请在插件设置中添加并测试 Direct API。"); };
 		button(formats, "检测 Schema（一次短请求）", async () => { if (this.service.isRunning(this.sessionId)) throw new Error("请等待当前助手请求结束"); await this.plugin.testReadingSchema(this.profile.value); if (!this.closed) showFormat(); });
 		formats.createEl("small", { text: "最多八轮模型调用，文字输入累计预算约 42,000 token；格式错误停止，可手动重试。关闭窗口仍会继续，停止使用下方独立按钮。" });
 		this.status = this.contentEl.createEl("p", { cls: "assistant-status", attr: { role: "status", "aria-live": "polite" } });
@@ -40,7 +46,19 @@ export class ReadingAssistantModal extends Modal {
 		this.input.value = this.session.ui.drafts["assistant:" + this.nodeId] || "";
 		this.input.oninput = () => { clearTimeout(this.draftTimer); this.draftTimer = setTimeout(() => this.saveDraft(), 300); };
 		this.input.onkeydown = event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.isComposing) { event.preventDefault(); if (!this.submit.disabled) void this.send().catch(e => new Notice(String(e), 8000)); } };
-		const controls = footer.createDiv("assistant-composer-actions"); controls.createEl("small", { text: "每次请求独立处理 · Ctrl/⌘ + Enter 发送" });
+		const controls = footer.createDiv("assistant-composer-actions");
+		const scope = controls.createEl("small", { cls: "rar-question-status", attr: { title: "每次请求独立处理 · Ctrl/⌘ + Enter 发送" } });
+		const connect = button(controls, "连接并测试模型", () => this.plugin.openModelSettings("reading", () => {
+			if (this.closed) return;
+			refreshProfiles(); syncModel(); this.render();
+		}));
+		const syncModel = () => {
+			const profile = this.plugin.getProviderProfile(this.profile.value);
+			connect.hidden = !!profile;
+			scope.setText(questionStatus(profile?.model, "本文、知识笔记与学习记录", false));
+			showFormat();
+		};
+		this.profile.onchange = syncModel; syncModel();
 		this.stop = button(controls, "停止", () => this.service.stop(this.sessionId)); this.submit = button(controls, "发送请求", () => this.send()); this.submit.addClass("mod-cta");
 		this.unsubscribe = this.service.subscribe(() => this.render());
 		void this.service.ready().then(async () => { await this.service.refreshActions(); if (!this.closed) this.render(); }).catch(e => { if (!this.closed) this.status.setText(String(e)); }); this.render();

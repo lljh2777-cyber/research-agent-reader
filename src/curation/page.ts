@@ -128,8 +128,8 @@ export class KnowledgePages {
 			return { plan: p, complete: true };
 		}); this.queue = work.catch(() => undefined); return work;
 	}
-	async summaries(signal?: AbortSignal): Promise<{ entries: DraftSummary[]; issues: string[] }> {
-		const result = await this.drafts.summaries(signal);
+	async summaries(signal?: AbortSignal, include?: (draft: KnowledgeDraft) => boolean): Promise<{ entries: DraftSummary[]; issues: string[] }> {
+		const result = await this.drafts.summaries(signal, include);
 		for (const entry of result.entries) { try { const r = await this.record(entry.id, signal); if (r) { entry.page = { path: r.plan.path, complete: r.complete }; entry.revision = objectDigest({ history: entry.revision, page: r }); if (r.complete && await this.files.read(r.plan.path) === null) entry.issues.push("已创建页面缺失，请按原路径核对；不会自动重建。"); } } catch (error) { signal?.throwIfAborted(); entry.issues.push("建页记录读取失败：" + String(error)); } }
 		return result;
 	}

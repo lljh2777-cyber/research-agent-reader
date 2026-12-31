@@ -28,7 +28,7 @@ export class LocalPdfIntakeModal extends Modal {
 	private readonly paper?: PaperIntakeContext;
 	constructor(app: App, private readonly service: LocalPdfIntakeService, private readonly vaultRoot: string,
 		private readonly openPaper: (paperId: string) => Promise<void>,
-		private readonly picker = (current: string) => chooseSystemSource("pdf", false, current, vaultRoot), paper?: PaperIntakeContext, private readonly historyId?: string) { super(app); this.paper = paper && structuredClone(paper); }
+		private readonly picker = (current: string) => chooseSystemSource("pdf", false, current, vaultRoot), paper?: PaperIntakeContext, private readonly historyId?: string, private readonly initialPath?: string) { super(app); this.paper = paper && structuredClone(paper); }
 	onOpen(): void {
 		this.closed = false; this.contentEl.empty(); this.contentEl.addClass("rar-local-pdf-intake");
 		this.contentEl.createEl("h2", { text: "添加本地 PDF" });
@@ -36,6 +36,7 @@ export class LocalPdfIntakeModal extends Modal {
 		const files = this.contentEl.createDiv("rar-local-pdf-fields");
 		files.createEl("label", { text: "本地 PDF（最多 64 MiB）" });
 		this.file = files.createEl("input", { type: "text", placeholder: "选择文件，或输入 PDF 绝对路径", attr: { "aria-label": "本地 PDF 路径", maxlength: "4096" } });
+		if (this.initialPath) this.file.value = this.initialPath;
 		this.choose = files.createEl("button", { text: "选择 PDF 文件" });
 		this.choose.onclick = () => { void this.run(async () => { const selected = await this.picker(this.file.value); if (!this.closed && selected) this.file.value = selected; }, "正在选择文件…"); };
 		files.createEl("label", { text: "文献标识" });

@@ -26,6 +26,7 @@ const plan = { version: 1, modules: [
 function memoryStorage() {
 	const files = new Map(), dirs = new Set();
 	return {
+		files,
 		async read(path) { return files.get(path) ?? null; },
 		async mkdir(path) { dirs.add(path); },
 		async create(path, bytes) { assert(!files.has(path)); files.set(path, Buffer.from(bytes)); },
@@ -322,6 +323,67 @@ async function backgroundAndFigures() {
 	}
 }
 
+async function paperQuestionMenu() {
+	const plugin = new Plugin({});
+	const menu = path => {
+		const actions = {};
+		plugin.addReadingModeMenu({ addItem(make) {
+			let name;
+			make({ setTitle(t) { name = t; return this; }, setIcon() { return this; }, setSection() { return this; }, onClick(fn) { actions[name] = fn; } });
+		} }, path);
+		return actions;
+	};
+	const guides = [], topics = [];
+	plugin.activateReadingWorkspace = async entry => guides.push(entry);
+	plugin.startTopicFromSource = async path => topics.push(path);
+	for (const [path, kind] of [["paper.md", "article"], ["paper.PDF", "pdf"], ["papers/a--jats--1/article.md", "structured"]]) {
+		const actions = menu(path);
+		actions["带读本文"]();
+		assert.deepEqual(guides.pop(), { domain: "paper", source: { path, kind } });
+		assert.deepEqual(topics, []);
+		actions["主题学习（可跨篇提问）"]();
+		assert.equal(topics.pop(), path);
+		assert.equal(guides.length, 0);
+	}
+	assert.equal(menu("paper.pdf.annotations.md")["带读本文"], undefined);
+}
+
+async function returnFromModelSettings() {
+	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
+	const service = new TopicStudyService(new TopicStudyStore(io), topics);
+	const app = { workspace: { requestSaveLayout() {} } }, plugin = new Plugin(app);
+	const models = [];
+	plugin.settings = { topicAnswerLayout: "inline" };
+	plugin.getTopicLearning = () => topics;
+	plugin.getTopicStudy = () => service;
+	plugin.getTopicModels = () => models;
+	plugin.getTopicDefaultProfileId = () => "";
+	let resume;
+	plugin.openModelSettings = (context, refresh) => { assert.equal(context, "topic"); resume = refresh; };
+	plugin.createTopicBackend = () => assert.fail("returning from settings must not send");
+	const view = new TopicLearningView({ app }, plugin), el = view.contentEl;
+	const setup = () => el.querySelector('[data-topic-action="connect-model"]');
+	const question = () => el.querySelector('[data-topic-field="question"]');
+	const status = () => el.querySelector('[data-topic-send="home"]').textContent;
+	const image = { id: "1", label: "草稿.png", dataUrl: "data:image/png;base64,AA==" };
+	await view.setState({ screen: "home", materials: scope });
+	question().value = "保留输入"; question().oninput();
+	view.pendingImages = [image]; view.render();
+	assert.ok(setup(), "connect directly from the empty composer");
+	assert.match(el.querySelector('[data-topic-action="start-map"]').textContent, /仅创建导图/);
+	setup().click();
+	models.push({ id: "a", model: "model-1", name: "Direct", webSearch: true, webMode: "tavily" });
+	resume();
+	assert.equal(setup(), null);
+	assert.equal(question().value, "保留输入");
+	assert.deepEqual(view.materials, scope); assert.deepEqual(view.pendingImages, [image]);
+	assert.match(status(), /model-1.*选定文献.*1 篇.*附图.*联网关闭/);
+	el.querySelector('[data-topic-action="toggle-web"]').click();
+	assert.match(status(), /联网开启.*Tavily/);
+	assert.equal(io.files.size, 0);
+	await view.onClose();
+}
+
 async function verifyModelBeforeSending() {
 	const io = memoryStorage(), topics = new TopicLearningService(new TopicSessionStore(io));
 	const app = { workspace: { requestSaveLayout() {} } }, plugin = new Plugin(app);
@@ -365,13 +427,22 @@ async function verifyModelBeforeSending() {
 	await study("next").click(); await until(()=>!view.busy);
 	assert.deepEqual(sent,["b"]);
 	const id = view.studyController.selected.id;
+	assert.match(el.querySelector('[data-topic-send="ask"]').textContent, /other-model.*选定文献.*联网关闭/);
 	const input = el.querySelector("textarea"); input.value = "未发的追问"; input.oninput();
 	a.lastTest = {ok:true};
 	await plugin.setTopicDefaultProfileId("a"); // changed by a second tab
 	await study("ask").click();
 	assert.deepEqual(sent,["b"]); assert.equal(view.studyController.ui.drafts[id],"未发的追问");
+	let refresh;
+	plugin.openModelSettings = (context, done) => { assert.equal(context, "topic"); refresh = done; };
+	home("connect-model").click();
+	refresh();
+	assert.equal(el.querySelector("textarea").value, "未发的追问");
+	assert.equal(model().value, "", "a changed recipient still needs explicit selection after returning");
+	assert.deepEqual(sent, ["b"]);
 	await choose("a"); interrupt = true;
 	await study("ask").click(); assert.deepEqual(sent,["b","a"]);
+	assert.match(el.querySelector('[data-topic-send="retry"]').textContent, /test-a.*选定文献.*联网关闭/);
 	a.model = "changed"; await study("continue").click();
 	assert.deepEqual(sent,["b","a"]); assert.equal(model().value,"");
 	await choose("a");
@@ -423,6 +494,7 @@ async function protectDrafts() {
 	assert.match(el.textContent,/模拟保存失败/); check(); io.create = create;
 	home("start-map").click(); await until(()=>!view.busy);
 	assert.match(el.textContent,/检索失败/);
+	assert.match(el.querySelector('[data-topic-send="next"]').textContent, /test.*选定文献.*联网开启/);
 	assert.equal(view.question,""); assert.equal(view.pendingImages.length,0);
 	assert(study("remove-image")); assert.equal(study("toggle-web").attrs["aria-pressed"],"true");
 	assert(!sent); assert(view.studyController.hasDrafts);
@@ -480,6 +552,7 @@ async function paperPlanning() {
 	await view.applyEntry({kind:"topic",materials,subject:"理解研究设计",passage:{source,quote:"UNSENT QUOTE"}});
 	await click("plan-route"); await click("save-intent");
 	assert.deepEqual(c.current.session.materials,materials);
+	assert.match(el.querySelector('[data-topic-send="plan"]').textContent, /mock.*仅学习目标.*联网关闭/);
 	profile.model = "another-model";
 	await click("generate"); assert.equal(requests.length,0); assert.match(c.message,/重新选择/);
 	await reselect();
@@ -497,6 +570,7 @@ async function paperPlanning() {
 	await click("plan-preview"); check("plan-paper",0,false); check("plan-paper",1,false);
 	assert(button("plan-send").disabled);
 	check("plan-paper",1,true); check("plan-titles",0,true);
+	assert.match(el.querySelector('[data-topic-send="plan-preview"]').textContent, /another-model.*1 篇.*仅标题.*联网关闭/);
 	changeAfterSelection = true;
 	await click("plan-send"); assert.equal(requests.length,1); assert.match(c.message,/重新选择/);
 	assert(c.preview.titlesOnly); assert.deepEqual([...c.preview.included],[1]);
@@ -1014,6 +1088,8 @@ async function topicScreens(plugin, leaves, topics, opened) {
 	plugin.inspectPaperLibrary = async () => ({ papers: [] });
 	plugin.settings = { topicAnswerLayout: "inline" };
 	await topicWebSettings();
+	await paperQuestionMenu();
+	await returnFromModelSettings();
 	await verifyModelBeforeSending();
 	await protectDrafts();
 	await paperPlanning();

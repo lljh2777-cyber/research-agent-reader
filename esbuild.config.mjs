@@ -6,6 +6,7 @@ const watch = process.argv.includes("--watch");
 const buildOptions = {
 	absWorkingDir: fileURLToPath(new URL(".", import.meta.url)),
 	entryPoints: ["src/main.ts"],
+	define: { RAR_DEVELOPMENT: JSON.stringify(watch) },
 	bundle: true,
 	external: ["obsidian", "electron", "@codemirror/state", "@codemirror/view"],
 	format: "cjs",

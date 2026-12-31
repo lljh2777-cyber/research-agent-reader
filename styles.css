@@ -5533,7 +5533,9 @@ body.agent-dashboard-mineru-resizing {
 .reading-composer-context .reading-icon-button { width:20px; height:20px; padding:3px; }
 .reading-workspace .reading-composer textarea { display:block; width:100%; min-height:44px; min-width:0; max-height:160px; padding:0; resize:vertical; border:0; box-shadow:none; outline:0; background:transparent; color:var(--reading-ink); font-size:13px; line-height:1.65; border-radius:0; }
 .reading-composer textarea::placeholder { color:var(--reading-muted); opacity:.85; }
-.reading-composer-footer { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.rar-question-status { display:block; font-size:var(--font-ui-smaller); color:var(--text-muted); overflow-wrap:anywhere; }
+.reading-float .reading-composer-footer > .rar-question-status { grid-column:1 / -1; }
+.reading-composer-footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
 .reading-composer-footer small { font-size:10px; color:var(--reading-muted); }
 .reading-workspace .reading-send { background:var(--reading-accent); color:var(--reading-paper); border-radius:9px; }
 .reading-workspace .reading-send:hover:not(:disabled) { background:var(--reading-accent-strong); color:var(--reading-paper); }
@@ -5563,7 +5565,8 @@ body.agent-dashboard-mineru-resizing {
 .reading-float .reading-composer-context small { font-size:10px; }
 .reading-float .reading-composer textarea { grid-column:1; grid-row:2; min-height:28px; max-height:96px; resize:none; padding:3px 0; font-size:13px; }
 .reading-float .reading-composer-footer { display:contents; }
-.reading-float .reading-composer-footer > small { display:none; }
+.reading-float .reading-composer-footer > small:not(.rar-question-status) { display:none; }
+.reading-float .reading-composer-footer > button:not(.reading-send) { grid-column:1 / -1; }
 .reading-float .reading-send { grid-column:2; grid-row:2; width:28px; height:28px; border-radius:6px; }
 .reading-resize-handle { position:absolute; z-index:2; touch-action:none; }
 .reading-resize-e, .reading-resize-w { top:12px; bottom:18px; width:6px; cursor:ew-resize; }

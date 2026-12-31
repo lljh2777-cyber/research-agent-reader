@@ -1,4 +1,5 @@
 import { FuzzySuggestModal, Modal, Notice, type App, type TFile } from "obsidian";
+import { savedNotice } from "./saved-notice";
 import { noteDirectory } from "../runtime/library-directories";
 import type AgentDashboardPlugin from "../plugin";
 import { curationTarget } from "../curation/policy";
@@ -38,7 +39,15 @@ export class RevisionPreviewModal extends Modal {
 			detail(item, "完整修改前文件", write.before || "（新文件）"); detail(item, "完整修改后文件", write.after);
 		}
 		const footer = this.contentEl.createDiv("curation-footer"); footer.createEl("span", { text: "保存前一版本 · 保留修订记录" });
-		if (this.apply) action(footer, this.revision.undoOf ? "确认撤销" : "应用选中修改", async () => { await this.apply!(); this.done?.(); this.close(); new Notice("修订已保存"); }, true);
+		if (this.apply) action(footer, this.revision.undoOf ? "确认撤销" : "应用选中修改", async () => {
+			await this.apply!(); this.done?.(); this.close();
+			const target = this.revision.writes.find(write => write.role === "target");
+			if (target) savedNotice("笔记修订", target.path, async () => {
+				const file = this.app.vault.getFileByPath(target.path);
+				if (!file) throw new Error("笔记已移动");
+				await this.app.workspace.getLeaf("tab").openFile(file);
+			});
+		}, true);
 		action(footer, "关闭", () => this.close());
 	}
 }

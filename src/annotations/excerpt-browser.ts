@@ -6,6 +6,10 @@ import type { AnnotationRecord } from "./types";
 import { annotationDisplayText } from "./markdown-selection";
 import { openAnnotationDocument } from "./document-store";
 
+function sameExcerpt(a: ExcerptRef, b?: ExcerptRef): boolean {
+	return a.id === b?.id && a.annotationPath === b.annotationPath;
+}
+
 /** Local, model-free excerpt browser. Drafts stay visible until explicitly saved or discarded. */
 export class ExcerptBrowser extends Modal {
 	private readonly service: ExcerptLibraryService;
@@ -79,10 +83,10 @@ export class ExcerptBrowser extends Modal {
 		await this.run(async signal => {
 			this.message("正在读取本地摘录…"); const data = await this.service.list(signal); signal.throwIfAborted();
 			this.data = data;
-			const id = this.selected?.record.id || this.initial?.id;
-			this.selected = data.entries.find(entry => entry.record.id === id);
+			const ref = this.selected?.record || this.initial;
+			this.selected = data.entries.find(entry => sameExcerpt(entry.record, ref));
 			this.draft = this.selected?.record.manualText || "";
-			this.message(`${data.entries.length} 份摘录；旧批注仍可从文献库或批注目录查看。`);
+			this.message(ref && !this.selected ? "指定摘录未在当前列表中找到，请核对文件路径或读取提示。" : `${data.entries.length} 份摘录；旧批注仍可从文献库或批注目录查看。`);
 			this.renderList(); this.renderDetail();
 		});
 	}
@@ -104,7 +108,7 @@ export class ExcerptBrowser extends Modal {
 					this.selected = latest; this.draft = latest.record.manualText; this.message(""); this.renderList(); this.renderDetail();
 				});
 			});
-			row.addClass("rar-excerpt-row"); row.dataset.excerptId = entry.record.id; row.setAttribute("aria-pressed", String(this.selected?.record.id === entry.record.id));
+			row.addClass("rar-excerpt-row"); row.dataset.excerptId = entry.record.id; row.setAttribute("aria-pressed", String(sameExcerpt(entry.record, this.selected?.record)));
 			row.createSpan({ text: entry.record.pdfExcerpt ? entry.record.selectedText : annotationDisplayText(entry.record.selectedText) }); row.createEl("small", { text: entry.record.sourcePath });
 			row.createEl("small", { text: quoteLabel(entry.record) + " · " + excerptOrganizationLabel(entry.record) });
 		}
@@ -135,12 +139,12 @@ export class ExcerptBrowser extends Modal {
 		this.button(actions, "保存备注", () => void this.run(async signal => {
 			const saved = await this.service.saveNote(snapshot, this.draft, signal); signal.throwIfAborted();
 			this.selected = saved; this.draft = saved.record.manualText;
-			this.data.entries = this.data.entries.map(entry => entry.record.id === saved.record.id ? saved : entry);
+			this.data.entries = this.data.entries.map(entry => sameExcerpt(entry.record, saved.record) ? saved : entry);
 			this.message(record.archiveStatus === "completed" && saved.record.archiveStatus === "none" ? "个人备注已保存并重新待整理；刷新待处理中心可查看。" : "个人备注已保存，原句与历史上下文保留。"); this.renderList(); this.renderDetail();
 		})).addClass("mod-cta");
 		this.button(actions, "重新读取（保留草稿）", () => void this.run(async signal => {
 			const latest = await this.service.load(record, signal); signal.throwIfAborted();
-			this.selected = latest; this.data.entries = this.data.entries.map(entry => entry.record.id === latest.record.id ? latest : entry);
+			this.selected = latest; this.data.entries = this.data.entries.map(entry => sameExcerpt(entry.record, latest.record) ? latest : entry);
 			this.message("已显示最新保存内容；请对照草稿核对后再保存。"); this.renderList(); this.renderDetail(); this.syncControls();
 		}));
 		this.button(actions, "放弃修改", () => { if (this.busy) return; this.draft = snapshot.record.manualText; this.message("已放弃未保存的草稿。"); this.renderDetail(); this.syncControls(); });
@@ -152,7 +156,7 @@ export class ExcerptBrowser extends Modal {
 				void this.run(async signal => {
 					const saved = await this.service.setCompleted(snapshot, !completed, signal); signal.throwIfAborted();
 					this.selected = saved; this.draft = saved.record.manualText;
-					this.data.entries = this.data.entries.map(entry => entry.record.id === saved.record.id ? saved : entry);
+					this.data.entries = this.data.entries.map(entry => sameExcerpt(entry.record, saved.record) ? saved : entry);
 					this.message(completed ? "已重新标记待整理；刷新待处理中心可查看。" : "已标记整理完成；原文一致时从待整理列表移出，需复查项仍保留。刷新待处理中心可查看。");
 					this.renderList(); this.renderDetail();
 				});

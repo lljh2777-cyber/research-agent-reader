@@ -42,7 +42,7 @@ function fixture(record = { id: "ann-1", annotationPath: "wiki/annotations/sourc
 (async () => {
 	const f = fixture(), first = f.controls();
 	assert.equal(first.note.attributes["aria-label"], "个人批注");
-	assert.ok(f.element.all().some(el => el.text === "AI解释"));
+	assert.ok(f.element.all().some(el => el.text === "解释这一段"));
 	first.note.value = "current draft"; first.note.fire("input");
 	assert.equal(f.scopes[0].save(), false, "host shortcut is consumed");
 	first.save.fire("click");
@@ -52,6 +52,25 @@ function fixture(record = { id: "ann-1", annotationPath: "wiki/annotations/sourc
 	assert.equal(f.scopes.length, 1, "the saved form owns exactly one shortcut");
 	assert.equal(f.controls().note.value, "current draft");
 	const fresh = fixture(null), initial = fresh.controls();
+	const find = text => fresh.element.all().find(el => el.text === text);
+	find("解释这一段").fire("click");
+	const followup = fresh.element.all().find(el => el.attributes["aria-label"] === "批注提问");
+	followup.value = "请解释这句话";
+	let onReturn;
+	fresh.service.openModelSettings = callback => { onReturn = callback; };
+	fresh.service.defaultExplanationProfileId = () => "ready";
+	fresh.service.explanationProfiles = () => [{ id: "ready", model: "Model A", name: "Ready", type: "custom" }];
+	fresh.service.explanationWeb = () => true;
+	assert.ok(find("未选择模型 · 选区与所在段落 · 联网关闭"));
+	assert.equal(find("生成解释").disabled, true);
+	find("连接并测试模型").onclick();
+	assert.equal(fresh.popover.configuring, true);
+	onReturn();
+	assert.equal(fresh.popover.configuring, false);
+	assert.equal(followup.value, "请解释这句话");
+	assert.ok(find("Model A · 选区与所在段落 · 联网开启"));
+	assert.equal(find("生成解释").disabled, false);
+	assert.equal(fresh.calls.length, 0);
 	initial.note.value = "personal"; initial.note.fire("input"); initial.save.fire("click");
 	assert.equal(fresh.calls[0].mark, "annotation"); assert.equal(fresh.calls[0].excerptListed, false); await fresh.finish();
 	const failure = fixture(); failure.service.updateAnnotation = async () => { throw new Error("disk unavailable"); };

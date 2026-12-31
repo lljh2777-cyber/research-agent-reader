@@ -6,7 +6,7 @@ import { ItemView, Notice, setIcon, type WorkspaceLeaf } from "obsidian";
 import type { TopicLearningService } from "../topic-learning/service";
 import type { TopicPlanPaper, TopicPlanPreview, TopicPlanOrigin } from "../topic-learning/types";
 import { restoreTopicDraft, TopicWorkspaceController, type TopicFilter } from "../topic-learning/workspace";
-import { openTopicSource, topicModelControl, attachTopicComposerExtras, TopicStudyPanel, type TopicPendingImage, type TopicStudyHost } from "./topic-study";
+import { openTopicSource, topicModelControl, topicSendStatus, attachTopicComposerExtras, TopicStudyPanel, type TopicPendingImage, type TopicStudyHost } from "./topic-study";
 
 export const TOPIC_LEARNING_VIEW_TYPE = "research-topic-learning";
 let homeDate: Intl.DateTimeFormat | undefined, routeDate: Intl.DateTimeFormat | undefined;
@@ -372,10 +372,10 @@ export class TopicLearningView extends ItemView {
 		topicScopeControl(this.app, actions, this.materials, () => this.host.topicPaperChoices(), value => {
 			this.materials = value; this.render(); this.persist();
 		}, this.opening);
-		topicModelControl(actions, this.host, this.opening, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.reportError(e)); }, this.map.model);
+		topicModelControl(actions, this.host, this.opening, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.reportError(e)); }, this.map.model, () => this.render());
 		const controls = attachTopicComposerExtras({
 			app: this.app, host: this.host, model: this.map.model.current, doc: this.contentEl.doc, actionsRoot: actions, chipsRoot: extras,
-			materials: this.materials, images: this.pendingImages, requestWeb: this.requestWeb, disabled: this.opening, textarea: input, studyAttr: false,
+			send: "home", materials: this.materials, images: this.pendingImages, requestWeb: this.requestWeb, disabled: this.opening, textarea: input, studyAttr: false,
 			webInput: () => ({ question: input.value.trim(), title: "" }), passageQuote: this.passage?.quote,
 			onImagesChange: next => { this.pendingImages = next; this.render(); },
 			onWebChange: next => { this.requestWeb = next; this.render(); },
@@ -384,7 +384,7 @@ export class TopicLearningView extends ItemView {
 		this.button(actions, dirty ? "继续编辑路线" : "规划多单元路线", "plan-route", () => { void this.navigate(() => this.beginRoute()); }, this.busy);
 		const blocked = this.busy || dirty || this.studyController.hasDrafts || this.map.model.needsChoice;
 		const visionBlocked = this.pendingImages.length > 0 && this.map.model.current?.vision === false;
-		const start = this.button(actions, "开始学习", "start-map", () => {
+		const start = this.button(actions, !this.map.modelReady && !this.map.model.needsChoice ? "仅创建导图" : "开始学习", "start-map", () => {
 			const question = input.value.trim();
 			if (!question || this.busy || this.studyController.hasDrafts) return;
 			const model = this.map.model.current;
@@ -643,7 +643,7 @@ export class TopicLearningView extends ItemView {
 			if (note) row.createEl("p", { cls: "rar-topic-muted", text: note });
 			if (!preview.titlesOnly) this.planPaperText(row, paper);
 		}
-		const status = box.createEl("p", { attr: { role: "status" }, cls: "rar-topic-muted" });
+		const status = box.createEl("p", { attr: { role: "status", "data-topic-send": "plan-preview" }, cls: "rar-question-status" });
 		const actions = box.createDiv("rar-topic-actions");
 		const send = this.button(actions, "发送所选资料并生成路线草稿", "plan-send", () => {
 			const model = this.map.model.current;
@@ -652,7 +652,10 @@ export class TopicLearningView extends ItemView {
 		send.addClass("mod-cta");
 		const refresh = () => {
 			send.disabled = !this.canSendPlan();
-			try { status.setText("本次规划选中 " + c.approvedPapers(preview).length + " 篇"); }
+			try {
+				const scope = "本次规划选中 " + c.approvedPapers(preview).length + " 篇" + (preview.titlesOnly ? "（仅标题）" : "（预览片段）");
+				status.setText(topicSendStatus(this.map.model.current, scope));
+			}
 			catch (error) { status.setText(error instanceof Error ? error.message : String(error)); }
 		};
 		refresh();
@@ -663,12 +666,13 @@ export class TopicLearningView extends ItemView {
 		const confirmed = c.current?.session.confirmation;
 		section.createEl("p", { text: confirmed ? "已保存路线已确认；修改并保存后需重新确认。" : "待确认 · 填写 2–12 个单元，先修关系只指向前面的单元。", cls: "rar-topic-muted" });
 		this.planOrigin(section, c.current?.session.planOrigin);
-		topicModelControl(section.createDiv("rar-topic-compose-actions"), this.host, this.busy, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.reportError(e)); }, this.map.model);
+		topicModelControl(section.createDiv("rar-topic-compose-actions"), this.host, this.busy, id => { void this.host.setTopicDefaultProfileId(id).then(() => this.render()).catch(e => this.reportError(e)); }, this.map.model, () => this.render());
 		if (!this.map.modelReady && !this.map.model.needsChoice) section.createEl("p", { text: "可先手动填写路线。使用模型时，请在插件设置中配置并测试 Direct API。", cls: "rar-topic-muted" });
 		if (c.preview) this.renderPlanPreview(section);
 		else {
 			const generate = section.createDiv("rar-topic-actions");
 			const blocked = !c.editable || c.dirty || Boolean(confirmed);
+			generate.createSpan({ cls: "rar-question-status", text: topicSendStatus(this.map.model.current, "仅学习目标与已有基础"), attr: { "data-topic-send": "plan" } });
 			this.button(generate, c.current?.session.plan ? "重新生成路线草稿" : "生成路线草稿", "generate", () => {
 				const model = this.map.model.current;
 				if (model) void c.generate(() => this.map.model.backend(model));

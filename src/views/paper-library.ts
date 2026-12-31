@@ -26,6 +26,7 @@ export interface PaperLibraryHost extends ReadingStateHost, PendingCenterHost {
 	openLibraryPaper(paper: LibraryPaper, signal: AbortSignal, path?: string): Promise<void>;
 	linkLibraryPdf(paperId: string, file: string, signal: AbortSignal): Promise<void>;
 	openExcerptBrowser(): void;
+	openSavedContent?(scope: import("../services/saved-content").SavedScope): void;
 	queryManualPaper(item: LibraryObjectSummary, signal: AbortSignal): Promise<void>;
 	continuePaperIntake(paper: LibraryPaper, kind: "local" | "fulltext", signal: AbortSignal): Promise<void>;
 	processLibrarySource(item: LibraryObjectSummary, signal: AbortSignal): Promise<void>;
@@ -92,6 +93,10 @@ export class PaperLibraryView extends ItemView {
 		await this.browser.refresh();
 	}
 	async onClose(): Promise<void> { this.closed = true; this.attention?.dispose(); this.browser.dispose(); this.readingEditor.dispose(); this.primaryEditor.dispose(); this.action?.abort(); this.contentEl.empty(); }
+	revealAttention(): void {
+		if (this.closed || this.editingRecord || this.action) throw new Error("请先完成当前文献操作，再查看待处理项");
+		this.query = ""; this.filter = "attention"; this.message = ""; this.renderShell(); this.saveView();
+	}
 	async revealPaper(paperId: string): Promise<void> {
 		if (this.closed || this.editingRecord || this.action) throw new Error("请先结束当前文献操作后再打开记录");
 		await this.browser.refresh();
@@ -158,7 +163,7 @@ export class PaperLibraryView extends ItemView {
 		const search = tools.createEl("input", { type: "search", placeholder: "搜索标题、DOI、citekey 或路径…", attr: { "aria-label": "搜索文献库", maxlength: "500" } });
 		search.value = this.query; search.oninput = () => { this.query = search.value; this.attention?.setQuery(this.query); this.limit = 40; this.renderResults(); this.saveView(); };
 		const filters = tools.createDiv({ cls: "rar-library-filters", attr: { role: "group", "aria-label": "筛选文献记录" } });
-		for (const [value, text] of [["all", "全部"], ["sources", "可读全文"], ["metadata", "仅书目"], ["sessions", "阅读会话"], ["issues", "待关联"], ["attention", "需处理"]] as const) {
+		for (const [value, text] of [["all", "全部"], ["sources", "可读全文"], ["metadata", "仅书目"], ["sessions", "阅读会话"], ["issues", "待关联"], ["attention", "待处理"]] as const) {
 			const pill = filters.createEl("button", { text, attr: { type: "button", "data-library-filter": value, "aria-pressed": String(this.filter === value) } });
 			pill.onclick = () => {
 				if (this.filter === value || this.editingRecord || this.action) return;
@@ -173,7 +178,7 @@ export class PaperLibraryView extends ItemView {
 			this.refreshButton.hidden = true;
 			this.cancelButton.hidden = true;
 			const attentionHost = this.contentEl.createDiv("rar-library-attention-scroll");
-			this.attention = new LibraryAttentionList(attentionHost.createEl("section", { attr: { "aria-label": "需处理" } }), this.host);
+			this.attention = new LibraryAttentionList(attentionHost.createEl("section", { attr: { "aria-label": "待处理" } }), this.host);
 			this.attention.open(); this.attention.setQuery(this.query);
 			return;
 		}
@@ -258,7 +263,7 @@ export class PaperLibraryView extends ItemView {
 		this.cancelButton!.hidden = !this.browser.busy && !this.action;
 		this.cancelButton!.setText(this.action ? "取消打开" : "取消扫描");
 		this.cancelButton!.disabled = !this.action && state.phase !== "loading";
-		const filterLabels: Record<LibraryFilter | "attention", string> = { all: "全部", sources: "可读全文", metadata: "仅书目", sessions: "阅读会话", issues: "待关联", attention: "需处理" };
+		const filterLabels: Record<LibraryFilter | "attention", string> = { all: "全部", sources: "可读全文", metadata: "仅书目", sessions: "阅读会话", issues: "待关联", attention: "待处理" };
 		for (const [key, btn] of this.filterButtons) {
 			if (key === "attention") { btn.setText(filterLabels[key]); continue; }
 			const count = data ? filterLibrary(data.papers, "", key).length : null;
@@ -287,7 +292,7 @@ export class PaperLibraryView extends ItemView {
 		const papers = filterLibrary(data?.papers || [], this.query, this.filter);
 		if (this.startTopic && this.topicSelection) {
 			const count = data?.papers.filter(paper => this.topicSelection!.has(paper.key)).length || 0;
-			this.startTopic.setText(`以所选文献开始学习（${count}）`);
+			this.startTopic.setText(`主题学习（已选 ${count} 篇）`);
 			this.startTopic.disabled = !count || this.browser.busy || Boolean(this.action) || this.editingRecord;
 		}
 		this.summary.setText(`${papers.length} 条匹配记录`);
@@ -339,7 +344,7 @@ export class PaperLibraryView extends ItemView {
 		const metadataOnly = !files.length && paper.objects.some(item => item.kind === "record") && !paper.objects.some(item => item.source);
 		const notReady = busy || this.browser.state.phase !== "ready";
 		const canStudy = paperRefs(paper).length > 0 && paper.association !== "conflict";
-		const links = files.length || metadataOnly || canStudy ? detail.createDiv("rar-library-actions") : undefined;
+		const links = files.length || metadataOnly || canStudy || this.host.openSavedContent ? detail.createDiv("rar-library-actions") : undefined;
 		if (links && (files.length || metadataOnly)) {
 			const primary = files.length
 				? this.button(links, "阅读", () => { void this.run(signal => this.host.openLibraryPaper(paper, signal)); })
@@ -367,9 +372,14 @@ export class PaperLibraryView extends ItemView {
 			}
 		}
 		if (links && canStudy) {
-			const study = this.button(links, "开始学习", () => { void this.run(signal => this.host.startLibraryTopic([paper], signal)); });
+			const study = this.button(links, "主题学习", () => { void this.run(signal => this.host.startLibraryTopic([paper], signal)); });
 			study.dataset.libraryAction = "start-topic";
 			study.disabled = notReady;
+		}
+		if (links && this.host.openSavedContent && paper.association !== "conflict") {
+			const saved = this.button(links, "已保存内容", () => this.host.openSavedContent!({ kind: "paper", paper }));
+			saved.dataset.libraryAction = "saved-content";
+			saved.disabled = notReady;
 		}
 		const identifiers = [...Object.entries(paper.identifiers).map(([key, value]) => `${key.toUpperCase()}：${value}`), ...(paper.citekey ? [`citekey：${paper.citekey}`] : [])];
 		if (identifiers.length) detail.createEl("p", { text: identifiers.join(" · "), cls: "rar-library-identifiers" });

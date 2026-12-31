@@ -1,4 +1,5 @@
 import { Component, MarkdownRenderer, Modal, type App } from "obsidian";
+import { savedNotice } from "./saved-notice";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { type TopicExportReview, type TopicExportScope, type TopicStudyExports } from "../topic-learning/export";
 
@@ -42,7 +43,8 @@ export class TopicExportModal extends Modal {
 		this.saveButton.disabled = this.copyButton.disabled = this.scopeSelect.disabled = this.refreshButton.disabled = true;
 		try {
 			const result = await this.exports.save(this.review, copy, this.abort.signal);
-			if (this.closed) return; this.status.setText("已保存：" + result.path);
+			if (this.closed) return; this.status.setText("已保存主题学习记录：" + result.path);
+			savedNotice("主题学习记录", result.path, () => this.opened(result.path));
 			try { await this.opened(result.path); this.close(); } catch { this.status.setText("文件已保存，但自动打开失败：" + result.path); }
 		} catch (e) { if (!this.closed) { this.status.setText(String(e) + "；请刷新预览后再操作。"); this.review = undefined; } }
 		finally { this.saving = false; if (!this.closed) { this.scopeSelect.disabled = this.refreshButton.disabled = false; this.saveButton.disabled = this.copyButton.disabled = true; } }

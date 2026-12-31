@@ -38,7 +38,8 @@ import { TopicSessionStore } from "./topic-learning/store";
 import { TopicLearningView, TOPIC_LEARNING_VIEW_TYPE } from "./views/topic-learning";
 import { TopicStudyService } from "./topic-learning/study-service";
 import { TopicStudyStore } from "./topic-learning/study-store";
-import { TopicStudyExports, TOPIC_EXPORT_ROOT } from "./topic-learning/export";
+import { TopicStudyExports } from "./topic-learning/export";
+import { isTopicSessionExport } from "./topic-learning/export-path";
 import { TopicStudyView, TOPIC_STUDY_VIEW_TYPE, type TopicModelOption } from "./views/topic-study";
 import { libraryMineruVerifier } from "./library/mineru-verifier";
 import { JournalPaperRecordStore, readPaperRecordIdentities } from "./library/record-store";
@@ -181,7 +182,8 @@ import { READING_VIEW_TYPE, type ReadingBackend, type ReadingSession } from "./r
 import { latestReading, readingResumeNode } from "./reading/catalog";
 import { InlinePaperReading } from "./views/inline-paper-reading";
 import type { BilingualReader } from "./views/bilingual-reader";
-import { readingEntryDomain } from "./reading/entry";
+import { paperGuideEntry, readingEntryDomain } from "./reading/entry";
+import { readingRecipient } from "./reading/question-status";
 import { LearningLibrary } from "./curation/learning";
 import { CurationService } from "./curation/service";
 import { CurationWriter } from "./curation/writer";
@@ -210,6 +212,9 @@ import { AnswerExcerptCurationModal } from "./views/answer-excerpt-curation";
 import { excerptHistoryDestination, readExcerptHistory, type ExcerptHistoryEntry } from "./annotations/excerpt-history";
 import { ExcerptLibraryService, type ExcerptRef } from "./annotations/excerpt-library";
 import { readPendingCenter, pendingDestination, type PendingItem } from "./services/pending-center";
+import { SavedContentModal } from "./views/saved-content";
+import { savedNotice } from "./views/saved-notice";
+import type { SavedScope } from "./services/saved-content";
 import { readLocalPdfHistory } from "./papers/local-pdf-intake";
 import type { SavedCurationPending } from "./services/dashboard-curation";
 import { AnnotationService } from "./annotations/annotation-service";
@@ -343,6 +348,8 @@ interface VaultImageReference {
 	path: string;
 	count: number;
 }
+
+declare const RAR_DEVELOPMENT: boolean;
 
 export default class AgentDashboardPlugin extends Plugin {
 	settings: DashboardSettings = { ...DEFAULT_SETTINGS };
@@ -557,15 +564,11 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.addCommand({ id: "open-excerpts", name: "打开摘录（原句与个人备注）", callback: () => this.openExcerptBrowser() });
 		this.addCommand({ id: "group-legacy-annotations", name: "归集旧批注到文章目录", callback: () => { if (this.annotationService) new LegacyAnnotationMigrationModal(this.app, this.annotationService).open(); } });
 		this.addCommand({ id: "open-answer-excerpts", name: "打开学习回答摘录（AI 内容）", callback: () => this.openAnswerExcerptBrowser() });
-		this.addCommand({ id: "add-paper-metadata", name: "添加文献信息（无需模型）", callback: () => this.openMetadataIntake() });
-		this.addCommand({ id: "add-paper", name: "添加文献（书目信息、全文与本地 PDF）", callback: () => this.openPaperIntake() });
-		this.addCommand({ id: "add-local-pdf", name: "添加本地 PDF（核对、保存与恢复）", callback: () => this.openLocalPdfIntake() });
+		this.registerPaperIntakeCommands();
 		this.addCommand({ id: "open-interactive-reading", name: "打开 PDF 交互深读", callback: () => { void this.activateReadingWorkspace(); } });
 		this.addCommand({ id: "open-code-reading", name: "打开代码交互阅读", callback: () => { void this.activateReadingWorkspace({ domain: "code" }); } });
 		this.addCommand({ id: "open-knowledge-maintenance", name: "打开知识库维护", callback: () => this.openKnowledgeMaintenance() });
 		this.addCommand({ id: "open-knowledge-drafts", name: "打开新知识页草稿", callback: () => this.openKnowledgeDrafts() });
-		this.addCommand({ id: "open-fulltext-acquisition", name: "按标识获取论文全文", callback: () => this.openFulltextAcquisition() });
-		this.addCommand({ id: "demo-fulltext-acquisition", name: "全文获取流程演示（开发）", callback: () => this.openFulltextAcquisition("demo") });
 		void Promise.resolve().then(() => this.getAcquisitionService().ready()).catch(() => new Notice("全文获取记录读取失败，其他功能仍可使用"));
 		void Promise.resolve().then(() => this.getJatsWikiService().ready()).catch(() => new Notice("JATS Wiki 草稿记录读取失败，原记录保留"));
 		this.registerEvent(this.app.vault.on("modify", file => this.curationService?.noteChange(file.path)));
@@ -713,7 +716,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		return ACTION_BY_ID.get(actionId) || null;
 	}
 
-	async openSelectionAnnotation(): Promise<void> {
+	async openSelectionAnnotation(explanation = false): Promise<void> {
 		if (!this.annotationService) return;
 		try {
 			const dockTarget = annotationDockTarget(this.selectionOrigin());
@@ -721,7 +724,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			const [record, ...historical] = await this.annotationService.findAnnotationsForSelection(selection);
 			this.openAnnotationPopover({
 				anchorRect: selection.anchorRect,
-				selection, record, historical, dockTarget,
+				selection, explanation, record, historical, dockTarget,
 			});
 		} catch (error) {
 			new Notice(error instanceof Error ? error.message : String(error));
@@ -747,7 +750,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				aliases.push(path.posix.join(paper.folder, "paper.md"), path.posix.join(paper.folder, "paper.zh-CN.md"));
 			}
 			return { key, aliases };
-		}, (record,anchorRect,origin)=>this.openAnnotationPopover({record,anchorRect,origin}), { profiles:()=>this.getVerifiedProviderProfiles(), resolve:id=>this.paperProfileId(id) });
+		}, (record,anchorRect,origin)=>this.openAnnotationPopover({record,anchorRect,origin}), { profiles:()=>this.getVerifiedProviderProfiles(), resolve:id=>this.paperProfileId(id), configure:refresh=>this.openModelSettings("reading",refresh) });
 		this.inlineReaders.set(pane,pane.start().catch(e=>{ if(!reader.stale)new Notice(String(e)); }));
 		reader.options.signal.addEventListener("abort",()=>this.inlineReaders.delete(pane),{once:true});
 	}
@@ -782,6 +785,8 @@ export default class AgentDashboardPlugin extends Plugin {
 		const note = chip.createEl("button", { cls: "agent-dashboard-mineru-annotate-chip-button", text: "批注", attr: { type: "button" } });
 		chip.addEventListener("mousedown", event => event.preventDefault());
 		note.onclick = () => { this.hideAnnotationChip(); if (restoreSelection()) void this.openSelectionAnnotation(); };
+		const explain = chip.createEl("button", { cls: "agent-dashboard-mineru-annotate-chip-button", text: "解释这一段", attr: { type: "button" } });
+		explain.onclick = () => { this.hideAnnotationChip(); if (restoreSelection()) void this.openSelectionAnnotation(true); };
 		const excerpt = chip.createDiv({ cls: "rar-excerpt-tools" });
 		const dot = excerpt.createEl("button", { cls: "rar-excerpt-dot", attr: { type: "button" } });
 		dot.createSpan({ text: "摘", attr: { "aria-hidden": "true" } });
@@ -803,8 +808,8 @@ export default class AgentDashboardPlugin extends Plugin {
 						const count = await service.clearExcerptColor(selected);
 						new Notice(count ? "已去除选区的摘录颜色" : "选区中没有摘录颜色");
 					} else {
-						await service.markExcerpt(selected, color);
-						new Notice("已摘录");
+						const record = await service.markExcerpt(selected, color);
+						savedNotice("原句摘录", record.annotationPath, () => this.openExcerptBrowser({ annotationPath: record.annotationPath, id: record.id }));
 					}
 				} catch (error) { new Notice(error instanceof Error ? error.message : String(error)); }
 			};
@@ -914,6 +919,9 @@ export default class AgentDashboardPlugin extends Plugin {
 		}
 		await this.activateMineruReaderView(record.sourcePath); signal?.throwIfAborted(); const view = this.mineruReaderLeaf(record.sourcePath)?.view; if (!(view instanceof MineruReaderView)) throw new Error("双语阅读器未打开"); await view.openBilingualExcerpt(record, signal);
 	}
+	openSavedContent(scope: SavedScope): void {
+		this.showCurationModal(new SavedContentModal(this.app, this, scope));
+	}
 	openExcerptBrowser(ref?: ExcerptRef): void {
 		if (this.excerptBrowser) { new Notice("摘录窗口已打开，请先完成当前操作"); return; }
 		const modal = new ExcerptBrowser(this.app, ref, () => { if (this.excerptBrowser === modal) this.excerptBrowser = undefined; }, (file, mode) => this.openSourceMarkdownFile(file, mode), ref => this.showCurationModal(new ExcerptCurationModal(this.app, this, ref)), {
@@ -965,6 +973,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		selection?: AnnotationSelection;
 		record?: AnnotationRecord;
 		historical?: AnnotationRecord[];
+		explanation?: boolean;
 	}): void {
 		if (!this.annotationService || (this.annotationPopover && !this.annotationPopover.requestClose())) return;
 		const popover = new AnnotationPopover({
@@ -980,7 +989,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			},
 		});
 		this.annotationPopover = popover;
-		popover.open();
+		popover.open(options.explanation);
 	}
 
 	private async handleAnnotationLinkClick(event: MouseEvent): Promise<void> {
@@ -2890,19 +2899,27 @@ export default class AgentDashboardPlugin extends Plugin {
 			linked:this.settings.mineruReaderBilingualLinked,ratio:this.settings.mineruReaderBilingualSplitRatio,markdownProgress:0,pdfPage:1,pdfProgress:0});
 		return true;
 	}
-	async startClippedReading(path: string): Promise<void> {
+	async startClippedReading(path: string, expectedKey?: string): Promise<void> {
 		if (await this.openPaperBody(path)) {
 			for (const [pane, ready] of this.inlineReaders) {
 				if (pane.reader.options.outlineLeaf !== this.app.workspace.activeLeaf || pane.doc.files.en.path !== path) continue;
 				await ready;
-				await pane.openGuide();
+				await pane.openGuide(expectedKey);
 				return;
 			}
 		}
 		const workspace = this.getReadingWorkspace();
-		const { id, created } = await workspace.open("article", path, this.paperProfileId(), "");
+		const recipient = () => {
+			const profileId = this.paperProfileId();
+			return readingRecipient(this.getVerifiedProviderProfiles().find(p => p.id === profileId));
+		};
+		const model = recipient();
+		if (expectedKey !== undefined && (model?.key ?? "") !== expectedKey) throw new Error("带读模型已变化，请确认后再开始");
+		const { id, created } = await workspace.open("article", path, model?.id ?? "", "");
 		await this.activateReadingWorkspace({ sessionId: id });
-		if (created) await workspace.advance(id);
+		if (!created || !model) return;
+		if (model.key !== recipient()?.key) throw new Error("带读模型已变化，请确认后再开始");
+		await workspace.advance(id);
 	}
 	async inspectPaperLibrary(signal?: AbortSignal, verifyPath?: string) {
 		const result = await readPaperLibrary(new FileSourceStorage(this.getActiveVaultRoot()), new FileSourceStorage(this.readingPluginDirectory()), {
@@ -2945,14 +2962,23 @@ export default class AgentDashboardPlugin extends Plugin {
 			this.showLocalPdfIntake();
 		} catch (error) { new Notice(String(error)); }
 	}
-	private showLocalPdfIntake(paper?: PaperIntakeContext, historyId?: string): void {
-		const modal = new LocalPdfIntakeModal(this.app, this.getLocalPdfIntake(), this.getActiveVaultRoot(), id => this.activatePaperLibrary(id), undefined, paper, historyId);
+	private registerPaperIntakeCommands(): void {
+		this.addCommand({ id: "add-paper", name: "添加文献", callback: () => this.openPaperIntake() });
+		this.addCommand({ id: "add-paper-metadata", name: "仅添加文献信息（快捷入口）", callback: () => this.openMetadataIntake() });
+		this.addCommand({ id: "add-local-pdf", name: "添加本地 PDF（快捷入口）", callback: () => this.openLocalPdfIntake() });
+		this.addCommand({ id: "open-fulltext-acquisition", name: "按标识获取论文全文（快捷入口）", callback: () => this.openFulltextAcquisition() });
+		if (typeof RAR_DEVELOPMENT !== "undefined" && RAR_DEVELOPMENT) {
+			this.addCommand({ id: "demo-fulltext-acquisition", name: "全文获取流程演示（开发）", callback: () => this.openFulltextAcquisition("demo") });
+		}
+	}
+	private showLocalPdfIntake(paper?: PaperIntakeContext, historyId?: string, initialPath?: string): void {
+		const modal = new LocalPdfIntakeModal(this.app, this.getLocalPdfIntake(), this.getActiveVaultRoot(), id => this.activatePaperLibrary(id), undefined, paper, historyId, initialPath);
 		if (!this.trackAcquisitionDialog(modal)) throw new Error("插件已关闭"); modal.open();
 	}
 	openPaperIntake(initial?: { title: string; reference: string }): void {
 		try {
 			const modal = new MetadataIntakeModal(this.app, this.getMetadataIntake(), id => this.activatePaperLibrary(id), {
-				local: context => this.showLocalPdfIntake(context), fulltext: context => this.showFulltextAcquisition("production", undefined, context.identity),
+				local: (context, initialPath) => this.showLocalPdfIntake(context, undefined, initialPath), fulltext: context => this.showFulltextAcquisition("production", undefined, context.identity),
 				source: (source, signal) => this.openIntakeSource(source, signal),
 			}, initial);
 			if (this.trackAcquisitionDialog(modal)) modal.open();
@@ -3269,8 +3295,7 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 	getTopicExports(): TopicStudyExports { return new TopicStudyExports(this.getTopicStudy(), new FileSourceStorage(this.getActiveVaultRoot()), () => noteDirectory(this.app)); }
 	async openTopicExport(exportPath: string): Promise<void> {
-		const roots = [TOPIC_EXPORT_ROOT, noteDirectory(this.app) + "/qa/topic-learning"];
-		if (!roots.some(root => exportPath.startsWith(root + "/") && /^t-[a-f0-9-]+\/[a-f0-9-]+\.md$/.test(exportPath.slice(root.length+1)))) throw new Error("主题学习导出路径无效");
+		if (!isTopicSessionExport(exportPath, noteDirectory(this.app))) throw new Error("主题学习导出路径无效");
 		const adapter = this.app.vault.adapter as typeof this.app.vault.adapter & { reconcileInternalFile?(path: string): void | Promise<void> };
 		await adapter.reconcileInternalFile?.(exportPath); await this.app.workspace.openLinkText(exportPath, "", true);
 	}
@@ -4432,11 +4457,16 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 
 	private readerSettingsTab?: AgentDashboardSettingTab;
-	openModelSettings(context: "annotations" | "reading" | "query"): void {
+	openModelSettings(_context: "annotations" | "reading" | "query" | "topic", onReturn?: () => void): void {
 		const settings = (this.app as typeof this.app & {setting?:{open():void;openTabById(id:string):void}}).setting;
-		if (!settings || !this.readerSettingsTab) return;
+		if (!settings || !this.readerSettingsTab) { new Notice("请在插件设置中打开「AI 与模型」"); onReturn?.(); return; }
 		settings.open();settings.openTabById(this.manifest.id);
-		this.readerSettingsTab.navigateSettings(context === "annotations" ? "annotations" : context === "reading" ? "direct-api" : "tasks");
+		this.readerSettingsTab.openConnection(onReturn);
+	}
+	async openLibraryAttention(): Promise<void> {
+		await this.activatePaperLibrary();
+		const view = this.app.workspace.getLeavesOfType(PAPER_LIBRARY_VIEW_TYPE)[0]?.view;
+		if (view instanceof PaperLibraryView) view.revealAttention();
 	}
 	async openMaintenanceAction(id: "vault-lint" | "okf-export"): Promise<void> {
 		const action = ACTION_BY_ID.get(id);
@@ -4596,12 +4626,17 @@ export default class AgentDashboardPlugin extends Plugin {
 	}
 	addReadingModeMenu(menu: Menu, path: string, leaf?: WorkspaceLeaf): void {
 		menu.addItem(item => item.setTitle("选择阅读方式…").setIcon("columns-2").setSection("research-reader").onClick(() => this.chooseSplitReading(path, leaf)));
-		menu.addItem(item => item.setTitle("以本文开始学习").setIcon("network").setSection("research-reader").onClick(() => { void this.startTopicFromSource(path).catch(error => new Notice(String(error))); }));
+		if (isAnnotationFile(this.app, path)) return;
+		menu.addItem(item => item.setTitle("带读本文").setIcon("book-open").setSection("research-reader").onClick(() => { void this.activateReadingWorkspace(paperGuideEntry(path)).catch(error => new Notice(String(error))); }));
+		menu.addItem(item => item.setTitle("主题学习（可跨篇提问）").setIcon("network").setSection("research-reader").onClick(() => { void this.startTopicFromSource(path).catch(error => new Notice(String(error))); }));
 	}
 	chooseSplitReading(path: string, leaf?: WorkspaceLeaf): void {
 		const file = this.app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile) || !["md", "pdf"].includes(file.extension.toLowerCase())) { new Notice("请选择知识库内的 Markdown 或 PDF 文件"); return; }
-		new ReadingModePicker(this.app, file, choice => { void this.startSplitReading(file, choice, leaf).catch(error => new Notice(String(error instanceof Error ? error.message : error))); }).open();
+		new ReadingModePicker(this.app, file, choice => {
+			if (this.app.vault.getAbstractFileByPath(path) !== file) { new Notice("当前文件已移动或缺失，请重新选择"); return; }
+			void this.startSplitReading(file, choice, leaf).catch(error => new Notice(String(error instanceof Error ? error.message : error)));
+		}).open();
 	}
 	private async startSplitReading(file: TFile, choice: ReadingChoice, leaf?: WorkspaceLeaf): Promise<void> {
 		if (choice === "figures") {

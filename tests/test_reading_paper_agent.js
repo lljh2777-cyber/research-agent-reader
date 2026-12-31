@@ -33,7 +33,7 @@ async function productionEntries() {
  const obsidian = new Proxy({FileSystemAdapter},{get:(obj,key)=>obj[key] || class {}});
  const Plugin=loadReading("plugin.ts",{obsidian,electron:{}}).default;
  const plugin=Object.create(Plugin.prototype);
- const profiles=["annotation-api","B"].map(id=>({id,name:id,model:id+"-model",type:"openai-compatible",capabilities:{vision:true},lastTest:{ok:true}}));
+ const profiles=["annotation-api","B"].map(id=>({id,name:id,model:id+"-model",type:"openai-compatible",baseUrl:"https://example.org/v1",capabilities:{vision:true},lastTest:{ok:true}}));
  Object.assign(plugin,{app:{vault:{adapter:new FileSystemAdapter(),configDir:".study-settings"}},manifest:{id:"research-agent-reader"},settings:{...settings,providerProfiles:profiles},
   openPaperBody:async()=>false,activateReadingWorkspace:async()=>{},createReadingBackend:()=>{audit.cliConstructions++;throw Error("unexpected CLI backend");}});
  const invoked=[];
@@ -63,7 +63,13 @@ async function productionEntries() {
  const workspace=plugin.getReadingWorkspace();
  workspace.repository=new ReadingRepository(memoryStorage());
  workspace.loader.open=async()=>({...document,destroy:async()=>{}});
- await plugin.startClippedReading(source.path);
+ const {readingRecipient}=loadReading("reading/question-status.ts");
+ const expected=readingRecipient(profiles[0]).key;
+ profiles[0].baseUrl="https://changed.example.org/v1";
+ await assert.rejects(plugin.startClippedReading(source.path,expected),/带读模型已变化/);
+ assert.equal(workspace.repository.sessions.size,0);assert.equal(invoked.length,0);
+ profiles[0].baseUrl="https://example.org/v1";
+ await plugin.startClippedReading(source.path,expected);
  const session=[...workspace.repository.sessions.values()][0];
  assert.equal(planningResponses,2);assert.equal(session.nodes.length,1);
  assert.equal(session.mainIds.length,1);assert.equal(session.nodes[0].status,"done");

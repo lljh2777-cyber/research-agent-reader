@@ -19,8 +19,9 @@ Research Agent Reader is a desktop Obsidian plugin for evidence-first academic r
 ## Quick Start
 
 1. **Install and enable** the plugin in Obsidian Desktop (`1.11.4+`) following [Installation](#installation).
-2. **Open a paper** from **Paper Library**, or right-click any Markdown/PDF file in your vault and choose **Select reading mode…** to open a single-pane or split view (standard Markdown files are never hijacked automatically).
-3. **Annotate or excerpt** by selecting text. Reading, local highlights, and personal notes work fully offline without any AI account. To enable AI explanations or Topic Study, configure a Direct API profile or local CLI backend in **Settings → Research Agent Reader** ([Settings Guide](docs/settings.md)).
+2. In **Paper Library**, choose **Add paper** and enter a DOI, PMID, PMCID, supported link, absolute path to a local PDF, or title. You can register a title manually. Identifier lookup requires a network connection.
+3. Open a paper in **Paper Library**. The first visit defaults to a single pane. Later visits resume your last layout when available. You can also open a Markdown or PDF file directly. Right-click and choose **Select reading mode…** to pair files or view the current Markdown alongside its figures and captions.
+4. **Annotate or excerpt** by selecting text. Reading, local highlights, and personal notes work fully offline without any AI account. To enable AI explanations or Topic Study, configure a Direct API profile or local CLI backend in **Settings → Research Agent Reader** ([Settings Guide](docs/settings.md)).
 
 ## Vault Layout
 

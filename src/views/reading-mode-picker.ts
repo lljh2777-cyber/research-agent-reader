@@ -1,16 +1,43 @@
 import { Modal, TFile, setIcon, type App } from "obsidian";
 import { bilingualFileOrder, readingFileTree, readingFolderAncestors, readingLanguageHint, type ReadingFileNode, type ReadingLanguage } from "../reader/reading-file-tree";
+import { splitFilePath } from "../reader/manual-split";
+import { isArticleAnnotationPath } from "../runtime/library-directories";
 
 export type ReadingChoice = "md-pdf" | "bilingual" | "figures";
+
+function readingFileLabel(file: TFile): string {
+	if (file.extension.toLowerCase() === "pdf") return "PDF";
+	const language = readingLanguageHint(file.path);
+	if (language === "zh-CN") return "中文译文";
+	if (language === "en" || /^paper\.md$/i.test(file.name)) return "英文原文";
+	return "Markdown";
+}
+
 export class ReadingModePicker extends Modal {
 	constructor(app: App, private readonly file: TFile, private readonly choose: (mode: ReadingChoice) => void, private readonly initial?: ReadingChoice) { super(app); }
 	onOpen(): void {
 		this.titleEl.setText("选择阅读方式");
-		this.contentEl.createEl("p", { text: this.file.name, cls: "agent-split-picker-name" });
+		const markdown = this.file.extension.toLowerCase() === "md";
+		this.contentEl.createEl("p", { text: "当前文件 · " + readingFileLabel(this.file) + " · " + this.file.name, cls: "agent-split-picker-name" });
 		this.contentEl.createEl("p", { text: this.file.path, cls: "agent-split-picker-file" });
-		this.contentEl.createEl("p", { text: "选择阅读方式后，从知识库目录树选择另一份文件。" });
-		const options: [ReadingChoice, string][] = [["md-pdf", this.file.extension.toLowerCase() === "pdf" ? "PDF＋Markdown" : "Markdown＋PDF"]];
-		if (this.file.extension.toLowerCase() === "md") options.push(["bilingual", "英文＋中文 Markdown"], ["figures", "正文＋图片与图注"]);
+		this.contentEl.createEl("p", { text: "首次打开默认单栏，之后优先恢复上次的阅读方式。" });
+		const siblings = (this.file.parent?.children ?? []).filter((item): item is TFile =>
+			item instanceof TFile && item.path !== this.file.path && !isArticleAnnotationPath(item.path)
+			&& (splitFilePath(item.path, "md") || markdown && splitFilePath(item.path, "pdf")));
+		if (siblings.length) {
+			// Surface a matching translation even in a folder with many unrelated files.
+			const stem = (file: TFile) => file.name.replace(/(?:[. _-](?:zh(?:-cn|-hans)?|en(?:-us|-gb)?|中文|译文|英文))?\.(md|pdf)$/i, "").toLowerCase();
+			const current = stem(this.file);
+			const matches = siblings.filter(item => stem(item) === current);
+			const group = this.contentEl.createEl("details");
+			group.open = siblings.length <= 5 || matches.length > 0;
+			group.createEl("summary", { text: "同目录可选文件（" + siblings.length + "）· 语言按文件名提示，请核对" });
+			const names = [...matches, ...siblings.filter(item => stem(item) !== current)].slice(0, 5).map(item => readingFileLabel(item) + " · " + item.name);
+			for (const text of names) group.createDiv({ text, cls: "agent-split-picker-file" });
+			if (siblings.length > names.length) group.createDiv({ text: "其余文件可在下一步搜索或选择。", cls: "agent-split-picker-file" });
+		}
+		const options: [ReadingChoice, string][] = [["md-pdf", !markdown ? "PDF＋Markdown · 另选 Markdown" : "Markdown＋PDF · 另选 PDF"]];
+		if (markdown) options.push(["bilingual", "英文＋中文 · 另选 Markdown"], ["figures", "正文＋图片与图注 · 直接打开"]);
 		for (const [mode, label] of options) {
 			const button = this.contentEl.createEl("button", { text: label, cls: "agent-split-picker-choice", attr: { type: "button", "data-reader-choice": mode } });
 			if (mode === this.initial) button.addClass("mod-cta");

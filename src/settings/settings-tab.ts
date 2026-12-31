@@ -74,6 +74,7 @@ import type {
 interface SettingsPluginHost extends PluginHost {
 	paperProfileId(id?: string, annotation?: boolean): string;
 	openLibraryManagement(): void;
+	openLibraryAttention(): Promise<void>;
 	openMaintenanceAction(id: "vault-lint" | "okf-export"): Promise<void>;
 	getAnnotationCliDiscovery(backend: AnnotationCliBackend): AnnotationCliDiscovery | null;
 	refreshAnnotationCliDiscovery(backend: AnnotationCliBackend): Promise<AnnotationCliDiscovery>;
@@ -222,7 +223,17 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 	}
 
 
-	hide(): void { this.retrievalUnsubscribe?.(); this.retrievalUnsubscribe = undefined; }
+	private afterConnection?: () => void;
+	openConnection(onReturn?: () => void): void {
+		this.navigateSettings("direct-api", this.getEditorProviderProfile() ? "测试连接" : "模型连接");
+		this.afterConnection = onReturn;
+	}
+
+	hide(): void {
+		this.retrievalUnsubscribe?.(); this.retrievalUnsubscribe = undefined;
+		const refresh = this.afterConnection; this.afterConnection = undefined;
+		refresh?.();
+	}
 	private renderKnowledgeRetrieval(container: HTMLElement): void {
 		this.createSettingsPageHeader(container, "知识库检索", "让问题更容易找到对应段落。本文事实优先限定论文，跨论文比较再扩大范围。");
 		new Setting(container).setName("学习整理与修订").setDesc("审阅整理建议，查看修订历史，分别维护正式知识与学习记录索引。")
@@ -810,6 +821,11 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			.addButton(button => button.setButtonText("管理文献库").onClick(() => {
 				(this.app as App & { setting?: { close(): void } }).setting?.close();
 				this.plugin.openLibraryManagement();
+			}));
+		new Setting(containerEl).setName("待处理").setDesc("在文献库查看需要核对或继续整理的内容。")
+			.addButton(button => button.setButtonText("查看待处理").onClick(async () => {
+				(this.app as App & { setting?: { close(): void } }).setting?.close();
+				try { await this.plugin.openLibraryAttention(); } catch (error) { new Notice(String(error)); }
 			}));
 		const more = this.createSettingsDisclosure(containerEl, "library-notes", "问答笔记、体检与导出", "");
 		const defaultDirectory = queryNoteFolder(this.app, "");

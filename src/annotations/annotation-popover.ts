@@ -1,3 +1,5 @@
+import { questionStatus } from "../reading/question-status";
+import { savedNotice } from "../views/saved-notice";
 import { dockAnnotationPanel, type AnnotationDockTarget } from "./annotation-pane";
 import { GPT_ANNOTATION_MODELS, gptOptions, supportsGptAnnotations, type GptChoices } from "./gpt-options";
 import type { TopicPassage } from "../learning/entry";
@@ -58,6 +60,7 @@ export class AnnotationPopover extends Component {
 	private cancelGeneration: (() => void) | null = null;
 	private generationVersion = 0;
 	private closed = true;
+	private configuring = false;
 	private saving = false;
 	private outsideListener: ((event: PointerEvent) => void) | null = null;
 	private keyListener: ((event: KeyboardEvent) => void) | null = null;
@@ -82,7 +85,7 @@ export class AnnotationPopover extends Component {
 		this.onClose = options.onClose;
 	}
 
-	open(): void {
+	open(explanation = false): void {
 		this.close();
 		this.load();
 		this.closed = false;
@@ -95,10 +98,10 @@ export class AnnotationPopover extends Component {
 			},
 		});
 		this.outsideListener = (event) => {
-			if (!this.undock && !this.element?.contains(event.target as Node)) this.requestClose();
+			if (!this.configuring && !this.undock && !this.element?.contains(event.target as Node)) this.requestClose();
 		};
 		this.keyListener = (event) => {
-			if (event.key === "Escape") {
+			if (!this.configuring && event.key === "Escape") {
 				event.preventDefault();
 				this.requestClose();
 			}
@@ -110,10 +113,11 @@ export class AnnotationPopover extends Component {
 			document.addEventListener("pointerdown", this.outsideListener!, true);
 			document.addEventListener("keydown", this.keyListener!, true);
 		}, 0);
-		this.renderForm();
+		this.renderForm(explanation);
 	}
 
 	close(): void {
+		this.configuring = false;
 		this.undock?.(); this.undock = undefined;
 		this.clearSaveScope();
 		this.generationVersion += 1;
@@ -156,7 +160,7 @@ export class AnnotationPopover extends Component {
 		return true;
 	}
 
-	private renderForm(): void {
+	private renderForm(explanation = false): void {
 		const element = this.reset();
 		const baseline = this.record, source = baseline || this.selection;
 		if (!source) return;
@@ -216,7 +220,7 @@ export class AnnotationPopover extends Component {
 		note.value = baseline?.manualText || "";
 		const actions = body.createDiv({ cls: "agent-annotation-actions" });
 		const excerpt = baseline ? listedExcerpt(baseline) : false;
-		const detail = actions.createEl("button", { text: "AI解释", attr: { type: "button", "aria-expanded": "false" } });
+		const detail = actions.createEl("button", { text: "解释这一段", attr: { type: "button", "aria-expanded": "false" } });
 		if (this.onStudyTopic) {
 			const learn = actions.createEl("button", { text: "以选句开始主题学习", attr: { type: "button" } });
 			learn.onclick = () => {
@@ -229,7 +233,7 @@ export class AnnotationPopover extends Component {
 		}
 
 		const explanationPanel = body.createDiv({ cls: "agent-annotation-explanation" });
-		explanationPanel.hidden = !baseline?.aiText;
+		explanationPanel.hidden = !explanation && !baseline?.aiText;
 		detail?.setAttribute("aria-expanded",String(!explanationPanel.hidden));
 		let ai: HTMLTextAreaElement | undefined, generate: HTMLButtonElement | undefined;
 		let question: HTMLInputElement | undefined, expand: HTMLButtonElement | undefined;
@@ -247,6 +251,8 @@ export class AnnotationPopover extends Component {
 			question = followup.createEl("input", { type: "text", placeholder: "对这段话有什么疑问？", attr: { "aria-label": "批注提问", maxlength: "1200" } });
 			generate = followup.createEl("button", { text: ai.value ? "继续追问" : "生成解释", attr: { type: "button" } });
 		}
+		const scope = explanationPanel.createEl("small", { cls: "rar-question-status", attr: { "aria-live": "polite" } });
+		const connect = explanationPanel.createEl("button", { text: "连接并测试模型", attr: { type: "button" } });
 		const info = body.createDiv({ cls: "agent-annotation-caption", attr: { role: "status" } });
 		info.hidden = true;
 		const showMessage = (message: string) => { info.hidden = !message; info.setText(message); this.position(); };
@@ -329,8 +335,8 @@ export class AnnotationPopover extends Component {
 			const locked = this.saving || pending;
 			note.disabled = Boolean(locked);
 			if (ai) ai.disabled = Boolean(locked || generating || (!generated && !baseline?.aiText));
-			if (expand) { expand.hidden = pdf || !ai?.value || ai.value.includes(EXPLANATION_DIVIDER); expand.disabled = Boolean(locked || generating); }
-			if (generate) { generate.disabled = Boolean(locked || (!generating && !this.selection && !baseline)); generate.setText(generating ? "停止生成" : ai?.value ? "继续追问" : "生成解释"); }
+			if (expand) { expand.hidden = pdf || !ai?.value || ai.value.includes(EXPLANATION_DIVIDER); expand.disabled = Boolean(locked || generating || !activeProfile()); }
+			if (generate) { generate.disabled = Boolean(locked || (!generating && (!activeProfile() || !this.selection && !baseline))); generate.setText(generating ? "停止生成" : ai?.value ? "继续追问" : "生成解释"); }
 			save.disabled = Boolean(locked || generating || !hasChanges);
 			refreshExplanation();
 		};
@@ -342,12 +348,13 @@ export class AnnotationPopover extends Component {
 			detail.setAttribute("aria-expanded", String(!explanationPanel.hidden));
 			refreshExplanation();
 			this.position();
-			if (!explanationPanel.hidden && !ai?.value) void explain(false);
+			if (!explanationPanel.hidden) question?.focus();
 		});
 		let traces = [...(baseline?.paperTraces || [])];
 		const explain = async (deep: boolean) => {
 			if (!ai) return;
 			if (generating) { this.stopGeneration(); generating = false; showMessage("已停止生成"); refresh(); return; }
+			if (!activeProfile()) { connect.focus(); return; }
 			if (!deep && ai.value.trim() && !question?.value.trim()) { showMessage("请输入想继续追问的问题"); question?.focus(); return; }
 			const version = ++this.generationVersion;
 			generating = true; showMessage("正在生成解释…"); refresh();
@@ -371,7 +378,7 @@ export class AnnotationPopover extends Component {
 				if (isCurrent()) {
 					showMessage(displayError(error));
 					if (/模型|连接|CLI|超时|认证|凭据|API|network|timeout/i.test(displayError(error))) {
-						info.createEl("button",{text:"检查批注模型"}).onclick=()=>this.service.openModelSettings();
+						info.createEl("button",{text:"检查批注模型"}).onclick=configure;
 					}
 				}
 			} finally {
@@ -381,9 +388,16 @@ export class AnnotationPopover extends Component {
 		const advanced = explanationPanel.createEl("details", { cls: "agent-annotation-details agent-annotation-model-settings" });
 		advanced.createEl("summary", { text: "本次模型设置" });
 		const retryProfile = advanced.createEl("select", { attr: { "aria-label": "本次批注使用的模型" } });
-		retryProfile?.createEl("option", { value: "", text: "使用批注默认模型" });
-		const profiles = this.service.explanationProfiles?.() || [];
-		for (const profile of profiles) retryProfile?.createEl("option", { value: profile.id, text: profile.name + " · " + profile.model });
+		let profiles = this.service.explanationProfiles?.() || [];
+		const activeProfile = () => profiles.find(p => p.id === (retryProfile.value || this.service.defaultExplanationProfileId?.()));
+		const loadProfiles = () => {
+			const previous = retryProfile.value;
+			retryProfile.empty();
+			retryProfile.createEl("option", { value: "", text: "使用批注默认模型" });
+			for (const profile of profiles) retryProfile.createEl("option", { value: profile.id, text: profile.name + " · " + profile.model });
+			retryProfile.value = profiles.some(p => p.id === previous) ? previous : "";
+		};
+		loadProfiles();
 		const gptPanel = advanced.createDiv({ cls: "agent-annotation-gpt-options" });
 		const tuning = advanced.createDiv({ cls: "agent-annotation-gpt-options" });
 		const selectField = (label: string, parent = tuning) => {
@@ -401,6 +415,15 @@ export class AnnotationPopover extends Component {
 			for (const value of values) select.createEl("option", { value, text: labels[value] || value });
 			select.value = preferred;
 		};
+		const syncStatus = () => {
+			const profile = activeProfile();
+			const guided = profile?.type === "openai" && supportsGptAnnotations(model.value);
+			const web = guided ? search.checked : !pdf && !!profile && this.service.explanationWeb(profile.id);
+			scope.setText(questionStatus(guided ? model.value : profile?.model, pdf ? "选区与本页" : "选区与所在段落", web));
+			connect.hidden = !!profile;
+			if (expand) expand.title = questionStatus(guided ? model.value : profile?.model, "选区与本文相关段落", web);
+		};
+		search.onchange = syncStatus;
 		const syncModel = () => {
 			const active = supportsGptAnnotations(model.value);
 			tuning.hidden = !active;
@@ -409,18 +432,28 @@ export class AnnotationPopover extends Component {
 			fill(speed, speeds, speeds.includes(speed.value) ? speed.value : "default", { default: "标准", fast: "Fast", ultrafast: "Ultrafast" });
 			fill(brief, efforts, efforts.includes(brief.value) ? brief.value : "medium");
 			fill(expanded, efforts, efforts.includes(expanded.value) ? expanded.value : "high");
+			syncStatus();
 		};
 		const syncProfile = () => {
-			const id = retryProfile?.value || this.service.defaultExplanationProfileId?.();
-			const profile = profiles.find(p => p.id === id);
+			const profile = activeProfile();
 			gptPanel.hidden = profile?.type !== "openai";
 			tuning.hidden = gptPanel.hidden;
-			if (!profile || gptPanel.hidden) return;
+			if (!profile || gptPanel.hidden) { syncStatus(); return; }
 			fill(model, [...new Set([profile.model, ...GPT_ANNOTATION_MODELS])], profile.model);
 			syncModel();
 		};
 		model.onchange = syncModel;
-		retryProfile?.addEventListener("change", syncProfile);
+		retryProfile.addEventListener("change", () => { syncProfile(); refresh(); });
+		const configure = () => {
+			this.configuring = true;
+			this.service.openModelSettings(() => {
+				this.configuring = false;
+				if (this.closed || !element.contains(connect)) return;
+				profiles = this.service.explanationProfiles();
+				loadProfiles(); syncProfile(); refresh(); this.position();
+			});
+		};
+		connect.onclick = configure;
 		syncProfile();
 		const readGptChoices = (deep: boolean): GptChoices | undefined => gptPanel.hidden || !supportsGptAnnotations(model.value)
 			? undefined : { model: model.value, speed: speed.value, effort: deep ? expanded.value : brief.value, search: search.checked };
@@ -448,7 +481,7 @@ export class AnnotationPopover extends Component {
 				if (historyIndex >= 0) this.historical[historyIndex] = record;
 				this.saving = false;
 				this.renderForm();
-				new Notice("批注已保存");
+				savedNotice("批注", record.annotationPath, () => this.service.openAnnotationDocument(record, true));
 			} catch (error) {
 				if (!this.closed) showMessage(displayError(error));
 			} finally {
@@ -472,7 +505,7 @@ export class AnnotationPopover extends Component {
 		this.clearSaveScope();
 		const scope = this.saveScope = new Scope(this.app.scope);
 		scope.register(["Mod"], "Enter", () => {
-			if (!this.closed) void submit();
+			if (!this.closed && !this.configuring) void submit();
 			return false;
 		});
 		this.app.keymap.pushScope(scope);

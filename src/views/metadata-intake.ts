@@ -6,9 +6,31 @@ import { renderBibliography } from "./bibliography";
 import { renderManualBibliography } from "./manual-bibliography";
 
 export interface PaperIntakeActions {
-	local(context?: PaperIntakeContext): void | Promise<void>;
+	local(context?: PaperIntakeContext, initialPath?: string): void | Promise<void>;
 	fulltext(context: PaperIntakeContext): void | Promise<void>;
 	source(source: MetadataSource, signal: AbortSignal): Promise<void>;
+}
+
+function intakeRoute(raw: string, combined: boolean) {
+	const value = raw.trim();
+	if (!value) return { kind: "empty", hint: "" };
+	try {
+		const input = parseAcquisitionInput(value);
+		return { kind: "identifier", hint: input.kind.toUpperCase() + " · " + input.value };
+	} catch (error) {
+		const hint = error instanceof Error ? error.message : String(error);
+		if (!combined || /^(?:[a-z][\w+.-]+:\/\/|doi:|10\.\d|pm(?:c)?id:|pmc\d|\d+$)/i.test(value)) return { kind: "invalid", hint };
+		const path = value.replace(/^"([^"]+)"$/, "$1");
+		const absolute = /^(?:[a-z]:[\\/]|[\\/])/i.test(path), pdf = /\.pdf$/i.test(path);
+		if (absolute || pdf) {
+			if (absolute && pdf && path.length <= 4096) {
+				return { kind: "pdf", path, hint: "本地 PDF · 下一步填写文献标识并核对原文，PDF 仅在本机读取。" };
+			}
+			return { kind: "invalid", hint: "请粘贴 PDF 绝对路径，或点击「选择本地 PDF」浏览文件。" };
+		}
+		if (value.length > 2000) return { kind: "invalid", hint: "文献标题最多 2000 字符。" };
+		return { kind: "title", hint: "按标题手工登记，内容标为未核验，不联网。" };
+	}
 }
 
 export class MetadataIntakeModal extends Modal {
@@ -30,18 +52,22 @@ export class MetadataIntakeModal extends Modal {
 	onOpen(): void {
 		this.closed = false; this.contentEl.empty(); this.contentEl.addClass("rar-metadata-intake");
 		this.contentEl.createEl("h2", { text: this.actions ? "添加文献" : "添加文献信息" });
-		this.contentEl.createEl("p", { text: this.actions ? "向 Europe PMC / Crossref 查询并核对书目信息，保存后继续查找全文或添加本地 PDF。无需模型，后续原文操作各自确认。" : "向 Europe PMC / Crossref 查询书目信息，核对后保存。不需要配置模型。" });
+		this.contentEl.createEl("p", { text: this.actions ? "粘贴标识、论文链接、本地 PDF 路径或标题。确认查询时向 Europe PMC / Crossref 发送标识，核对保存后可查找全文。无需模型。" : "向 Europe PMC / Crossref 查询书目信息，核对后保存。不需要配置模型。" });
 		if (this.initial) this.contentEl.createEl("p", { text: `来自人工条目：${this.initial.title}。原条目保留；查询结果需另行核对保存，不自动合并或改为已核验。` });
-		if (this.actions) {
-			this.localStart = this.contentEl.createEl("button", { text: "从本地 PDF 开始 / 恢复添加" });
-			this.localStart.onclick = () => { void this.runAction(undefined, () => this.actions!.local()); };
-		}
-		this.input = this.contentEl.createEl("input", { type: "text", placeholder: "DOI、PMID、PMCID 或支持的论文链接", attr: { "aria-label": "查询文献标识", maxlength: "1024" } });
+		this.input = this.contentEl.createEl("input", { type: "text", placeholder: this.actions ? "DOI、PMID、PMCID、论文链接、PDF 绝对路径或标题" : "DOI、PMID、PMCID 或支持的论文链接", attr: { "aria-label": this.actions ? "添加文献" : "查询文献标识", maxlength: this.actions ? "4096" : "1024" } });
 		this.input.value = this.initial?.reference || "";
 		this.input.oninput = () => { this.invalidate(); this.status.setText(""); this.validate(); };
 		const actions = this.contentEl.createDiv("rar-library-actions");
-		this.query = actions.createEl("button", { text: "查询书目信息" }); this.query.onclick = () => { void this.lookup(); };
+		this.query = actions.createEl("button", { text: "查询书目信息", cls: "mod-cta" });
+		this.query.onclick = () => { void this.continueIntake(); };
+		this.input.onkeydown = event => {
+			if (event.key === "Enter" && !event.isComposing) { event.preventDefault(); void this.continueIntake(); }
+		};
 		this.cancel = actions.createEl("button", { text: "取消查询" }); this.cancel.onclick = () => { this.invalidate(); this.status.setText("查询已取消"); this.validateButtons(); };
+		if (this.actions) {
+			this.localStart = actions.createEl("button", { text: "选择本地 PDF / 恢复添加" });
+			this.localStart.onclick = () => { void this.runAction(undefined, () => this.actions!.local()); };
+		}
 		this.manualStart = actions.createEl("button", { text: "手工登记（未核验）" }); this.manualStart.onclick = () => this.beginManual();
 		this.status = this.contentEl.createDiv({ attr: { role: "status", "aria-live": "polite" } });
 		this.result = this.contentEl.createDiv(); this.validate();
@@ -49,14 +75,23 @@ export class MetadataIntakeModal extends Modal {
 	onClose(): void { this.closed = true; this.invalidate(); this.contentEl.empty(); }
 	private invalidate(): void { this.generation++; this.request?.abort(); this.request = undefined; this.preview = undefined; this.saved = undefined; this.manualMode = false; this.result?.empty(); }
 	private validate(): void {
-		let valid = false; try { const input = parseAcquisitionInput(this.input.value); valid = true; if (!this.request && !this.saving && !this.preview && !this.manualMode) this.status.setText(`${input.kind.toUpperCase()} · ${input.value}`); }
-		catch (error) { if (this.input.value.trim()) this.status.setText(error instanceof Error ? error.message : String(error)); }
-		this.input.disabled = this.saving || this.manualMode; this.query.disabled = !valid || Boolean(this.request) || this.saving || this.manualMode;
+		const route = intakeRoute(this.input.value, !!this.actions);
+		if (!this.request && !this.saving && !this.preview && !this.manualMode) this.status.setText(route.hint);
+		this.query.textContent = route.kind === "pdf" ? "核对本地 PDF" : route.kind === "title" ? "按标题手工登记" : "查询书目信息";
+		this.input.disabled = this.saving || this.manualMode;
+		this.query.disabled = route.kind === "empty" || route.kind === "invalid" || Boolean(this.request) || this.saving || this.manualMode;
 		this.input.hidden = this.query.hidden = this.manualMode;
 		this.cancel.hidden = !this.request || this.saving;
 		if (this.localStart) { this.localStart.disabled = this.saving || Boolean(this.request) || this.manualMode; this.localStart.hidden = this.manualMode; }
-		if (this.manualStart) { this.manualStart.disabled = this.saving || Boolean(this.request) || this.manualMode; this.manualStart.hidden = this.manualMode; }
+		if (this.manualStart) { this.manualStart.disabled = this.saving || Boolean(this.request) || this.manualMode; this.manualStart.hidden = this.manualMode || route.kind === "title" || route.kind === "pdf"; }
 		for (const button of Array.from(this.result.querySelectorAll?.("button[data-intake-action]") || [])) (button as HTMLButtonElement).disabled = this.saving || Boolean(this.request);
+	}
+	private async continueIntake(): Promise<void> {
+		if (this.query.disabled || this.closed || this.request || this.saving || this.manualMode) return;
+		const route = intakeRoute(this.input.value, !!this.actions);
+		if (route.kind === "pdf") return this.runAction(undefined, () => this.actions!.local(undefined, route.path));
+		if (route.kind === "title") return this.beginManual(this.input.value.trim());
+		if (route.kind === "identifier") return this.lookup();
 	}
 	private async lookup(): Promise<void> {
 		if (this.query.disabled || this.closed) return;
@@ -70,7 +105,7 @@ export class MetadataIntakeModal extends Modal {
 		finally { if (!this.closed && generation === this.generation) { this.request = undefined; this.validateButtons(); } }
 	}
 	private validateButtons(): void { const message = this.status.textContent; this.validate(); this.status.setText(message || ""); }
-	private beginManual(): void {
+	private beginManual(title = ""): void {
 		if (this.closed || this.saving || this.request || this.manualMode) return;
 		const reference = this.input.value; this.invalidate(); this.manualMode = true; const generation = this.generation;
 		this.status.setText("手工登记只保存你填写的内容，不联网、不调用模型，也不表示查询已确认文献身份。");
@@ -81,7 +116,7 @@ export class MetadataIntakeModal extends Modal {
 			const row = editor.createEl("label", { text: label, cls: "rar-manual-field" });
 			fields[key] = multiline ? row.createEl("textarea", { attr: { "aria-label": label, maxlength: String(max) } }) : row.createEl("input", { type: "text", attr: { "aria-label": label, maxlength: String(max) } });
 		}
-		fields.reference.value = reference;
+		fields.title.value = title; fields.reference.value = title ? "" : reference;
 		const previewButton = this.result.createEl("button", { text: "预览手工条目", cls: "mod-cta" }), back = this.result.createEl("button", { text: "返回查询", attr: { "data-intake-action": "back" } });
 		const previewBox = this.result.createDiv(); let preview: ManualMetadataPreview | undefined;
 		const fresh = () => !this.closed && generation === this.generation && this.manualMode;

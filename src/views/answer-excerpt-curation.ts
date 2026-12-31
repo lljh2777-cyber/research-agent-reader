@@ -95,7 +95,7 @@ export class AnswerExcerptCurationModal extends Modal {
 		this.button(this.result, "确认补充学习内容", () => void this.run(async signal => {
 			if (this.preview !== preview) throw new Error("请重新预览");
 			const revision = await this.plugin.getCurationWriter().apply(preview, signal); signal.throwIfAborted(); this.resetPreview(); this.body.empty();
-			this.status.setText("学习内容已补充，修订记录已保存；原始摘录和整理状态保留。可在修订记录中预览撤销。");
+			this.status.setText("回答摘录已补充至 " + this.review!.context.target.path + "。原始摘录和整理状态保留。可在修订记录中预览撤销。");
 			this.button(this.result, "打开目标笔记", () => { this.close(); this.plugin.openVaultFile(this.review!.context.target.path); });
 			this.button(this.result, "查看本次修订", () => { this.close(); this.plugin.openKnowledgeMaintenance({ tab: "history", revisionId: revision.id }); });
 		})).addClass("mod-cta");

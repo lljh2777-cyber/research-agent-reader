@@ -1,3 +1,4 @@
+import { questionStatus } from "../reading/question-status";
 import { backendSupportsImages, type QueryTaskChange, type QueryTaskService } from "../query/query-task-service";
 import { queryAnswerErrorDetail, type AnswerText } from "../query/answer-text";
 import { ROLE_LABELS } from "../retrieval/types";
@@ -98,7 +99,7 @@ interface QueryExecutionOverrides {
 }
 
 interface QueryViewHost extends PluginHost {
-	openModelSettings?(context:"query"):void;
+	openModelSettings?(context:"query", onReturn?: () => void):void;
 	lightPaperIngestAvailable(): { ready: boolean; reason: string };
 	lightAgentMineruReady(): boolean;
 	getActiveDirectProviderSummary(): { name: string; model: string } | null;
@@ -577,7 +578,7 @@ export class QueryWikiView extends ItemView {
 				text: message.error || "本轮查询未完成。",
 			});
 			if (this.plugin.openModelSettings && /模型|连接|CLI|超时|认证|凭据|API|network|timeout/i.test(message.error || "")) {
-				body.createEl("button",{text:"检查问答模型"}).onclick=()=>this.plugin.openModelSettings?.("query");
+				body.createEl("button",{text:"检查问答模型"}).onclick=()=>this.plugin.openModelSettings?.("query", () => { if (this.inputEl) void this.render(); });
 			}
 		} else if (message.content) {
 			const markdown = body.createDiv({ cls: "query-wiki-markdown markdown-rendered" });
@@ -877,7 +878,8 @@ export class QueryWikiView extends ItemView {
 			cls: "query-wiki-composer",
 			attr: { "aria-label": "知识库查询输入" },
 		});
-		this.renderExecutionSettings(composer);
+		const requestStatus = composer.createEl("small", { cls: "rar-question-status" });
+		this.renderExecutionSettings(composer, requestStatus);
 		const input = composer.createEl("textarea", {
 			cls: "query-wiki-input",
 			attr: {
@@ -933,6 +935,7 @@ export class QueryWikiView extends ItemView {
 				});
 			});
 		}
+		composer.appendChild(requestStatus);
 		const footer = composer.createDiv({ cls: "query-wiki-composer-footer" });
 		const turnCount = this.session.messages.filter((message) => message.role === "user").length;
 		const hint = footer.createSpan({
@@ -1053,7 +1056,7 @@ export class QueryWikiView extends ItemView {
 		});
 	}
 
-	renderExecutionSettings(parent: HTMLElement): void {
+	renderExecutionSettings(parent: HTMLElement, requestStatus?: HTMLElement): void {
 		const action = ACTION_BY_ID.get("vault-retrieval");
 		if (!action) return;
 		const directProfiles = this.plugin.getVerifiedProviderProfiles();
@@ -1274,6 +1277,8 @@ export class QueryWikiView extends ItemView {
 		renderCodexModels();
 		renderClaudeModels();
 		renderOpenCodeModels();
+		const showRequest = (label: string) => requestStatus?.setText(questionStatus(label,
+			this.pendingImages.length ? "知识库与附件" : "知识库", this.session.retrievalMode === "web"));
 		const sync = () => {
 			const selectedProfile = directProfiles.find((profile) => profile.id === backend.value) || null;
 			const usingDirect = Boolean(selectedProfile);
@@ -1319,6 +1324,7 @@ export class QueryWikiView extends ItemView {
 						: `Codex CLI 使用${codexSourceLabel}。知识库模式使用只读沙箱；联网搜索模式启用 Codex 原生 Web Search。`,
 			);
 			if (selectedProfile) {
+				showRequest(selectedProfile.model);
 				summaryText.setText(`Direct API · ${selectedProfile.name} · ${selectedProfile.model}`);
 				return;
 			}
@@ -1331,6 +1337,7 @@ export class QueryWikiView extends ItemView {
 					"claude-code",
 					claudeOverrides,
 				);
+				showRequest(next.model || claudeDiscovery?.effectiveModel || claudeDefaultModelLabel);
 				summaryText.setText(
 					`Agent · Claude Code · ${next.model || claudeDiscovery?.effectiveModel || claudeDefaultModelLabel} · ${this.plugin.getReasoningLabel(next.reasoningEffort || "")}`,
 				);
@@ -1345,6 +1352,7 @@ export class QueryWikiView extends ItemView {
 					"opencode",
 					openCodeOverrides,
 				);
+				showRequest(next.model || openCodeDiscovery?.effectiveModel || openCodeDefaultModelLabel);
 				summaryText.setText(
 					`Agent · OpenCode · ${next.model || openCodeDiscovery?.effectiveModel || openCodeDefaultModelLabel} · ${this.plugin.getReasoningLabel(next.reasoningEffort || "")}`,
 				);
@@ -1361,6 +1369,7 @@ export class QueryWikiView extends ItemView {
 				action,
 				codexOverrides,
 			);
+			showRequest(next.model ? this.plugin.getModelLabel(next.model) : codexDefaultModelLabel);
 			summaryText.setText(
 				`Agent · Codex CLI · ${next.model ? this.plugin.getModelLabel(next.model) : codexDefaultModelLabel} · ${
 					next.reasoningEffort ? this.plugin.getReasoningLabel(next.reasoningEffort) : "CLI 默认推理"

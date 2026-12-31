@@ -104,11 +104,13 @@ export async function readPendingCenter(inputs: PendingInputs, signal: AbortSign
 		result.issues.push(...excerpts.value.issues);
 		for (const snapshot of excerpts.value.entries) {
 			const r = snapshot.record;
-			const binding = bindings.get(r.annotationPath + "#" + r.id);
+			const ref = r.annotationPath + "#" + r.id;
+			const binding = bindings.get(ref);
 			if (r.archiveStatus === "completed" && binding?.state === "matched") continue;
+			if (attentionOnly && !binding && !data?.complete) continue;
 			if (attentionOnly && (!binding || binding.state === "matched") && r.archiveStatus !== "completed") continue;
 			const unresolvedCompletion = r.archiveStatus === "completed" && binding?.state !== "changed";
-			add("excerpt:" + r.id, binding?.state === "changed" || unresolvedCompletion ? "review" : "excerpt", (r.bilingual ? quoteLabel(r) + " · " : "") + r.selectedText,
+			add("excerpt:" + ref, binding?.state === "changed" || unresolvedCompletion ? "review" : "excerpt", (r.bilingual ? quoteLabel(r) + " · " : "") + r.selectedText,
 				binding?.state === "changed" ? "原文版本已变化，请核对历史摘录。" : unresolvedCompletion ? "摘录已标记整理完成，但当前原文无法核对，请复查来源。" : "摘录尚未标记整理完成，可回看原句、个人备注与整理历史。",
 				"查看摘录", r.sourcePath, { kind: "excerpt", ref: { annotationPath: r.annotationPath, id: r.id } }, { digest: snapshot.digest, binding: binding || null });
 		}
@@ -125,13 +127,13 @@ export async function readPendingCenter(inputs: PendingInputs, signal: AbortSign
 	}
 	if (drafts.status === "fulfilled") {
 		result.issues.push(...drafts.value.issues);
-		for (const draft of drafts.value.entries) if ((!attentionOnly || draft.page) && !draft.page?.complete || draft.issues.length || draft.pending) add("draft:" + draft.id, "draft", draft.title,
+		for (const draft of drafts.value.entries) if (draft.issues.length || draft.pending || (draft.page ? !draft.page.complete : !attentionOnly)) add("draft:" + draft.id, "draft", draft.title,
 			draft.issues.length ? "草稿历史需复查：" + draft.issues.join("；") : draft.pending ? "草稿有未完成保存，请核对并恢复。" : draft.page ? "建页未完成，请打开草稿中的建页记录并核对恢复：" + draft.page.path : "草稿已保存，正文与材料待审阅；尚未创建正式知识页。",
 			"继续编辑草稿", "knowledge-drafts/" + draft.id, { kind: "draft", id: draft.id }, draft.revision);
 	}
 	if (curation.status === "fulfilled") {
 		result.issues.push(...curation.value.issues);
-		for (const row of curation.value.entries) if (!attentionOnly || !["ready", "generating"].includes(row.state)) add(`${row.kind}:${row.id}`, "review", row.path, row.kind === "reviews" ? row.state === "ready" ? "整理建议仍有待审阅项。" : `整理批次标记为“${({ generating: "生成中", failed: "失败", interrupted: "中断", stale: "需复查" } as Record<string, string>)[row.state] || "需核对"}”，请查看保存记录。` : "修订记录标记需复查或恢复。", "查看知识整理记录", row.path, { kind: row.kind === "reviews" ? "review" : "revision", id: row.id }, row.digest);
+		for (const row of curation.value.entries) if (!attentionOnly || row.state !== "generating") add(`${row.kind}:${row.id}`, "review", row.path, row.kind === "reviews" ? row.state === "ready" ? "整理建议仍有待审阅项。" : `整理批次标记为“${({ generating: "生成中", failed: "失败", interrupted: "中断", stale: "需复查" } as Record<string, string>)[row.state] || "需核对"}”，请查看保存记录。` : "修订记录标记需复查或恢复。", "查看知识整理记录", row.path, { kind: row.kind === "reviews" ? "review" : "revision", id: row.id }, row.digest);
 	}
 	if (tasks.status === "fulfilled") {
 		if (tasks.value.length > 1000) result.issues.push("任务超过 1000 条，仅展示前 1000 条记录中的未完成入库任务。");

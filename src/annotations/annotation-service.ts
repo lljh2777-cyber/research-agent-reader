@@ -384,7 +384,12 @@ export class AnnotationService {
 		}
 	}
 
-	openModelSettings(): void { this.plugin.openModelSettings("annotations"); }
+	openModelSettings(onReturn?: () => void): void { this.plugin.openModelSettings("annotations", onReturn); }
+	explanationWeb(profileId: string): boolean | string {
+		const profile = this.plugin.getProviderProfile(profileId);
+		if (!profile || !this.plugin.settings.annotationWebSearchEnabled) return false;
+		return this.plugin.resolveWebSearchBackend(profile).kind === "unavailable" ? "联网不可用" : true;
+	}
 
 	async sourceText(path: string): Promise<string> {
 		if (isClipperPath(path)) return requireClipper(this.app).text(path);

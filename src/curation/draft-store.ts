@@ -63,12 +63,13 @@ export class KnowledgeDraftStore {
 		out.pending.sort((a, b) => b.draft.updated.localeCompare(a.draft.updated) || a.digest.localeCompare(b.digest));
 		out.issues = [...new Set(out.issues)].sort(); return out;
 	}
-	async summaries(signal?: AbortSignal): Promise<{ entries: DraftSummary[]; issues: string[] }> {
+	async summaries(signal?: AbortSignal, include?: (draft: KnowledgeDraft) => boolean): Promise<{ entries: DraftSummary[]; issues: string[] }> {
 		const list = await this.list(signal), entries: DraftSummary[] = [], issues = [...list.issues]; let budget = 32 * 1024 * 1024;
 		for (const id of list.ids) {
 			const h = await this.read(id, signal); budget -= Buffer.byteLength(JSON.stringify(h));
 			if (budget < 0) { issues.push("草稿列表超过读取预算，其余记录可按 ID 打开。"); break; }
 			const r = h.current || h.pending[0] || h.revisions[0];
+			if (include && (!r || !include(r.draft))) continue;
 			entries.push({ id, title: r?.draft.title || id, updated: r?.draft.updated || "", revision: objectDigest(h), saves: h.revisions.length, pending: h.pending.length, issues: h.issues });
 		}
 		entries.sort((a, b) => b.updated.localeCompare(a.updated) || a.id.localeCompare(b.id)); return { entries, issues };

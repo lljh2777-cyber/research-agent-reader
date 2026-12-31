@@ -127,9 +127,9 @@ export class ExcerptLibraryService {
 		const content = await readExcerptDocument(this.app, stable.annotationPath); signal?.throwIfAborted();
 		return readExcerptSnapshot(content, stable);
 	}
-	async list(signal?: AbortSignal): Promise<ExcerptList> {
+	async list(signal?: AbortSignal, include?: (path: string) => boolean): Promise<ExcerptList> {
 		const entries: ExcerptSnapshot[] = [], issues: string[] = [];
-		const paths = listAnnotationPaths(this.app).sort((a, b) => a.localeCompare(b));
+		const paths = listAnnotationPaths(this.app).filter(path => !include || include(path)).sort((a, b) => a.localeCompare(b));
 		if (paths.length > 2000) issues.push("批注文档超过 2000 份，本次仅读取前 2000 份。");
 		for (const path of paths.slice(0, 2000)) {
 			signal?.throwIfAborted();

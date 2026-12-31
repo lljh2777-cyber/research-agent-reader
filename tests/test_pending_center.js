@@ -22,6 +22,18 @@ let n=0;const test=async(name,run)=>{await run();n++;console.log('PASS pending c
   const current=await readPendingCenter(i,signal(),true);assert.equal(current.items.length,1);
   assert.deepEqual(pendingDestination(current.items[0],current),{kind:'note',path:note});
  });
+ await test('attention keeps actionable next steps while ordinary saved content stays out',async()=>{
+  const deps=inputs();
+  deps.curation=async()=>({issues:[],entries:['ready','generating'].map(state=>({kind:'reviews',id:state,path:'wiki/concepts/a.md',state,digest:'v1'}))});
+  deps.answerExcerpts=async()=>({issues:[],entries:[{file:{record:{id:'a',answer:{title:'saved answer',context:{location:'a'},ref:{kind:'topic'}}},path:'wiki/qa/a.md',digest:'a'},source:{state:'matched'}}]});
+  deps.drafts=async()=>({issues:[],entries:[{id:'saved',title:'draft',pending:0,issues:[],revision:'v1'},{id:'recovery',title:'broken',pending:1,issues:[],revision:'v2'}]});
+  deps.tasks=()=>['running','failed','queued'].map(status=>({id:status,status,actionId:'paper-ingest'}));
+  const result=await readPendingCenter(deps,signal(),true);
+  assert.deepEqual(result.items.map(i=>i.key).sort(),['draft:recovery','reviews:ready','task:failed']);
+  deps.library=async()=>({...empty(),complete:false});
+  deps.excerpts=async()=>({issues:[],entries:[{record:{archiveStatus:'completed',id:'a',annotationPath:'a.md',sourcePath:'paper.pdf'}}]});
+  assert(!(await readPendingCenter(deps,signal(),true)).items.some(i=>i.target.kind==='excerpt'));
+ });
  await test('empty read has no writes, recovery or implicit completion claim',async()=>{const result=await readPendingCenter(inputs(),signal());assert.deepEqual(result.items,[]);assert.deepEqual(result.issues,[]);assert.ok(result.scannedAt);});
  await test('metadata and conversion gaps preserve source versions and same-title identities',async()=>{
   const deps=inputs(),a=source('a'),b=source('b'),converted={...source('converted','mineru'),source:{...source('converted','mineru').source,pdfOrigin:{state:'matched',sourceIds:[a.id]}}};
@@ -50,6 +62,13 @@ let n=0;const test=async(name,run)=>{await run();n++;console.log('PASS pending c
   const summary=await readDashboardCuration(io,row=>entries.push(row),signal());assert.equal(summary.pending,1);assert.equal(entries[0].id,review.id);assert.match(entries[0].digest,/^[a-f0-9]{64}$/);assert.deepEqual(files.values().next().value,before);
   const deps=inputs();deps.curation=async()=>({entries,issues:[]});assert.equal((await readPendingCenter(deps,signal())).items[0].target.kind,'review');
   const revision={version:1,id:id('c',2),updated:review.updated,state:'recovery',writes:[{role:'target',path:'wiki/concepts/a.md'}]};files.set('knowledge-reviews/revisions/'+revision.id+'.json',Buffer.from(JSON.stringify(revision)));entries.length=0;await readDashboardCuration(io,row=>entries.push(row),signal());assert.equal(entries.length,2);assert.ok((await readPendingCenter(deps,signal())).items.some(row=>row.target.kind==='revision'));
+ });
+ await test('attention keeps independent excerpts with the same ID in different annotation files',async()=>{
+  const deps=inputs(),paths=['first.md','second.md'];
+  deps.excerpts=async()=>({issues:[],entries:paths.map(annotationPath=>({record:{id:'same',annotationPath,selectedText:'Quote',sourcePath:'paper.pdf',archiveStatus:'completed'},digest:'v1'}))});
+  deps.library=async()=>({...empty(),papers:[paper(paths.map(path=>({kind:'annotation',id:path+'#same',binding:{state:'changed',reason:'changed'}})))]});
+  const current=await readPendingCenter(deps,signal(),true),fresh=await readPendingCenter(deps,signal(),true);
+  assert.deepEqual(current.items.map(i=>pendingDestination(i,fresh).ref.annotationPath).sort(),paths);
  });
  await test('excerpt source changes use composite library identities and completed excerpts disappear only when unchanged',async()=>{
   const deps=inputs(),r={id:'ann-excerpt-'+'a'.repeat(48),annotationPath:'wiki/annotations/ann-excerpt-'+'a'.repeat(48)+'.md',sourcePath:'Clippings/test.md',selectedText:'Exact quote',archiveStatus:'completed'};

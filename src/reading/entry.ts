@@ -2,6 +2,10 @@ import { readingCategory, readingTitle, sourceReadingDomain, type ReadingDomain 
 import type { ReadingSession, ReadingSource } from "./types";
 
 export interface ReadingEntry { domain?: ReadingDomain; source?: Pick<ReadingSource, "kind" | "path">; backend?: string; sessionId?: string; }
+export function paperGuideEntry(path: string): ReadingEntry {
+	const kind = /\.pdf$/i.test(path) ? "pdf" : /^papers\/[^/]+--jats--[^/]+\/article\.md$/.test(path) ? "structured" : "article";
+	return { domain: "paper", source: { kind, path } };
+}
 /** Old saved layouts only have a session ID. Its source remains authoritative. */
 export function readingEntryDomain(entry: ReadingEntry | undefined, sessions: Iterable<ReadingSession>): ReadingDomain {
 	const session = entry?.sessionId ? [...sessions].find(s => s.id === entry.sessionId) : undefined;

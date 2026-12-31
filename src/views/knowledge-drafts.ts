@@ -6,7 +6,7 @@ import { readExcerptSnapshot } from "../annotations/excerpt-library";
 import { quoteLabel } from "../annotations/bilingual";
 import { readAnswerExcerpt } from "../learning/answer-excerpts";
 import { ANSWER_CONTENT_ROLES, answerRoleText, type AnswerContentRole } from "../curation/answer-excerpt";
-import { type DraftHistory, type DraftRevision } from "../curation/draft-store";
+import { KNOWLEDGE_DRAFT_ROOT, type DraftHistory, type DraftRevision } from "../curation/draft-store";
 
 /** Saved drafts are plugin records, never Wiki pages. Preview uses text nodes, not Markdown execution. */
 export class KnowledgeDraftsModal extends Modal {
@@ -108,7 +108,8 @@ export class KnowledgeDraftsModal extends Modal {
 		this.result.createEl("p", { text: "本次准备保存" }); this.result.createEl("pre", { text, cls: "curation-text" }); const preview = this.preview!;
 		this.button(this.result, "确认保存草稿", () => void this.run(async signal => {
 			if (this.preview !== preview || objectDigest(this.draft) !== preview.key || this.expected !== preview.expected) throw new Error("预览已变化，请重新核对");
-			const saved = await this.plugin.getKnowledgeDrafts().save(preview.draft, preview.expected, signal); await this.load(saved.draft.id, false, signal); await this.renderList(signal); this.status.setText("草稿已保存，可关闭后继续编辑。已创建的知识页不会随草稿更新。");
+			const saved = await this.plugin.getKnowledgeDrafts().save(preview.draft, preview.expected, signal); await this.load(saved.draft.id, false, signal); await this.renderList(signal); this.status.setText("已保存知识页草稿至 " + KNOWLEDGE_DRAFT_ROOT + "/" + saved.draft.id + "。已创建的知识页不会随草稿更新。");
+			this.button(this.status, "打开已保存草稿", () => { if (this.clean()) void this.run(s => this.load(saved.draft.id, false, s)); });
 		})).addClass("mod-cta"); this.status.setText("核对正文与附带材料后确认，仅保存草稿记录。");
 	}
 	private async recover(r: DraftRevision, signal: AbortSignal): Promise<void> { const saved = await this.plugin.getKnowledgeDrafts().resume(r, signal); await this.load(saved.draft.id, false, signal); await this.renderList(signal); this.status.setText("未完成保存已恢复，草稿版本已核对。"); }

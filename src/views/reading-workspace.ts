@@ -1,3 +1,4 @@
+import { questionStatus, readingRecipient } from "../reading/question-status";
 import { noteDirectory } from "../runtime/library-directories";
 import { isReadingQaPath } from "../learning/record-source";
 import { renderReadingCitations } from "./reading-citations";
@@ -128,8 +129,37 @@ export class ReadingWorkspaceView extends ItemView {
 	}
 	private get session(): ReadingSession | undefined { return this.service?.repository.sessions.get(this.sessionId); }
 	private handle(operation: Promise<unknown>): void { void operation.catch((error) => new Notice(error instanceof Error ? error.message : String(error))); }
-	private async advanceMain(sessionId: string): Promise<void> {
+	private readingModel(code: boolean, backend: string, model: string) {
+		if (code && backend === "codex-cli") {
+			const label = model.trim() || (!this.plugin.settings.codexFollowDefaults && this.plugin.settings.codexModel) || "Codex CLI 默认模型";
+			return { label, key: JSON.stringify([backend, label, this.plugin.settings.codexExecutable]) };
+		}
+		const id = code ? backend : this.plugin.paperProfileId(backend);
+		const profile = this.plugin.getVerifiedProviderProfiles().find(p => p.id === id);
+		return readingRecipient(profile);
+	}
+	private sessionModel(session: ReadingSession) {
+		return session.demo ? { label: "交互演示", key: "demo" } : this.readingModel(session.source.kind === "code", session.backend, session.model);
+	}
+	private configureModel(): void {
+		this.plugin.openModelSettings("reading", () => { if (this.contentEl.isConnected) this.render(true); });
+	}
+	private startButton(parent: HTMLElement, session: ReadingSession): void {
+		const code = session.source.kind === "code";
+		const model = this.sessionModel(session);
+		element(parent, "small", "rar-question-status", questionStatus(model?.label, code ? "代码项目与知识库" : "本文", false));
+		if (model) button(parent, code ? "开始讲解 →" : "带读本文", () => this.handle(this.advanceMain(session.id, model.key)));
+		else this.connectButtons(parent);
+	}
+	private connectButtons(parent: HTMLElement): void {
+		if (this.plugin.getVerifiedProviderProfiles().length) button(parent, "选择阅读模型", () => this.openModel());
+		button(parent, "连接并测试模型", () => this.configureModel());
+	}
+	private async advanceMain(sessionId: string, expected?: string): Promise<void> {
 		const service = this.service;
+		const actual = this.sessionModel(service.repository.get(sessionId));
+		if (!actual) { this.configureModel(); return; }
+		if (expected !== actual.key) { this.render(true); throw new Error("会话模型与预览不符，请确认后再开始带读"); }
 		try { await service.advance(sessionId); }
 		catch (error) {
 			if (service.repository.isCloseError(error, service.closeReason)) return;
@@ -253,7 +283,7 @@ export class ReadingWorkspaceView extends ItemView {
 					const question = session.modulePlan?.modules[i]?.question; if (question) element(label, "small", "", question); });
 			}
 			for (const id of session.mainIds) this.renderAnswer(messages, readingNode(session, id));
-			if (!session.mainIds.length) button(messages, "开始讲解 →", () => this.handle(this.advanceMain(session.id)));
+			if (!session.mainIds.length) this.startButton(messages, session);
 			const divider = element(body, "div", "reading-divider"); divider.setAttribute("role", "separator"); divider.setAttribute("aria-label", "调整对话与导图宽度");
 			divider.tabIndex = 0; divider.setAttribute("aria-orientation", "vertical"); divider.setAttribute("aria-valuemin", "25"); divider.setAttribute("aria-valuemax", "75"); divider.setAttribute("aria-valuenow", String(Math.round(session.ui.split * 100)));
 			divider.onkeydown = (event) => { if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); this.updateUI((ui) => { ui.split = Math.max(0.25, Math.min(0.75, ui.split + (event.key === "ArrowLeft" ? -0.05 : 0.05))); }); } };
@@ -287,7 +317,7 @@ export class ReadingWorkspaceView extends ItemView {
 		const focus = actionButton(controls, "focus", "定位选中节点", () => this.revealMapNode(this.session!.ui.selectedId), true); focus.classList.add("reading-focus-node"); focus.disabled = !session.ui.selectedId;
 		element(mapArea, "div", "reading-map-composer");
 		this.renderMode(session, false);
-		if (!session.mainIds.length) button(mapArea, "开始讲解 →", () => this.handle(this.advanceMain(session.id)));
+		if (!session.mainIds.length) this.startButton(mapArea, session);
 		const windows = element(this.contentEl, "div", "reading-windows");
 		for (const floating of session.ui.windows) this.renderWindow(windows, floating);
 		this.contentEl.querySelectorAll<HTMLElement>("[data-scroll-key]").forEach((node) => {
@@ -366,7 +396,9 @@ export class ReadingWorkspaceView extends ItemView {
 			if (questions) element(meta, "span", "reading-node-questions", questions + " 条追问");
 			if (node.branchId) { const collapsed = session.ui.collapsed.includes(node.branchId); const toggle = actionButton(meta, collapsed ? "chevrons-down" : "chevrons-up", collapsed ? "展开" : "折叠", () => this.updateUI((ui) => { ui.collapsed = ui.collapsed.includes(node.branchId!) ? ui.collapsed.filter((id) => id !== node.branchId) : [...ui.collapsed, node.branchId!]; }), true); if (point.hiddenCount) toggle.title += " · " + point.hiddenCount + " 轮"; }
 			if (node.id === session.mainIds[session.mainIds.length - 1] && node.status === "done" && !session.completed) {
-				const next = actionButton(card, "arrow-right", "继续下一步主线", () => this.handle(this.advanceMain(session.id)), true); next.classList.add("reading-advance");
+				const target = this.sessionModel(session);
+				const next = actionButton(card, "arrow-right", "继续下一步主线", () => this.handle(this.advanceMain(session.id, target?.key)), true); next.classList.add("reading-advance");
+				next.title = questionStatus(target?.label, session.source.kind === "code" ? "代码项目与知识库" : "本文", false);
 			}
 		}
 	}
@@ -593,7 +625,7 @@ export class ReadingWorkspaceView extends ItemView {
 			for (const entry of node.usage) element(usage, "p", "reading-usage-entry", USAGE_STAGES[entry.stage] + " · " + ({ running: "进行中", done: "已返回", failed: "失败", interrupted: "中断", cached: "复用缓存，无模型调用" })[entry.state] + "\n" + entry.model + "\n输入 " + (entry.input ?? "未报告，文字估算约 " + entry.estimatedInput) + " / 输出 " + (entry.output ?? (entry.estimatedOutput === undefined ? "未知" : "未报告，估算约 " + entry.estimatedOutput)) + " token" + (entry.cachedInput === undefined ? "" : " · 其中缓存输入 " + entry.cachedInput));
 		} else if (node.status === "done" && !this.session!.demo) element(article, "small", "reading-usage-unrecorded", "此回答未记录模型用量");
 		if (node.status === "failed" || node.status === "interrupted") element(article, "small", "reading-usage-unrecorded", "重试会核对原文，匹配的证据选择可复用；讲解将重新请求，已完成的记忆摘要保留。");
-		if (node.status === "failed" && /模型|连接|CLI|超时|认证|凭据|API|network|timeout/i.test(node.error || "")) actionButton(tools,"settings","检查带读模型",()=>this.plugin.openModelSettings("reading"));
+		if (node.status === "failed" && /模型|连接|CLI|超时|认证|凭据|API|network|timeout/i.test(node.error || "")) actionButton(tools,"settings","检查带读模型",()=>this.configureModel());
 		if (node.status === "failed" || node.status === "interrupted") actionButton(tools, "rotate-cw", "重试", () => { void this.service.generate(this.sessionId, node.id, "background"); });
 		if (node.status === "running" || node.status === "pending") actionButton(tools, "square", "停止", () => this.service.stop(this.sessionId, node.id));
 	}
@@ -676,26 +708,41 @@ export class ReadingWorkspaceView extends ItemView {
 		web.checked = !web.disabled && session.ui.webDrafts?.[key] === true;
 		if (session.source.kind === "code") webLabel.hidden = true;
 		element(webLabel, "span", "", "联网补充"); webLabel.title = web.disabled ? "联网支线需选择 Direct API 阅读模型" : "仅本次追问使用供应商联网配置；先读取本文，再补充网页";
-		web.onchange = () => this.updateUI(ui => { (ui.webDrafts ||= {})[key] = web.checked; });
+		const code = session.source.kind === "code";
+		const model = this.sessionModel(session);
+		const canSearch = () => !web.checked || this.plugin.directProfileSupportsWebSearch(this.plugin.paperProfileId(session.backend));
+		const status = () => questionStatus(model?.label, code ? "代码项目与知识库" : "本文与当前讨论", canSearch() ? web.checked : "联网不可用");
+		web.onchange = () => {
+			scope.textContent = status();
+			this.updateUI(ui => { (ui.webDrafts ||= {})[key] = web.checked; });
+		};
 		if (quoted) actionButton(context, "x", "取消引用", () => { this.quote = undefined; this.updateUI((ui) => { ui.pendingQuote = undefined; }); this.render(true); }, true);
 		if (!compact && session.ui.mode === "map" && session.ui.windows.some((w) => !w.minimized)) actionButton(context, "chevron-down", "收起主输入框", () => this.updateUI((ui) => { ui.mainComposerExpanded = false; }), true);
 		const input = element(box, "textarea"); input.rows = compact ? 1 : 2; input.placeholder = branchId ? "继续聊聊这个问题…" : "哪里还不理解？从这里展开追问…"; input.dataset.composer = key; input.setAttribute("aria-label", targetLabel);
 		input.title = "Enter 发送 · Shift + Enter 换行";
 		input.value = this.localDrafts.get(localKey) ?? session.ui.drafts[key] ?? "";
 		const fitInput = (): void => { if (compact) { input.style.height = "0px"; input.style.height = Math.max(28, Math.min(96, parent.clientHeight * 0.2, input.scrollHeight)) + "px"; } };
-		input.oninput = () => { fitInput(); const value = input.value; sendButton.disabled = !target || !value.trim(); this.localDrafts.set(localKey, value); clearTimeout(this.draftTimers.get(localKey));
+		input.oninput = () => { fitInput(); const value = input.value; sendButton.disabled = !model || !target || !value.trim(); this.localDrafts.set(localKey, value); clearTimeout(this.draftTimers.get(localKey));
 			this.draftTimers.set(localKey, setTimeout(() => { this.handle(this.service.repository.transact(sessionId, (draft) => { draft.ui.drafts[key] = value; })); }, 400)); };
 		let sending = false;
 		const send = async (): Promise<void> => {
-			if (sending || !target || !input.value.trim()) return; const question = input.value; sending = true;
+			if (sending || !target || !input.value.trim()) return;
+			if (!model || this.sessionModel(this.service.repository.get(sessionId))?.key !== model.key) {
+				this.render(true); throw new Error("请确认阅读模型后再发送，输入已保留");
+			}
+			if (!canSearch()) throw new Error("联网补充不可用，请关闭联网或更换支持联网的模型");
+			const question = input.value; sending = true;
 			try {
 				const id = await this.service.ask(sessionId, quoted?.nodeId || target, question, quoted ? undefined : branchId, quoted, web.checked);
 				this.quote = undefined; this.localDrafts.set(localKey, ""); clearTimeout(this.draftTimers.get(localKey));
 				await this.service.repository.transact(sessionId, (draft) => { draft.ui.pendingQuote = undefined; draft.ui.drafts[key] = ""; if (draft.ui.webDrafts) draft.ui.webDrafts[key] = false; this.ensureWindow(draft, id); });
 			} finally { sending = false; }
 		};
-		const footer = element(box, "div", "reading-composer-footer"); element(footer, "small", "", "Enter 发送 · Shift + Enter 换行");
-		const sendButton = actionButton(footer, "arrow-up", "发送", () => this.handle(send()), true); sendButton.classList.add("reading-send"); sendButton.disabled = !target || !input.value.trim();
+		const footer = element(box, "div", "reading-composer-footer");
+		const scope = element(footer, "small", "rar-question-status", status());
+		scope.title = "Enter 发送 · Shift + Enter 换行";
+		if (!model && target) this.connectButtons(footer);
+		const sendButton = actionButton(footer, "arrow-up", "发送", () => this.handle(send()), true); sendButton.classList.add("reading-send"); sendButton.disabled = !model || !target || !input.value.trim();
 		input.onkeydown = (event) => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); this.handle(send()); } };
 		fitInput();
 	}
@@ -801,8 +848,14 @@ export class ReadingWorkspaceView extends ItemView {
 		const close = modal.onClose.bind(modal); modal.onClose = () => { sourceLocation.dispose(); close(); };
 		const backendOptions = code ? modal.contentEl : element(modal.contentEl, "details");
 		if (!code) element(backendOptions, "summary", "", "本次带读模型");
-		const backend = element(element(backendOptions, "label", "reading-field", "讲解后端"), "select"); if (code) element(backend, "option", "", "Codex CLI").value = "codex-cli"; else element(backend,"option","","共用论文 API").value = "";
-		this.plugin.getVerifiedProviderProfiles().forEach((profile) => { element(backend, "option", "", profile.name + " · " + profile.model).value = profile.id; });
+		const backend = element(element(backendOptions, "label", "reading-field", "讲解后端"), "select");
+		const loadProfiles = () => {
+			const selected = backend.value; backend.replaceChildren();
+			element(backend, "option", "", code ? "Codex CLI" : "共用论文 API").value = code ? "codex-cli" : "";
+			for (const p of this.plugin.getVerifiedProviderProfiles()) element(backend, "option", "", p.name + " · " + p.model).value = p.id;
+			if (Array.from(backend.options).some(option => option.value === selected)) backend.value = selected;
+		};
+		loadProfiles();
 		const model = element(element(backendOptions, "label", "reading-field", "Codex 模型（可选）"), "input"); model.placeholder = "留空使用配置中的模型";
 		backend.onchange = () => { model.parentElement!.hidden = backend.value !== "codex-cli"; };
 		if (entry?.source) { kind.value = entry.source.kind; path.value = entry.source.path; }
@@ -816,16 +869,40 @@ export class ReadingWorkspaceView extends ItemView {
 		if (forceNew) { forceNew.type = "checkbox"; forceNew.parentElement!.appendText("为同一代码来源重新建立会话"); }
 		element(modal.contentEl, "p", "reading-modal-intro", "相同论文会打开已有阅读空间；原文版本变化时，历史回答保留并提示核对。");
 		element(modal.contentEl, "p", "reading-modal-intro", code ? "开始讲解会将所选代码交给模型，只做静态阅读，不运行程序。也可先打开来源预览，不调用模型。" : "开始讲解会将所选原文交给模型。也可先打开来源预览，不调用模型。");
+		const scope = element(modal.contentEl, "small", "rar-question-status");
+		const connect = button(modal.contentEl, "连接并测试模型", () => this.plugin.openModelSettings("reading", () => {
+			if (!modal.contentEl.isConnected) return;
+			loadProfiles();
+			syncStatus();
+		}));
+		let displayedKey: string | undefined;
+		const syncStatus = () => {
+			const current = this.readingModel(code, backend.value, model.value);
+			displayedKey = current?.key;
+			scope.textContent = questionStatus(current?.label, code ? "代码项目与知识库" : "本文", false);
+			connect.hidden = !!current;
+			submit.disabled = !current;
+		};
+		backend.addEventListener("change", syncStatus); model.oninput = syncStatus;
 		const open = (generate: boolean) => {
-			submit.disabled = true;
+			const expected = displayedKey;
+			const selected = backend.value;
+			if (generate && (!expected || this.readingModel(code, selected, model.value)?.key !== expected)) {
+				loadProfiles(); syncStatus(); new Notice("模型连接已变化，请确认后再开始带读"); return;
+			}
+			submit.disabled = backend.disabled = model.disabled = true;
 			preview.disabled = true;
 			this.handle(this.service.open(kind.value as ReadingSession["source"]["kind"], path.value.trim().replace(/^"|"$/g, ""), backend.value, model.value.trim(), Boolean(forceNew?.checked))
 				.then(async ({ id }) => { if (!code && changedBackend) {
 					await (await this.service.document(id)).verify();
-					await this.service.repository.transact(id,draft=>{draft.backend=backend.value; draft.model="";});
-				} modal.close(); this.selectSession(id); if (generate && !this.service.repository.get(id).mainIds.length) return this.advanceMain(id); }).finally(() => { submit.disabled = false; preview.disabled = false; }));
+					await this.service.repository.transact(id,draft=>{draft.backend=selected; draft.model="";});
+				} modal.close(); this.selectSession(id);
+				const session = this.service.repository.get(id);
+				if (generate && !session.mainIds.length) {
+					return this.advanceMain(id, expected);
+				} }).finally(() => { backend.disabled = model.disabled = preview.disabled = false; syncStatus(); }));
 		};
-		const submit = button(modal.contentEl, "打开并继续阅读", () => open(true)); const preview = button(modal.contentEl, "仅打开来源，不调用模型", () => open(false)); submit.classList.add("mod-cta"); modal.open();
+		const submit = button(modal.contentEl, "打开并继续阅读", () => open(true)); const preview = button(modal.contentEl, "仅打开来源，不调用模型", () => open(false)); submit.classList.add("mod-cta"); syncStatus(); modal.open();
 	}
 	private async openPaperEvidence(item: ReadingEvidence): Promise<void> {
 		const sessionId = this.sessionId;

@@ -1,3 +1,4 @@
+import { questionStatus, readingRecipient } from "../reading/question-status";
 import { ItemView, MarkdownRenderer, Notice, type Component, type App, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import { CLIPPER_PREFIX, requireClipper } from "../library/clipper";
 import { loadBilingualDocument, parseBilingualMarkdown, imagePath } from "../reader/bilingual-document";
@@ -20,7 +21,10 @@ interface Host extends PaperDiscussionHost {
 	settings: { clipperProgress: Record<string, ClipProgress>; mineruReaderBilingualLinked: boolean; mineruReaderBilingualSplitRatio: number };
 	saveSettings(): Promise<void>;
 	openSelectionAnnotation(): Promise<void>;
-	startClippedReading(path: string): Promise<void>;
+	startClippedReading(path: string, expectedKey?: string): Promise<void>;
+	paperProfileId(): string;
+	getVerifiedProviderProfiles(): import("../providers/profile").ProviderProfile[];
+	openModelSettings(context: "reading", onReturn: () => void): void;
 	startTopicFromSource(path: string): Promise<void>;
 	chooseSplitReading(path: string, leaf?: WorkspaceLeaf): void;
 }
@@ -105,9 +109,23 @@ export class ClipperReaderView extends ItemView {
 				}
 			}
 			const actions = controls.createDiv("rar-clip-actions");
-			const guideBtn = actions.createEl("button", { text: "AI 带读全文", attr: { type: "button" } });
-			guideBtn.onclick = () => void this.plugin.startClippedReading(original).catch(e => new Notice(String(e)));
-			const topicBtn = actions.createEl("button", { text: "以本文开始学习", attr: { type: "button" } });
+			const guideBtn = actions.createEl("button", { text: "带读本文", attr: { type: "button" } });
+			const status = actions.createSpan({ cls: "rar-question-status" });
+			const connect = actions.createEl("button", { text: "连接并测试模型", attr: { type: "button" } });
+			const refreshGuide = () => {
+				if (signal.aborted) return;
+				const id = this.plugin.paperProfileId();
+				const model = readingRecipient(this.plugin.getVerifiedProviderProfiles().find(p => p.id === id));
+				status.setText(questionStatus(model?.label, "本文", false));
+				connect.hidden = !!model;
+				guideBtn.title = model ? "继续或开始本文带读" : "查看已有带读，生成讲解需先连接模型";
+				guideBtn.onclick = () => {
+					void this.plugin.startClippedReading(original, model?.key ?? "").catch(e => { refreshGuide(); new Notice(String(e)); });
+				};
+			};
+			connect.onclick = () => this.plugin.openModelSettings("reading", refreshGuide);
+			refreshGuide();
+			const topicBtn = actions.createEl("button", { text: "主题学习", attr: { type: "button", title: "带上本文，可加入其他文献做跨篇比较" } });
 			topicBtn.onclick = () => void this.plugin.startTopicFromSource(original).catch(e => new Notice(String(e)));
 			const vault = (this.app.vault.adapter as {getBasePath?: () => string}).getBasePath?.();
 			const localPath = vault && clipperVaultFile(vault, dir.root, paper.folder, this.layout === "zh-CN" ? "paper.zh-CN.md" : "paper.md");

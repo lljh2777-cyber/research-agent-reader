@@ -43,7 +43,7 @@ export class AnswerExcerptModal extends Modal {
 		await this.run(async () => {
 			const result = await this.service.save(record, this.abort.signal); if (this.closed) return;
 			this.prepared = undefined; this.status.setText((result.reused ? "已复用已有学习摘录，保留其个人备注：" : "已保存学习摘录：") + result.file.path + (result.warning ? "；" + result.warning : ""));
-			const open = this.button(this.contentEl, "在学习摘录中查看", () => { this.browse(result.file.path); this.close(); }); open.addClass("mod-cta");
+			const open = this.button(this.contentEl, "打开回答摘录", () => { this.browse(result.file.path); this.close(); }); open.addClass("mod-cta");
 		});
 	}
 	private async run(work: () => Promise<void>): Promise<void> {
