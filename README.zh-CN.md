@@ -27,6 +27,8 @@ Research Agent Reader 是一款桌面端 Obsidian 插件，面向以原文证据
 3. 从文献库打开文献，首次默认单栏，之后优先恢复上次的阅读方式。也可直接打开库内 Markdown 或 PDF。右键「选择阅读方式…」可配对另一份文件，或直接查看当前 Markdown 的正文、配图和图注。
 4. 划选文字即可上色摘录或添加个人批注。阅读和本地批注可离线使用，无需 AI 账号。AI 解释和主题学习可在 **设置 → Research Agent Reader** 配置 Direct API。独立文字解释也可使用本机 CLI，详见[设置说明](docs/settings.md)。
 
+开发版可用[两篇同名练习论文](docs/trial-acceptance.md)试走摘录、比较、复习和保存笔记。生成回答需要模型，模型调用可能收费。仅命中书目无法判断论文结论，引用编号只表示能找到对应片段。更新插件前请另行[备份并核对学习记录](docs/storage-restore-check.md)。
+
 ## 知识库目录组织
 
 插件直接在当前打开的 Obsidian 库中工作，由用户自行指定文献与笔记目录。以下为一种兼容 Paper Clipper 的典型组织方式：

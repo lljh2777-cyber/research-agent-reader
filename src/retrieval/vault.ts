@@ -8,12 +8,19 @@ import { conflictingNoteIdentifiers, noteIdentifiers } from "../papers/note-iden
 import type { ReadingSource } from "../reading/types";
 
 /** Resolve from source metadata before reading bodies. An empty scope must never become a vault search. */
-export function currentPaperScope(app: App, question: string, source: ReadingSource): string[] | undefined {
-	if (!/本文|本篇|这篇|该文|本研究|这项研究|作者|\b(?:this (?:paper|study|article)|the authors?)\b/i.test(question)) return;
+export function currentPaperScope(app: App, question: string, source: ReadingSource, hasDoi = false): string[] | undefined {
+	const current = /本文|本篇|这篇|该文|本研究|这项研究|当前(?:论文|文献|研究)|作者|\b(?:(?:this|the current) (?:paper|study|article)|the authors?)\b/i;
 	// Comparing groups within a paper does not authorize a cross-paper search.
 	const crossPaper = /跨(?:论文|文献|研究)|(?:其他|其它|另(?:一?[篇项])?|多篇|两篇)(?:论文|文献|研究)|\b(?:other|another) (?:papers?|studies|study|articles?)\b/i;
 	const comparison = /(?:比较|对比)(?:一下)?(?:本文|这篇论文|本研究)(?:与|和)|(?:本文|这篇论文|本研究)(?:与|和).*(?:相比|对比|比较)|\bcompare this (?:paper|study|article) (?:to|with)\b/i;
-	if (crossPaper.test(question) || comparison.test(question)) return;
+	// A negative instruction can itself contain "其他论文" or a DOI. Do not let
+	// that mention override a restriction to the open paper.
+	const exclusive = /(?:只|仅)(?:限于?|依据|基于|根据|使用|参考|看|讨论|从)?(?:本文|本篇|这篇|该文|本研究|这项研究|当前(?:论文|文献|研究))|\bonly (?:this|the current) (?:paper|study|article)\b|\b(?:paper|study|article) only\b/i;
+	const excludesOthers = /(?:不要|不必|无需|不与|不跟|不引用|不参考|勿|禁止)[^，。！？\n]{0,20}(?:(?:跨|其他|其它|另一|多篇|两篇)(?:论文|文献|研究)|10\.\d{4,9}\/)|\b(?:not|no|exclude|without)\b[^,.!?\n]{0,32}\b(?:(?:other|another) (?:papers?|studies|study|articles?)\b|10\.\d{4,9}\/)/i;
+	if (!excludesOthers.test(question)) {
+		if (!current.test(question)) return;
+		if (!exclusive.test(question) && (hasDoi || crossPaper.test(question) || comparison.test(question))) return;
+	}
 	const root = noteDirectory(app), manifest = source.structured?.manifest;
 	const key = manifest?.citekey || source.path.replace(/\\/g, "/").match(/(?:^|\/)papers\/([^/]+)\/article\.md$/)?.[1];
 	const title = source.title.trim().toLowerCase();

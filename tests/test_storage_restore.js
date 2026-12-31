@@ -71,5 +71,16 @@ const digest = "a".repeat(64);
 	assert.doesNotMatch(JSON.stringify(legacy), /PRIVATE/);
 	const exported = describeDocument("Notes/qa/topic.md", "qa", Buffer.from("---\ntopic_session: " + id + "\ntopic_route_digest: " + route + "\n---\nPRIVATE_BODY"));
 	assert.deepEqual(exported.refs.map(r => r.target), ["topic-learning-sessions/" + id, "topic-learning-dialogues/" + id + "/" + route]);
+	for (const fields of [
+		"topic_session: " + id + "\ntopic_route_digest: damaged",
+		"topic_session: " + id,
+		"topic_session: " + id + "\ntopic_route_digest: " + route + "\nreading_session: r-" + id.slice(2),
+		'reading_session: "truncated',
+		"reading_session: r-" + id.slice(2) + "\nrelated_notes: [broken",
+	]) {
+		const description = describeDocument("Notes/qa/demo.md", "qa", Buffer.from("---\n" + fields + "\n---\nPRIVATE_BODY"));
+		assert.equal(description.invalid, true, "a broken export reference must be reported: " + fields);
+		assert.doesNotMatch(JSON.stringify(description), /PRIVATE_BODY/);
+	}
 	console.log("STORAGE_RESTORE_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

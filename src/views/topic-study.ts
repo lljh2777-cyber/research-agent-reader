@@ -1,7 +1,7 @@
 import { questionStatus } from "../reading/question-status";
 import { topicScopeControl } from "./topic-scope";
 import { renderTopicComparison } from "./topic-comparison";
-import { continuationIssue, excerptWarning, parseMaterials, retrievalSummary, scopeNames, sentRangeLabel, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicSentRange } from "../topic-learning/materials";
+import { citationOrigin, continuationIssue, excerptWarning, parseMaterials, retrievalSummary, scopeNames, sentRangeLabel, TOPIC_CITATION_LIMIT, type TopicMaterials, type TopicCitation, type TopicSentRange } from "../topic-learning/materials";
 import { renderTopicCitation } from "./topic-citation";
 import type { TopicPassage } from "../learning/entry";
 import { learningAncestors } from "../learning/graph";
@@ -914,7 +914,8 @@ export class TopicStudyPanel {
 				btn.dataset.citationKind = cite.kind;
 				if (cite.section) btn.title = cite.section;
 				const range = isLive && !evidence.sent ? "" : sentRangeLabel(cite, evidence.sent?.[i]);
-				if (range) citations.createSpan({ text: range, cls: "rar-study-muted" });
+				const detail = [citationOrigin(evidence, i + 1), range].filter(Boolean).join(" · ");
+				if (detail) citations.createSpan({ text: detail, cls: "rar-study-muted" });
 			}
 		}
 		const web = partial ? evidence?.web : evidence?.web && topicAnswerWeb(c.study!, node);
@@ -1037,7 +1038,7 @@ export class TopicStudyPanel {
 			const details = article.createEl("details", { cls: "rar-study-retrieval" });
 			const unit = rows.some(row => row.supplement) ? " 份资料" : " 篇";
 			details.createEl("summary", { text: "已选 " + rows.length + unit + "，本轮覆盖 " + covered + unit + (covered < rows.length ? " · 部分资料没有检索到可用片段" : "") });
-			for (const row of rows) details.createEl("p", { text: [row.title, row.supplement, coverageLabel(row, usage.used, true)].filter(Boolean).join(" · "), cls: row.numbers.length ? "rar-study-muted" : "rar-study-fallback" });
+			for (const [index, row] of rows.entries()) details.createEl("p", { text: [rows.length > 1 && "资料 " + (index + 1), row.title, row.supplement, coverageLabel(row, usage.used, true)].filter(Boolean).join(" · "), cls: row.numbers.length ? "rar-study-muted" : "rar-study-fallback" });
 			const remaining = quiz ? [] : rows.filter(row => row.status === "limit");
 			for (let i = 0; i < remaining.length; i += TOPIC_CITATION_LIMIT) {
 				const batch = remaining.slice(i, i + TOPIC_CITATION_LIMIT);

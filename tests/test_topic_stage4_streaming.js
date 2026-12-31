@@ -606,6 +606,8 @@ async function testAnswerSources() {
 	const panel = new TopicStudyPanel({workspace:{requestSaveLayout(){}}},root,host,{source:()=>({})});
 	await panel.open(id,route,selected); panel.revealNode(rootNode.id);
 	assert.match(root.textContent,/已选 20 篇，本轮覆盖 16 篇/);
+	assert.match(root.textContent,/资料 4 · Paper3\.md/);
+	assert.match(root.textContent,/资料 4 · 版本 a{12} · 偏移 0/);
 	assert.match(root.textContent,/原文已变化 1 条.*无法核验 2 条/);
 	assert.match(root.textContent,/已检索但未引用/); assert.match(root.textContent,/正文引用 0 条/);
 	const table = root.byClass("rar-paper-comparison");
@@ -640,6 +642,7 @@ async function testAnswerSources() {
 	};
 	const exported = () => topicExportContent(snapshot,"session","").text;
 	for (const text of [reviewSources(),exported()]) {
+		assert.match(text,/资料 4 · 版本 a{12} · 偏移 0/);
 		assert.match(text,/原文已变化 1 条.*无法核验 2 条/);
 		assert.match(text,/原文覆盖 0\/100.*含本地补查 1\/100/);
 		assert.match(text,/正文仅发送第 1–/);

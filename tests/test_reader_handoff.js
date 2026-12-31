@@ -80,6 +80,15 @@ async function pdfHandoff() {
 	legacy.plugin.settings.paperReadingPlaces[pdf.path] = { page: 2, split: { ...leaf.view.state, pdfPage: 17 } };
 	await legacy.plugin.openSplitSource(pdf.path, legacy.workspace.getLeaf());
 	assert.deepEqual(legacy.opened[0], opened[0], "prefer the saved split when a legacy single page is stale");
+	const visible = setup(), existing = visible.workspace.getLeaf();
+	existing.view = { getViewType: () => "pdf", getState: () => ({ file: pdf.path }), file: pdf,
+		viewer: { child: { pdfViewer: { pdfViewer: { currentPageNumber: 17 } } } } };
+	await visible.plugin.openSavedPaperFile(pdf.path);
+	assert.equal(visible.opened.length, 0, "reuse a visible PDF without opening another tab");
+	const afterReuse = setup();
+	afterReuse.plugin.settings = JSON.parse(JSON.stringify(visible.plugin.settings));
+	await afterReuse.plugin.openSavedPaperFile(pdf.path);
+	assert.deepEqual(afterReuse.opened[0], opened[0], "reusing a visible PDF must persist its current page");
 }
 
 async function markdownHandoff() {

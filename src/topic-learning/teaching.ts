@@ -3,7 +3,7 @@ import { safeLearningMarkdown } from "../learning/presentation";
 import { finishReadingWeb, readingWebInstruction } from "../reading/web";
 import { topicObject } from "./contracts";
 import { comparisonColumns, comparisonStats, matchingPassages, requestedRows, type ComparisonRow } from "./comparison";
-import { excerptWarning, type TopicCitation, type TopicCoverage, type TopicEvidence, type TopicSentRange, type TopicWebEvidence } from "./materials";
+import { citationDocument, excerptWarning, type TopicCitation, type TopicCoverage, type TopicEvidence, type TopicSentRange, type TopicWebEvidence } from "./materials";
 import { isAssessment, isFeedback, studyContext, type TopicNodeSpec, type TopicStudy, type TopicStudyNode } from "./study";
 import { STUDY_PROMPT_VERSION, topicTeachingRules, type TopicTeachingPromptVersion } from "./teaching-rules";
 
@@ -54,7 +54,7 @@ export function prepareTopicTeachingRequest(study: TopicStudy, spec: TopicNodeSp
 		sent = ranges;
 		return evidence.citations.map(({ kind, title, page, section, text }, index) => {
 			const { start, end, titleEnd, sectionEnd } = ranges[index];
-			return { number: index + 1, kind, title: clip(title, titleEnd), page, section: section && clip(section, sectionEnd),
+			return { number: index + 1, document: citationDocument(evidence, index + 1), kind, title: clip(title, titleEnd), page, section: section && clip(section, sectionEnd),
 				text: (start ? "…" : "") + text.slice(start, end) + (end < text.length ? "…" : "") };
 		});
 	};
@@ -106,6 +106,9 @@ export function prepareTopicTeachingRequest(study: TopicStudy, spec: TopicNodeSp
 	const warning = excerptWarning(evidence?.scan);
 	if (warning) system += "\n" + warning + "不要据此推断摘录内容。";
 	const papers = evidence?.coverage?.filter(row => !row.supplement);
+	if (papers && (evidence?.coverage?.length ?? 0) > 1) {
+		system += "\n片段的 document 是本轮所选资料的序号，即使标题相同也要分开核对。引用仍使用片段 number。保留各篇的数字、适用条件与分歧，资料不足时明确说明。";
+	}
 	if (papers && papers.length !== evidence?.coverage?.length) {
 		system += "\n知识笔记和中文译文仅作参考，不计入逐篇比较的论文原文。";
 	}

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { learningAncestors } from "../learning/graph";
 import { safeLearningMarkdown } from "../learning/presentation";
 import { citationUsage, coverageLabel, topicAnswerMarkdown, topicAnswerWeb } from "./teaching";
-import { excerptWarning, scopeNames, sentRangeLabel } from "./materials";
+import { citationOrigin, retrievalSummary, excerptWarning, scopeNames, sentRangeLabel } from "./materials";
 import { comparisonColumns, comparisonSummary } from "./comparison";
 import type { SourceStorage } from "../sources/storage";
 import { topicDigest } from "./contracts";
@@ -54,7 +54,12 @@ export function topicExportContent(study: TopicStudy, scope: TopicExportScope, n
 				"检索片段 " + citations.length + " 条 · " + usage.summary, "", "AI 生成，结论及来源未经独立核验。", "");
 			const warning = excerptWarning(evidence?.scan);
 			if (warning) body.push(warning, "");
-			if (evidence?.coverage) for (const row of evidence.coverage) body.push("- " + [line(row.title), row.supplement, coverageLabel(row, usage.used, true)].filter(Boolean).join(" · "));
+			const fallback = retrievalSummary(evidence)?.fallback;
+			if (fallback) body.push(fallback, "");
+			if (evidence?.coverage) for (const [index, row] of evidence.coverage.entries()) {
+				const label = evidence.coverage.length > 1 && "资料 " + (index + 1);
+				body.push("- " + [label, line(row.title), row.supplement, coverageLabel(row, usage.used, true)].filter(Boolean).join(" · "));
+			}
 			else if (materials?.mode === "selected") for (const id of materials.papers) body.push("- " + line(id));
 			if (evidence?.coverage?.some(r => r.comparison && !r.supplement)) {
 				const columns = comparisonColumns(evidence);
@@ -68,7 +73,7 @@ export function topicExportContent(study: TopicStudy, scope: TopicExportScope, n
 					body.push("- 仅本地补查（未发送） · " + [row.title, cite.source, cite.section, cite.page && "第 " + cite.page + " 页", "偏移 " + cite.at].filter(Boolean).map(s => line(String(s))).join(" · "));
 				}
 			}
-			for (const [i,c] of citations.entries()) body.push(["- [" + (i+1) + "] " + c.kind, line(c.title),
+			for (const [i,c] of citations.entries()) body.push(["- [" + (i+1) + "] " + c.kind, line(c.title), citationOrigin(evidence, i + 1),
 				c.page && "第 " + c.page + " 页", usage.used.has(i+1) ? "已引用" : "未引用", sentRangeLabel(c, evidence?.sent?.[i])].filter(Boolean).join(" · "));
 			for (const image of evidence?.images || []) body.push("- 附图 · " + line(image.label));
 			if (web) {

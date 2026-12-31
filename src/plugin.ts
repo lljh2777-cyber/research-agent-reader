@@ -30,7 +30,7 @@ import { ManualSplitReaderView, MANUAL_SPLIT_VIEW_TYPE } from "./views/manual-sp
 import { SplitOutlineView, SPLIT_OUTLINE_VIEW_TYPE } from "./views/split-outline";
 import { ReadingModePicker, chooseReadingFile, chooseBilingualReadingFile, type ReadingChoice } from "./views/reading-mode-picker";
 import { bilingualFileOrder } from "./reader/reading-file-tree";
-import { normalizeManualSplit, splitEntryPosition, type ManualSplitState } from "./reader/manual-split";
+import { canResumeSplit, normalizeManualSplit, splitEntryPosition, type ManualSplitState } from "./reader/manual-split";
 import { choosePaperReadingFile, clipperVaultFile, paperReadingFiles, type PaperReadingPlace } from "./reader/paper-files";
 import { documentLearningEntry, type LearningEntry, type TopicLearningEntry, type TopicPassage } from "./learning/entry";
 import { TopicLearningService } from "./topic-learning/service";
@@ -3424,7 +3424,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		const existing = !preferred && this.app.workspace.getLeavesOfType(markdown ? "markdown" : "pdf").find(leaf => leaf.getViewState().state?.file === file.path);
 		if (existing) {
 			await existing.loadIfDeferred(); await this.app.workspace.revealLeaf(existing);
-			this.rememberPaperPlace(file.path, { split: undefined, reference: undefined }); return;
+			this.rememberPaperPlace(file.path, { ...this.resumePaperPosition(file, existing), split: undefined, reference: undefined }); return;
 		}
 		const leaf = preferred || this.app.workspace.getLeaf("tab");
 		const saved = this.resumePaperPosition(file, preferred);
@@ -3479,7 +3479,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		const file = this.app.vault.getAbstractFileByPath(filename);
 		if (!(file instanceof TFile)) throw new Error("阅读文件已移动或缺失，请刷新文献库");
 		const place = restoreLayout ? this.settings.paperReadingPlaces[file.path] : undefined;
-		if (place?.split?.entry === file.path && [place.split.left, place.split.right].every(p => this.app.vault.getAbstractFileByPath(p) instanceof TFile)) {
+		if (canResumeSplit(place?.split, file.path, path => this.app.vault.getAbstractFileByPath(path) instanceof TFile)) {
 			const split = place.split;
 			const existing = this.app.workspace.getLeavesOfType(MANUAL_SPLIT_VIEW_TYPE).find(leaf => {
 				const current = leaf.getViewState().state;
@@ -4503,7 +4503,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				const identityQuery = context?.question || query;
 				const hasDoi = queryDois(identityQuery).length > 0;
 				context?.signal.throwIfAborted();
-				const paperPaths = !hasDoi && context ? currentPaperScope(this.app, context.question, context.source) : undefined;
+				const paperPaths = context ? currentPaperScope(this.app, context.question, context.source, hasDoi) : undefined;
 				if (paperPaths?.length === 0) return { evidence: [], label: "本文来源笔记", warnings: ["无法唯一确定本文的来源笔记，未扩大到其他论文"] };
 				const trace = this.settings.knowledgeRetrievalMode === "lexical" && !hasDoi && paperPaths === undefined
 					? await this.getLexicalRetriever().retrieve(query, [], { allowedPrefixes: prefixes })

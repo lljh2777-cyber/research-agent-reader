@@ -1,5 +1,6 @@
 import type { App, TFile } from "obsidian";
 import { readExcerptSnapshot, type ExcerptLibraryService, type ExcerptRef } from "../annotations/excerpt-library";
+import type { AnnotationRecord } from "../annotations/types";
 import { KNOWLEDGE_DRAFT_ROOT } from "../curation/draft-store";
 import type { KnowledgePages } from "../curation/page";
 import type { AnswerSnapshot } from "../learning/answer-snapshot";
@@ -57,16 +58,31 @@ export async function readSavedContent(app: App, scope: SavedScope, sources: Sav
 	if (scope.kind === "paper" && scope.paper.association === "conflict") throw new Error("文献身份有冲突，请先核对原文关联");
 	const paths = new Set(scope.kind === "paper" ? paperReadingFiles(scope.paper).map(f => f.path) : []);
 	const sessions = new Set<string>(), annotations = new Set<string>(), companions = new Set<string>();
+	const pdfVersions = new Map<string, string>();
 	for (const item of objects) {
-		if (item.source) paths.add(item.source.path);
+		if (item.source?.format === "pdf") {
+			const { path, verification } = item.source;
+			if (verification.state === "verified") {
+				pdfVersions.set(path, verification.fingerprint);
+				paths.add(path);
+			} else issues.push("PDF 尚未核验，暂不按路径关联学习历史：" + path);
+		} else if (item.source) paths.add(item.source.path);
 		if (item.kind === "session") sessions.add(item.id);
 		if (item.kind === "annotation") { annotations.add(item.id); if (item.annotationPath) companions.add(item.annotationPath); }
 		if (item.kind === "note") items.push({ kind: "note", title: item.title, path: item.id, object: item });
 	}
-	const matchesExcerpt = (record: ExcerptRef & { sourcePath: string }) => paths.has(record.sourcePath) || annotations.has(record.annotationPath + "#" + record.id);
-	const matchesAnswer = (answer: AnswerSnapshot) => answer.ref.kind === "topic"
-		? scope.kind === "topic" && answer.ref.topicId === scope.id
-		: scope.kind === "paper" && (sessions.has(answer.ref.sessionId) || answer.context.kind !== "code" && paths.has(answer.context.location));
+	const matchesExcerpt = (record: AnnotationRecord) => {
+		if (annotations.has(record.annotationPath + "#" + record.id)) return true;
+		if (record.pdfExcerpt) return pdfVersions.has(record.sourcePath) && pdfVersions.get(record.sourcePath) === record.pdfExcerpt.digest;
+		return paths.has(record.sourcePath);
+	};
+	const matchesAnswer = (answer: AnswerSnapshot) => {
+		if (answer.ref.kind === "topic") return scope.kind === "topic" && answer.ref.topicId === scope.id;
+		// A PDF answer has no separate file fingerprint. Only its linked session can identify that revision.
+		if (scope.kind !== "paper") return false;
+		if (sessions.has(answer.ref.sessionId)) return true;
+		return answer.context.kind !== "code" && answer.context.kind !== "pdf" && paths.has(answer.context.location);
+	};
 	const collect = async (label: string, run: () => Promise<void>) => {
 		try { await run(); } catch (e) { signal.throwIfAborted(); issues.push(label + "读取失败：" + String(e)); }
 	};

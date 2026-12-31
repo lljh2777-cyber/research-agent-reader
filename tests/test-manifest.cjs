@@ -24,7 +24,7 @@ const groups = {
 		"test_topic_stage3_retrieval.js", "test_topic_stage4_streaming.js",
 		"test_legacy_annotation_migration.js", "test_clipper_directory.js", "test_source_intake.js",
 		"test_jats_intake.js", "test_fulltext_acquisition.js", "test_knowledge_drafts.js",
-		"test_curation_service.js", "test_release_audit.js", "test_build_identity.js",
+		"test_curation_service.js", "test_release_audit.js", "test_build_identity.js", "test_trial_workflow.js",
 	],
 	shared: [
 		"test_reading_export.js", "test_reading_outcomes.js",

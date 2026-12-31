@@ -11,6 +11,7 @@ import type { DashboardProcessEvent, DashboardProcessResult, ExecutionConfig, Pl
 import type { ReadingEntry } from "../reading/entry";
 import { recentReading, readingResumeNode, readingTitle } from "../reading/catalog";
 import { clipperDirectory, hasCurrentReadingFile } from "../library/clipper";
+import { canResumeSplit, splitEntryPosition } from "../reader/manual-split";
 import type { ReadingWorkspaceService } from "../reading/workspace";
 import { dashboardTaskTitle } from "../services/dashboard-presentation";
 import { renderIngestProgress } from "./ingest-progress";
@@ -193,13 +194,16 @@ export class DashboardView extends ItemView {
 			const fallback = /^(paper(?:\.zh-CN)?|article|source)$/i.test(file.basename) ? folder?.name || file.basename : file.basename;
 			const title = typeof metadataTitle === "string" && metadataTitle.trim() || fallback;
 			let position: string;
-			if (place.split) position = place.split.mode === "bilingual" ? "中英对照" : "MD 与 PDF 对照 · PDF 第 " + place.split.pdfPage + " 页";
+			const splitPosition = place.split?.entry === path ? splitEntryPosition(place.split) : undefined;
+			if (canResumeSplit(place.split, path, p => !!this.app.vault.getFileByPath(p))) position = place.split.mode === "bilingual" ? "中英对照" : "MD 与 PDF 对照 · PDF 第 " + place.split.pdfPage + " 页";
 			else if (place.reference) position = place.reference.bilingual ? "中英对照" : place.reference.mode === "visuals" ? "正文与配图" : "正文与 PDF 对照";
-			else if (/\.pdf$/i.test(path)) position = place.page ? "PDF · 第 " + place.page + " 页" : "PDF";
-			else {
+			else if (/\.pdf$/i.test(path)) {
+				const page = splitPosition?.page ?? place.page;
+				position = page ? "PDF · 第 " + page + " 页" : "PDF";
+			} else {
 				const lang = readingLanguageHint(path);
 				const format = lang === "zh-CN" ? "中文 MD" : lang === "en" || path.endsWith("/paper.md") ? "英文 MD" : "Markdown";
-				const line = place.line;
+				const line = splitPosition?.line ?? place.line;
 				const heading = typeof line === "number" && cache?.headings?.filter(h => h.position.start.line <= line).pop();
 				position = heading ? format + " · " + heading.heading : format;
 			}

@@ -32,8 +32,18 @@ function annotationDependencies(app: App, dirs: LibraryDirectories, files: TFile
 		const companion = isArticleAnnotationPath(path);
 		if (companion) protect(path.replace(/\.(?:annotations|批注)\.md$/i, ""), path);
 		const source = app.metadataCache.getFileCache?.(file)?.frontmatter?.source;
-		const name = typeof source === "string" ? source.replace(/^\[\[([^|#\]]+)(?:[|#].*)?\]\]$/, "$1") : source?.path;
-		if (typeof name === "string" && name.trim()) {
+		const raw = typeof source === "string" ? source : source?.path;
+		const value = typeof raw === "string" ? raw.trim().replace(/\\/g, "/") : "";
+		const link = /^\[\[([^|#\]]+)(?:[|#].*)?\]\]$/.exec(value);
+		const name = link ? link[1].trim() : value;
+		if (link) {
+			// A short wikilink is relative to its annotation, not necessarily to the vault root.
+			const target = app.metadataCache.getFirstLinkpathDest?.(name, path)
+				?? app.vault.getAbstractFileByPath(name) ?? app.vault.getAbstractFileByPath(name + ".md");
+			if (!(target instanceof TFile)) return { unknown: path, protectedPaths };
+			protect(target.path, path);
+		} else if (value.startsWith("[[")) return { unknown: path, protectedPaths };
+		if (name) {
 			protect(name, path);
 			if (typeof source === "string") protect(name + ".md", path);
 		} else if (!companion) return { unknown: path, protectedPaths };

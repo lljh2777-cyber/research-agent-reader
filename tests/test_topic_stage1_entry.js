@@ -449,6 +449,20 @@ async function verifyModelBeforeSending() {
 	plugin.settings.providerProfiles = [b];
 	await study("retry").click(); assert.deepEqual(sent,["b","a"]); assert.equal(model().value,"");
 	await choose("b");
+	const append = service.store.append.bind(service.store);
+	let changedAfterJournal = false;
+	service.store.append = async (...args) => {
+		const committed = await append(...args);
+		if (committed.event.type === "request") {
+			changedAfterJournal = true;
+			b.baseUrl = "https://changed-again.example.org";
+		}
+		return committed;
+	};
+	await study("retry").click(); await until(() => !view.busy);
+	assert.ok(changedAfterJournal);
+	assert.deepEqual(sent, ["b","a"], "connection changes during the request commit must stop dispatch");
+	assert.equal(model().value, "");
 	plugin.settings.topicDefaultProfileId = "";
 	plugin.settings.providerProfiles = []; view.render();
 	plugin.settings.providerProfiles = [a]; view.render();

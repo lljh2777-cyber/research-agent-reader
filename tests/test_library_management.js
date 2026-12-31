@@ -55,6 +55,19 @@ function fixture(...paths) {
 		assert.deepEqual(f.preview().map(m => m.from), [original]);
 		assert.deepEqual(f.preview()[0].links, [path]);
 	}
+	const short = fixture(original, "Inbox/other.pdf", "Archive/x.pdf");
+	short.add("wiki/annotations/short.md", { source: "[[x.pdf#page=2|第二页]]" });
+	short.app.metadataCache.getFirstLinkpathDest = (path, from) => {
+		assert.deepEqual([path, from], ["x.pdf", "wiki/annotations/short.md"]);
+		return short.app.vault.getAbstractFileByPath(original);
+	};
+	assert.deepEqual(short.preview().map(m => m.from).sort(), ["Archive/x.pdf", "Inbox/other.pdf"]);
+	const unresolved = fixture(original);
+	unresolved.add("wiki/annotations/not-indexed.md", { source: "[[x.pdf]]" });
+	assert.deepEqual(unresolved.preview(), [], "unresolved short links cannot authorize a move");
+	const alias = fixture(note);
+	alias.add("研究/笔记/annotations/old.md", { source: "  Inbox\\y  " });
+	assert.deepEqual(alias.preview(), []);
 	const unknown = fixture(original, "wiki/annotations/old.md"), reasons = [];
 	assert.deepEqual(unknown.preview(reasons), []);
 	assert.match(reasons.join(" "), /无法确认|无法核对/);

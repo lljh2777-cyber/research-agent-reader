@@ -80,9 +80,17 @@ async function main() {
 			assert.deepEqual(paths(result), [], mode + " missing or ambiguous title");
 			assert.ok(result.warnings.length);
 		}
+		for (const question of [
+			"只依据本文，不要引用其他论文", "本文采用了什么方法？不与其他文献对比。", "样本量是多少？不要引用其他论文。",
+			"仅限当前论文的结果", "Use only this paper, not other studies.", "Report results without using other studies.",
+		]) {
+			assert.deepEqual(paths(await ask(question)), [alpha.path], mode + " a negative comparison must never widen scope");
+		}
+		assert.deepEqual(paths(await ask("仅限本文，请勿引用 10.1234/beta")), [], "a conflicting identifier cannot lift a restriction");
 		assert.deepEqual(paths(await ask("10.1234/beta 本文使用何方法？")), [beta.path]);
 		assert.deepEqual(paths(await ask("10.1234/missing")), []);
 		assert.deepEqual(paths(await ask("比较本文和其他论文的样本量")), [alpha.path, beta.path]);
+		assert.deepEqual(paths(await ask("不要遗漏其他变量。比较本文和其他论文的样本量")), [alpha.path, beta.path]);
 		if (mode !== "lexical") {
 			offline = true;
 			const fallback = await ask("本研究有多少人？");

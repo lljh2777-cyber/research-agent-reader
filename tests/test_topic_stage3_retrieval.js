@@ -347,6 +347,16 @@ async function comparisonCoverage() {
 	assert(Buffer.byteLength(JSON.stringify(large)) < 400*1024);
 	assert(comparisonColumns(large).some(col=>comparisonRows.some(row=>/上限/.test(comparisonGap(col,row)))));
 }
+async function bibliographyOnly() {
+	const paperId = "p-11111111-1111-1111-1111-111111111111";
+	const library = [{ paperId, title: "Calibration study", identifiers: {}, objects: [{ kind: "record", id: paperId }] }];
+	const { request, evidence, report } = await runEvidence(fixture({}), library, selected("record:" + paperId), "Calibration study 的样本量？");
+	assert.deepEqual(JSON.parse(request.prompt).excerpts.map(e => e.kind), ["仅书目"]);
+	assert.match(request.system, /仅书目信息用于定位/);
+	assert.match(retrievalSummary(evidence).fallback, /仅命中书目/);
+	assert.match(report, /仅命中书目/);
+	assert.equal(comparisonColumns(evidence)[0].cells.size, 0);
+}
 async function planOutlines() {
 	const raw = "# Study\n## 摘要\n原文\n" + literalLearningBlock("学习记录泄漏") + "\n## 方法\n不应提供的正文";
 	const app = fixture({"A.md":raw, "wiki/qa/topic-learning/generated.md":"# AI", "wiki/annotations/A.md":raw});
@@ -617,7 +627,7 @@ async function fallback() {
 	assert.equal(requests.length, 2);
 }
 (async () => {
-	await fileOnlyLookup(); await managedFileLookup();
+	await fileOnlyLookup(); await managedFileLookup(); await bibliographyOnly();
 	await sourceKinds(); await annotations(); await passagesAndQuotas(); await planOutlines(); await pdfCache(); await excerptVersions(); await comparison(); await knowledge(); await fallback(); await excludeGeneratedLearning();
 	console.log("TOPIC_STAGE3_RETRIEVAL_OK");
 })().catch(error => { console.error(error); process.exitCode = 1; });

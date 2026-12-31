@@ -22,7 +22,8 @@ assert.throws(() => checkManifest({ ...groups, core: ["obsidian-check.js"] }, al
 // Inject failures at the actual dispatcher boundary without launching any integration test.
 for (const name of ["topic_stage1_entry", "topic_stage3_retrieval", "library_management", "legacy_annotation_migration",
 	"clipper_directory", "reading_evidence_scope", "knowledge_retrieval", "fulltext_acquisition", "jats_intake",
-	"curation_service", "storage_restore", "release_audit", "build_identity"]) {
+	"curation_service", "storage_restore", "release_audit", "build_identity", "trial_workflow",
+	"reader_handoff", "dashboard_workbench", "library_reader", "legacy_query_history", "saved_content", "topic_records"]) {
 	const file = "test_" + name + ".js";
 	assert(offline.includes(file), file + " must remain an offline gate");
 	const seen = [];

@@ -49,6 +49,9 @@ const record = (frontmatter = {}, extra = {}) => ({ frontmatter, tags: [], path:
 	view.refreshResume(); assert.equal(view.resumeTitle.title, "Article"); view.resume.onclick();
 	assert.equal(view.resumePosition.text, "PDF · 第 7 页");
 	assert.deepEqual(opened, ["key", "Article.pdf"]);
+	settings.paperReadingPlaces["Article.pdf"].split = { mode: "md-pdf", entry: "Article.pdf", left: "missing.md", right: "Article.pdf", pdfPage: 17 };
+	view.refreshResume();
+	assert.equal(view.resumePosition.text, "PDF · 第 17 页", "a missing companion falls back to the original, at the split page");
 	const session = {
 		id: "older-session", title: "Paper", lastOpenedAt: "2026-11-24T12:00:00Z", source: { kind: "article", path: "@paper-clipper/key/paper.md" },
 		nodes: [{ id: "shown", title: "Methods" }, { id: "different", title: "Conclusion" }], ui: { selectedId: "shown" },

@@ -40,6 +40,8 @@ For desktop sign-off, use separate disposable test data. Record the trial URL, c
 
 Run `pnpm test-vault:prepare`, open the reported folder as a separate disposable Vault, and follow its generated QA note.
 
+Before wider testing, use the [first-use and evidence review procedure](trial-acceptance.md). Give participants only the generated `试用任务.md` first. Record assistance, unanswered tasks, and the independent reviewer's findings separately from the offline regression. Retain the tested build identity and [cold and warm desktop timings](topic-study-performance.md).
+
 By default the Vault is generated under `%TEMP%`, where system cleanup tools
 (Storage Sense, cleaner utilities) may purge files at any time — if the plugin
 folder or QA note disappears, regenerate it. For a QA Vault that survives

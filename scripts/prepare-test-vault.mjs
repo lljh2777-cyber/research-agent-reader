@@ -43,9 +43,25 @@ for (const artifact of artifacts) {
 
 writeUtf8(".obsidian/community-plugins.json", `${JSON.stringify(["research-agent-reader"], null, 2)}\n`);
 writeUtf8(".obsidian/app.json", `${JSON.stringify({ showUnsupportedFiles: true }, null, 2)}\n`);
+const trialPapers = ["甲.md", "乙.md"];
+for (const name of trialPapers) {
+	writeUtf8("papers/" + name, fs.readFileSync(path.join(pluginRoot, "tests", "fixtures", "reader-trial", name), "utf8"));
+}
+writeUtf8("试用任务.md", `# 阅读与复核练习
+
+使用本测试库的两份虚构材料。请记录第一次尝试的结果和需要帮助的地方。
+
+1. 打开 papers/甲.md，摘录结果中带数字的一句，写下自己对适用条件的理解。确认原文没有改变。
+2. 把 papers/甲.md 和 papers/乙.md 放在一起提问。比较两篇论文的样本、阅读环境与准确率结果。能否判断一周后的效果？核对引文，标出还想再看的回答。
+3. 次日重新打开插件，找回标记的那一轮，保存为 Markdown 笔记。关闭后从这个主题找回笔记。
+
+生成回答会把所选片段和问题交给模型，可能产生费用。只使用获准的测试配置，保持联网补充关闭。没有可用模型时只保存问题，另记未完成的步骤。
+`);
 writeUtf8("README - Research Agent Reader QA.md", `# Research Agent Reader clean-Vault QA
 
 This disposable Vault was generated from the standalone repository. It contains no Research Vault Toolkit, Python configuration, Agent CLI configuration, or private paper data.
+
+For a first-use session, start with 试用任务.md before reading the instructions below. The two papers are synthetic and have the same title.
 
 ## Manual smoke flow
 
@@ -128,6 +144,8 @@ const requiredFiles = [
 	"Manual/中文样本.md",
 	"papers/Plain Markdown paper.md",
 	"wiki/index.md",
+	"试用任务.md",
+	...trialPapers.map(name => "papers/" + name),
 ];
 for (const relativePath of requiredFiles) {
 	if (!fs.existsSync(path.join(vaultRoot, ...relativePath.split("/")))) {

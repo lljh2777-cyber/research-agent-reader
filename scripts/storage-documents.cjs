@@ -41,14 +41,28 @@ function describeDocument(p, kind, bytes) {
 		return { refs, invalid: !!errors.length || !records.length, format: "annotation" };
 	}
 	const topic = field("topic_session"), reading = field("reading_session"), route = field("topic_route_digest");
-	if (/^t-[a-f0-9-]{36}$/.test(topic)) {
+	const hasTopic = /^(?:topic_session|topic_route_digest):/m.test(fm) || field("type") === "topic-learning-record";
+	const hasReading = /^reading_session:/m.test(fm);
+	if (!hasTopic && !hasReading) return { refs, invalid: false, format: "other-qa" };
+	let invalid = hasTopic && hasReading;
+	if (hasTopic && /^t-[a-f0-9-]{36}$/.test(topic)) {
 		add("topic_session", "topic-learning-sessions/" + topic, "plugin-directory");
 		if (/^[a-f0-9]{64}$/.test(route)) add("topic_route_digest", "topic-learning-dialogues/" + topic + "/" + route, "plugin-directory");
-	} else if (/^r-[a-f0-9-]{36}$/.test(reading)) add("reading_session", reading, "session");
-	else return { refs, invalid: !!(topic || reading), format: "other-qa" };
+		else invalid = true;
+	} else if (hasTopic) invalid = true;
+	if (hasReading) {
+		if (/^r-[a-f0-9-]{36}$/.test(reading)) add("reading_session", reading, "session");
+		else invalid = true;
+	}
 	const notes = field("related_notes");
-	if (Array.isArray(notes)) notes.forEach((target, i) => { if (typeof target === "string") add("related_notes[" + i + "]", target); });
-	return { refs, invalid: false, format: "learning-export" };
+	if (/^related_notes:/m.test(fm)) {
+		if (!Array.isArray(notes)) invalid = true;
+		else notes.forEach((target, i) => {
+			if (typeof target === "string" && target.trim()) add("related_notes[" + i + "]", target);
+			else invalid = true;
+		});
+	}
+	return { refs, invalid, format: "learning-export" };
 }
 
 async function scanDocuments({ root, pluginDir, noteRoot, limits, portable, inspectAbsolute, readStable, issue, enqueue, watch }) {

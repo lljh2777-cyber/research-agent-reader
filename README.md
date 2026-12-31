@@ -27,6 +27,8 @@ The interface is primarily Simplified Chinese. English localization is planned b
 3. Open a paper in **Paper Library**. The first visit defaults to a single pane. Later visits resume your last layout when available. You can also open a Markdown or PDF file directly. Right-click and choose **Select reading mode…** to pair files or view the current Markdown alongside its figures and captions.
 4. Select text to highlight it or write a note. Reading and local annotations work offline without an AI account. For AI explanations and Topic Study, configure a Direct API profile in **Settings → Research Agent Reader**. A local CLI can also provide standalone text explanations ([Settings Guide](docs/settings.md)).
 
+Try the [two-paper exercise and review checklist (Chinese)](docs/trial-acceptance.md) with a development build. Generating answers requires a model and may incur charges. Bibliographic metadata alone cannot establish findings. Check each claim against the cited text. [Back up your learning records](docs/storage-restore-check.md) separately from the plugin files.
+
 ## Vault Layout
 
 Research Agent Reader works directly in your active Obsidian vault and lets you choose your own literature and note directories. A typical Paper Clipper–compatible workspace looks like this:

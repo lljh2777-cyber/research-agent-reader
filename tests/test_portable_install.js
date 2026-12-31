@@ -37,6 +37,10 @@ test("the clean-vault command accepts a new or empty path from another working d
 		assert.equal(fs.realpathSync(vaultRoot), fs.realpathSync(vault));
 		assert.equal(pluginInstallRoot, path.join(vaultRoot, ".obsidian", "plugins", "research-agent-reader"));
 		assert.deepEqual(fs.readdirSync(pluginInstallRoot).sort(), assets.slice().sort());
+		assert.ok(fs.readFileSync(path.join(vault, "试用任务.md"), "utf8").includes("一周后"));
+		for (const name of ["甲.md", "乙.md"]) {
+			assert.deepEqual(fs.readFileSync(path.join(vault, "papers", name)), fs.readFileSync(path.join(__dirname, "fixtures", "reader-trial", name)));
+		}
 		for (const asset of assets) {
 			assert.deepEqual(fs.readFileSync(path.join(pluginInstallRoot, asset)), fs.readFileSync(path.join(repo, asset)));
 		}

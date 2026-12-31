@@ -146,6 +146,21 @@ export function continuationIssue(saved: TopicEvidence | undefined, scope: Topic
 	return "";
 }
 
+// The coverage order belongs to this turn. Titles and citation order are not document identities.
+export function citationDocument(evidence: TopicEvidence | undefined, number: number): number | undefined {
+	const rows = evidence?.coverage;
+	if (!rows || rows.length < 2) return;
+	const index = rows.findIndex(row => row.numbers.includes(number));
+	if (index >= 0) return index + 1;
+}
+
+export function citationOrigin(evidence: TopicEvidence | undefined, number: number): string {
+	const document = citationDocument(evidence, number);
+	const cite = evidence?.citations[number - 1];
+	if (!document || !cite) return "";
+	return "资料 " + document + (cite.kind === "论文原文" ? " · 版本 " + cite.digest.slice(0, 12) + " · 偏移 " + cite.at : "");
+}
+
 export function sentRangeLabel(cite: TopicCitation, range?: TopicSentRange): string {
 	if (!range) return "旧记录未保存发送范围，无法确认";
 	const clipped = range.start || range.end < cite.text.length;
@@ -162,6 +177,7 @@ export function retrievalSummary(evidence?: TopicEvidence) {
 	return {
 		scope: scopeNames[materials.mode], count: citations.length,
 		distribution: [...counts].map(([kind, count]) => kind + " " + count).join(" · "),
-		fallback: citations.length ? "" : evidence.web || evidence.images?.length ? "库内未检出直接证据，请分别核对本轮的其他资料。" : "库内未检出直接证据 · 以下为一般知识回答",
+		fallback: counts.size === 1 && counts.has("仅书目") ? "库内仅命中书目信息，不能据此判断论文的方法或结果。"
+			: citations.length ? "" : evidence.web || evidence.images?.length ? "库内未检出直接证据，请分别核对本轮的其他资料。" : "库内未检出直接证据 · 以下为一般知识回答",
 	};
 }

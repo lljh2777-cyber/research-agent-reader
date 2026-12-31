@@ -27,6 +27,12 @@ export function normalizeManualSplit(value: unknown): ManualSplitState {
 		...(r.bilingualState ? { bilingualState: r.bilingualState } : {}), ...(noteProperties ? { noteProperties } : {}) };
 }
 
+export function canResumeSplit(state: ManualSplitState | undefined, entry: string, exists: (path: string) => boolean): state is ManualSplitState {
+	return !!state && state.entry === entry && (entry === state.left || entry === state.right)
+		&& splitFilePath(state.left, "md") && splitFilePath(state.right, state.mode === "bilingual" ? "md" : "pdf")
+		&& state.left !== state.right && exists(state.left) && exists(state.right);
+}
+
 export function splitEntryPosition(state: ManualSplitState): { page?: number; line?: number } {
 	if (state.mode === "md-pdf" && state.entry === state.right) return { page: state.pdfPage };
 	return state.markdownLine === undefined ? {} : { line: state.markdownLine };

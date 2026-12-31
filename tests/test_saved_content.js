@@ -53,6 +53,21 @@ const { newKnowledgeDraft, readDraftMaterial } = loadReading("curation/draft.ts"
 	assert.deepEqual(result.items.map(row => row.kind).sort(), ["answer", "draft", "excerpt", "note", "record"]);
 	assert.equal(result.items.find(row => row.kind === "answer").path, saved.file.path);
 	assert.equal(result.items.find(row => row.kind === "record").path, "wiki/qa/old.md");
+	const pdf = { path: "papers/source.pdf", format: "pdf", saved: true, verification: { state: "unverified", reason: "pending" } };
+	const pdfScope = { kind: "paper", paper: { objects: [{ kind: "source", source: pdf }] } };
+	const pdfSources = {
+		excerpts: { list: async () => ({ entries: [{ record: { ...quote, sourcePath: pdf.path, pdfExcerpt: { digest: "a".repeat(64) } } }], issues: [] }) },
+		answers: { list: async () => ({ entries: [{ path: "old.md", record: { answer: { ref: { kind: "reading", sessionId: "old" }, context: { kind: "pdf", location: pdf.path } } } }], issues: [] }) },
+		pages: { summaries: async () => ({ entries: [], issues: [] }) },
+	};
+	const pdfItems = async () => (await readSavedContent(app, pdfScope, pdfSources, signal)).items.map(row => row.kind);
+	assert.deepEqual(await pdfItems(), [], "a deferred PDF cannot claim history by path");
+	pdf.verification = { state: "verified", fingerprint: "b".repeat(64) };
+	assert.deepEqual(await pdfItems(), [], "a replacement PDF is not the old source");
+	pdf.verification.fingerprint = "a".repeat(64);
+	assert.deepEqual(await pdfItems(), ["excerpt"]);
+	pdfScope.paper.objects.push({ kind: "session", id: "old" });
+	assert.deepEqual((await pdfItems()).sort(), ["answer", "excerpt"]);
 	const linked = await readSavedContent(app, scope, { ...sources, excerpts: { list: () => assert.fail("unexpected scan") } }, signal);
 	assert.deepEqual(linked.issues, []);
 	assert.deepEqual(linked.items.map(row => row.kind).sort(), ["answer", "draft", "record"]);

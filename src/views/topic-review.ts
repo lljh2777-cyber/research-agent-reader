@@ -2,7 +2,7 @@ import { Component, MarkdownRenderer, type App } from "obsidian";
 import { assessmentPassage, isAssessment, isFeedback, UNDERSTANDING_LABELS, type TopicStudy, type TopicStudyNode } from "../topic-learning/study";
 import { citationUsage, topicAnswerMarkdown, topicAnswerWeb } from "../topic-learning/teaching";
 import { comparisonColumns, comparisonSummary } from "../topic-learning/comparison";
-import { excerptWarning } from "../topic-learning/materials";
+import { citationOrigin, excerptWarning } from "../topic-learning/materials";
 import { renderTopicCitation } from "./topic-citation";
 import type { TopicReviewItem, TopicWorkspaceController } from "../topic-learning/workspace";
 import type { TopicStudyHost } from "./topic-study";
@@ -190,7 +190,7 @@ export class TopicReviewPanel {
 			const used = usage.used.has(i + 1);
 			const detail = sources.createEl("details");
 			detail.open = used || !quotedOriginal && i === original;
-			detail.createEl("summary", { text: ["[" + (i + 1) + "] " + cite.kind, cite.title, cite.section, cite.page && "第 " + cite.page + " 页", used ? "已引用" : "未引用"].filter(Boolean).join(" · ") });
+			detail.createEl("summary", { text: ["[" + (i + 1) + "] " + cite.kind, cite.title, citationOrigin(evidence, i + 1), cite.section, cite.page && "第 " + cite.page + " 页", used ? "已引用" : "未引用"].filter(Boolean).join(" · ") });
 			renderTopicCitation(detail, cite, evidence?.sent?.[i]);
 			const error = detail.createDiv("rar-topic-muted");
 			this.button(detail, cite.kind === "论文原文" ? "打开原文" : "打开出处", "source", () => {
