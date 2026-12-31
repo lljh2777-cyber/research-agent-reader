@@ -1,6 +1,6 @@
 import { Component, ItemView, MarkdownRenderer, Menu, Notice, TFile, setIcon, type App, type ViewStateResult, type WorkspaceLeaf } from "obsidian";
 import { BILINGUAL_MARKDOWN_LIMIT, loadSelectedBilingualDocument } from "../reader/bilingual-document";
-import { normalizeManualSplit, splitProgress, type ManualSplitState } from "../reader/manual-split";
+import { applySplitDigests, bilingualEntryState, normalizeManualSplit, splitEntryPosition, splitProgress, type ManualSplitState } from "../reader/manual-split";
 import { FileSourceStorage } from "../sources/storage";
 import { bytesDigest } from "../papers/identity";
 import { readPdfBytes } from "../annotations/native-pdf-excerpt";
@@ -30,6 +30,7 @@ export class ManualSplitReaderView extends ItemView {
 	private pdf?: SplitPdfPane;
 	private markdown?: HTMLElement;
 	private paragraphs: HTMLElement[] = [];
+	private paragraphLines: (number | undefined)[] = [];
 	private opened = false;
 	private restoring = true;
 	private invalidated = false;
@@ -43,6 +44,18 @@ export class ManualSplitReaderView extends ItemView {
 	getIcon(): string { return "columns-2"; }
 	getDisplayText(): string { return this.state ? (this.state.reversed ? [this.state.right, this.state.left] : [this.state.left, this.state.right]).map(p => p.split("/").pop()).join(" ⇄ ") : "双栏阅读"; }
 	getState(): Record<string, unknown> { this.capture(); return this.state ? { ...this.state, ...(this.bilingual ? { bilingualState: this.bilingual.snapshot() } : {}) } : {}; }
+	entryPosition(path: string): { page?: number; line?: number } | undefined {
+		const state = this.state;
+		if (!state || state.entry !== path || this.invalidated || this.controller?.signal.aborted || this.bilingual?.stale) return;
+		if (this.bilingual) {
+			const language = path === state.right ? "zh-CN" : "en";
+			const position = this.bilingual.snapshot().positions[language];
+			const block = this.bilingual.options.document.files[language].blocks.find(item => item.id === position.blockId);
+			return block && { line: block.lineStart };
+		}
+		this.capture();
+		return splitEntryPosition(state);
+	}
 	async setState(value: unknown, _result: ViewStateResult): Promise<void> { this.state = normalizeManualSplit(value); if (this.opened) await this.render(); }
 	async onOpen(): Promise<void> { this.opened = true; if (this.state) await this.render(); }
 	async onClose(): Promise<void> { this.capture(); this.opened = false; this.stop(); }
@@ -74,7 +87,10 @@ export class ManualSplitReaderView extends ItemView {
 				if (this.paragraphs[mid].getBoundingClientRect().top <= top) start = mid + 1; else end = mid;
 			}
 			const index = Math.max(0, start - 1), paragraph = this.paragraphs[index];
-			if (paragraph) this.state.paragraph = { index, inset: top - paragraph.getBoundingClientRect().top };
+			if (paragraph) {
+				this.state.paragraph = { index, inset: top - paragraph.getBoundingClientRect().top };
+				if (this.paragraphLines[index] !== undefined) this.state.markdownLine = this.paragraphLines[index];
+			}
 		}
 		if (this.pdf) { this.state.pdfPage = this.pdf.page; this.state.pdfProgress = this.pdf.progress; this.state.pdfZoom = this.pdf.zoom; }
 	}
@@ -90,7 +106,7 @@ export class ManualSplitReaderView extends ItemView {
 		this.capture(); if (this.bilingual) this.state.bilingualState = this.bilingual.snapshot();
 		this.state.reversed = !this.state.reversed; this.updateOrder(); this.save();
 	}
-	private stop(): void { this.controller?.abort(); this.renderer?.unload(); this.bilingual?.unload(); this.pdf?.unload(); cancelAnimationFrame(this.frame); this.renderer = undefined; this.bilingual = undefined; this.pdf = undefined; this.markdown = undefined; this.paragraphs = []; this.applyPdfLayout = undefined; }
+	private stop(): void { this.controller?.abort(); this.renderer?.unload(); this.bilingual?.unload(); this.pdf?.unload(); cancelAnimationFrame(this.frame); this.renderer = undefined; this.bilingual = undefined; this.pdf = undefined; this.markdown = undefined; this.paragraphs = []; this.paragraphLines = []; this.applyPdfLayout = undefined; }
 	private async render(): Promise<void> {
 		this.stop(); this.restoring = true; this.invalidated = false;
 		const state = this.state!; const controller = this.controller = new AbortController(), signal = controller.signal;
@@ -119,7 +135,7 @@ export class ManualSplitReaderView extends ItemView {
 			if (state.mode === "bilingual") {
 				const adapter = this.app.vault.adapter as { getBasePath?: () => string }; if (!adapter.getBasePath) throw new Error("双栏阅读需要桌面本地知识库");
 				const doc = await loadSelectedBilingualDocument(new FileSourceStorage(adapter.getBasePath()), { en: state.left, zh: state.right }, signal); signal.throwIfAborted();
-				this.bilingual = new BilingualReader({ discussions: this.host, app: this.app, host: workspace, document: doc, signal, outlineLeaf: this.leaf, ordinary: () => void this.host.openSplitSource(state.entry, this.leaf), hideOrdinary: true, annotate: () => this.host.openSelectionAnnotation(), ratio: state.ratio, reversed: state.reversed, defaultLinked: state.linked, defaultPropertiesLanguage: state.entry === state.right ? "zh-CN" : "en", state: state.bilingualState, onRatio: ratio => { state.ratio = ratio; this.save(); }, onState: snapshot => { state.bilingualState = snapshot; state.linked = snapshot.linked; this.save(); } });
+				this.bilingual = new BilingualReader({ discussions: this.host, app: this.app, host: workspace, document: doc, signal, outlineLeaf: this.leaf, ordinary: () => void this.host.openSplitSource(state.entry, this.leaf), hideOrdinary: true, annotate: () => this.host.openSelectionAnnotation(), ratio: state.ratio, reversed: state.reversed, defaultLinked: state.linked, defaultPropertiesLanguage: state.entry === state.right ? "zh-CN" : "en", state: bilingualEntryState(state, doc), onRatio: ratio => { state.ratio = ratio; this.save(); }, onState: snapshot => { state.bilingualState = snapshot; state.linked = snapshot.linked; this.save(); } });
 				this.bilingual.load(); await this.bilingual.render();
 			} else await this.renderMarkdownPdf(workspace, message, state, signal);
 			if (signal.aborted) return;
@@ -132,8 +148,28 @@ export class ManualSplitReaderView extends ItemView {
 		const file = await chooseReadingFile(this.app, before.mode === "md-pdf" && side === "right" ? "pdf" : "md", before[side === "left" ? "right" : "left"], title);
 		if (!file || signal?.aborted || this.state !== before) return;
 		if (file.path === before[side]) return;
-		const next = normalizeManualSplit({ ...before, [side]: file.path, entry: before.entry === before[side] ? file.path : before.entry, bilingualState: undefined, digests: undefined, markdownProgress: 0, pdfPage: 1, pdfProgress: 0 });
+		this.capture();
+		const next = normalizeManualSplit({
+			...before, [side]: file.path, entry: before.entry === before[side] ? file.path : before.entry, bilingualState: undefined, digests: undefined,
+			...(side === "left" || before.mode === "bilingual" ? { markdownProgress: 0, markdownLine: undefined, paragraph: undefined } : { pdfPage: 1, pdfProgress: 0 }),
+		});
 		await this.setState(next, { history: false }); this.save();
+	}
+	private indexParagraphs(article: HTMLElement, file: TFile, state: ManualSplitState): void {
+		this.paragraphs = Array.from(article.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6,p,pre,tr"));
+		const sections = this.app.metadataCache.getFileCache(file)?.sections?.filter(section => section.type !== "yaml");
+		this.paragraphLines = this.paragraphs.map((element, index) => {
+			const section = element.closest<HTMLElement>("[data-agent-annotation-line-start]");
+			const line = Number(section?.dataset.agentAnnotationLineStart);
+			if (section !== article && Number.isSafeInteger(line) && line >= 0) return line;
+			return sections?.[index]?.position.start.line;
+		});
+		if (state.paragraph || state.markdownLine === undefined) return;
+		for (const [index, line] of this.paragraphLines.entries()) {
+			if (line === undefined) continue;
+			if (line > state.markdownLine) break;
+			state.paragraph = { index, inset: 0 };
+		}
 	}
 	private async renderMarkdownPdf(workspace: HTMLElement, message: HTMLElement, state: ManualSplitState, signal: AbortSignal): Promise<void> {
 		const markdownFile = this.app.vault.getAbstractFileByPath(state.left), pdfFile = this.app.vault.getAbstractFileByPath(state.right);
@@ -141,8 +177,7 @@ export class ManualSplitReaderView extends ItemView {
 		if (markdownFile.stat.size > BILINGUAL_MARKDOWN_LIMIT) throw new Error("Markdown 超过 16 MiB 阅读上限");
 		const text = await this.app.vault.read(markdownFile), bytes = await readPdfBytes(this.app, state.right, signal); signal.throwIfAborted();
 		const digests = { left: bytesDigest(new TextEncoder().encode(text)), right: bytesDigest(bytes) };
-		if (!state.digests || state.digests.left !== digests.left || state.digests.right !== digests.right) { state.markdownProgress = 0; delete state.paragraph; state.pdfPage = 1; state.pdfProgress = 0; }
-		state.digests = digests;
+		applySplitDigests(state, digests);
 		renderReadingNoteProperties(workspace, {
 			source: { path: state.left, text }, signal, state: state.noteProperties,
 			beforeChange: () => this.capture(),
@@ -183,7 +218,7 @@ export class ManualSplitReaderView extends ItemView {
 			if (side === "left") {
 				this.markdown = scroller; const article = scroller.createEl("article", { cls: "markdown-rendered agent-bilingual-article" });
 				const renderer = this.renderer = new Component(); renderer.load(); await MarkdownRenderer.render(this.app, text, article, state.left, renderer); signal.throwIfAborted(); article.dataset.agentAnnotationSource = state.left; bindDetachedMarkdownSource(article);
-				this.paragraphs = Array.from(article.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6,p,pre,tr"));
+				this.indexParagraphs(article, markdownFile, state);
 				const headings = splitOutlineHeadings(article);
 				outline = {
 					active: "markdown", headings: { markdown: headings },

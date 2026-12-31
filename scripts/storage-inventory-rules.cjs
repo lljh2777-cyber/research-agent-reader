@@ -8,6 +8,7 @@ const JOURNALS = new Set(["paper-records", "topic-learning-sessions", "topic-lea
 const SAFE_ID = /^[a-z]-[a-f0-9-]{36}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const array = value => Array.isArray(value) ? value : [];
+const { historyReferences } = require("./storage-history.cjs");
 
 function classify(relative) {
 	const group = relative.split("/")[0];
@@ -50,6 +51,8 @@ function describe(group, value, relative) {
 		facts.querySessions = array(value.querySessions).length;
 		facts.settingsPresent = !!value.settings && typeof value.settings === "object";
 		facts.toolkitConfigured = !!value.settings?.toolkitRoot;
+		facts.noteRoot = typeof value.settings?.libraryDirectories?.notes === "string" ? value.settings.libraryDirectories.notes : "wiki";
+		refs.push(...historyReferences(value));
 		facts.readerMarkdownFolders = array(value.settings?.readerMarkdownFolders).filter(p => typeof p === "string" && p.length < 600 && !/[\x00-\x1f]/.test(p));
 		facts.queryNotesFolder = typeof value.settings?.queryNotesFolder === "string" && /^wiki\/[\w/-]+$/.test(value.settings.queryNotesFolder) ? value.settings.queryNotesFolder : null;
 		facts.unknownTopLevelFields = Object.keys(value).filter(k => !["settings", "taskRuns", "querySessions", "activeQuerySessionId", "latestLintReport"].includes(k)).length;
@@ -60,12 +63,21 @@ function describe(group, value, relative) {
 		if (facts.purpose === "demo" && value.source?.path === "demo://reading") ref("source.path", "demo://reading", "embedded-demo");
 		else source("source", value.source);
 		for (const [i, e] of array(value.evidence).entries()) ref(`evidence[${i}].path`, e?.path);
+		for (const [i, n] of array(value.nodes).entries()) for (const [j, e] of array(n?.evidence).entries()) {
+			ref("nodes[" + i + "].evidence[" + j + "].path", e?.path, e?.kind === "code" ? "external-code" : "vault");
+		}
 		facts.nodes = array(value.nodes).length;
 	} else if (group === "reading-assistant-runs") {
 		session("sessionId", value.sessionId);
+		for (const [i, s] of array(value.sources).entries()) ref("sources[" + i + "].path", s?.path);
+		for (const [i, a] of array(value.actions).entries()) {
+			ref("actions[" + i + "].execution.path", a?.execution?.path);
+			if (SAFE_ID.test(a?.execution?.reviewId)) ref("actions[" + i + "].execution.reviewId", "knowledge-reviews/reviews/" + a.execution.reviewId + ".json", "plugin");
+		}
 	} else if (group === "paper-records") {
 		if (SAFE_ID.test(value.record?.paperId)) facts.paperId = value.record.paperId;
 		ref("record.primaryNoteId", value.record?.primaryNoteId);
+		for (const [i, link] of array(value.record?.linkedPdfs).entries()) ref("record.linkedPdfs[" + i + "].path", link?.path);
 	} else if (group === "knowledge-reviews") {
 		if (relative.includes("/reviews/")) {
 			const c = value.context;
@@ -84,11 +96,16 @@ function describe(group, value, relative) {
 		draft(value.draft?.draft);
 		if (SAFE_ID.test(value.draft?.draft?.id) && HASH.test(value.draft?.digest)) ref("draft.revision", `knowledge-drafts/${value.draft.draft.id}/${value.draft.digest}.json`, "plugin");
 		for (const [i, w] of array(value.writes).entries()) ref(`writes[${i}].path`, w?.path, "vault", w?.before === null);
-	} else if (group === "topic-learning-sessions") {
-		if (SAFE_ID.test(value.session?.id)) facts.topicId = value.session.id;
-	} else if (group === "topic-learning-dialogues") {
-		const id = relative.split("/")[1];
-		if (SAFE_ID.test(id)) ref("topicId", `topic-learning-sessions/${id}`, "plugin-directory");
+	} else if (group === "topic-learning-sessions" || group === "topic-learning-dialogues") {
+		if (group === "topic-learning-sessions") {
+			if (SAFE_ID.test(value.session?.id)) facts.topicId = value.session.id;
+		} else {
+			const id = relative.split("/")[1];
+			if (SAFE_ID.test(id)) ref("topicId", "topic-learning-sessions/" + id, "plugin-directory");
+		}
+		for (const dep of require("./load-storage-validator.cjs")().topicDependencies(value.session || value.event?.session, value.event?.evidence)) {
+			ref(dep.field, dep.target, dep.kind === "record" ? "plugin-directory" : "vault");
+		}
 	}
 	return { facts, refs, invalid: false };
 }

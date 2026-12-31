@@ -1,3 +1,4 @@
+import { folderChain } from "../runtime/library-directories";
 import { randomUUID } from "node:crypto";
 import { learningAncestors } from "../learning/graph";
 import { safeLearningMarkdown } from "../learning/presentation";
@@ -95,8 +96,8 @@ export function topicExportContent(study: TopicStudy, scope: TopicExportScope, n
 }
 /** Create-only exports. Re-check the exact history shown by the preview before saving. */
 export class TopicStudyExports {
-	constructor(readonly service: TopicStudyService, readonly storage: SourceStorage, private readonly notes = "wiki") {}
-	private get root(): string { return this.notes + "/qa/topic-learning"; }
+	constructor(readonly service: TopicStudyService, readonly storage: SourceStorage, private readonly notes: string | (() => string) = "wiki") {}
+	private get root(): string { return (typeof this.notes === "function" ? this.notes() : this.notes) + "/qa/topic-learning"; }
 	async review(topicId: string, route: string, head: string, scope: TopicExportScope, nodeId: string): Promise<TopicExportReview> {
 		const s = await this.service.get(topicId, route, head), { text, count, omitted } = topicExportContent(s, scope, nodeId), digest = topicDigest(text);
 		const path = `${this.root}/${topicId}/${digest}.md`, existing = await this.storage.read(path, 16 * 1024 * 1024);
@@ -106,11 +107,15 @@ export class TopicStudyExports {
 		signal?.throwIfAborted();
 		const current = await this.review(review.topicId, review.route, review.head, review.scope, review.nodeId);
 		if (current.digest !== review.digest || current.text !== review.text || current.path !== review.path) throw new Error("导出预览已变化，请重新预览");
+		const checkRoot = () => {
+			if (current.path !== `${this.root}/${current.topicId}/${current.digest}.md`) throw new Error("笔记目录已切换，请重新预览");
+		};
+		checkRoot();
 		if (!copy && current.existing === "changed") throw new Error("已有导出已被编辑或未完整保存；原文件保留，可明确另存副本");
 		if (!copy && current.existing === "same") return { path: current.path, reused: true };
-		for (const directory of [this.notes, this.notes + "/qa", this.root, `${this.root}/${current.topicId}`]) { signal?.throwIfAborted(); await this.storage.mkdir(directory); }
+		for (const directory of folderChain(`${this.root}/${current.topicId}`)) { signal?.throwIfAborted(); checkRoot(); await this.storage.mkdir(directory); }
 		const target = copy ? current.path.replace(/\.md$/, "-" + randomUUID() + ".md") : current.path;
-		await this.service.get(current.topicId, current.route, current.head); signal?.throwIfAborted();
+		await this.service.get(current.topicId, current.route, current.head); signal?.throwIfAborted(); checkRoot();
 		try { await this.storage.create(target, Buffer.from(current.text)); }
 		catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST" || copy) throw e; }
 		const written = await this.storage.read(target, 16 * 1024 * 1024);

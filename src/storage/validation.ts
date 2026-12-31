@@ -10,17 +10,44 @@ import { KnowledgeDraftStore } from "../curation/draft-store";
 import { validatePagePlan } from "../curation/page";
 import { TopicSessionStore, type TopicHistory } from "../topic-learning/store";
 import { TopicStudyStore } from "../topic-learning/study-store";
+import type { TopicSession } from "../topic-learning/types";
+import type { TopicEvidence } from "../topic-learning/materials";
 import { objectDigest } from "../papers/identity";
 import { readAnswerExcerpt } from "../learning/answer-excerpts";
 import { readExcerptSnapshot } from "../annotations/excerpt-library";
 import type { AnswerRef } from "../learning/answer-snapshot";
 import type { DraftMaterial } from "../curation/draft";
 
+export { readAnswerExcerpt };
+export { readAnnotationRecords } from "../annotations/annotation-service";
+export { validAnswerExcerptPath } from "../learning/answer-excerpt-path";
+export { libraryFolder, isQaNote, isArticleAnnotationPath } from "../runtime/library-directories";
+
+/** Used both before (untrusted JSON) and after replaying the committed topic history. */
+export function topicDependencies(session?: TopicSession, evidence?: TopicEvidence) {
+	const refs: { field: string; target: string; kind: "record" | "vault" }[] = [];
+	const add = (field: string, value?: string, bibliography = false) => {
+		if (typeof value !== "string" || !value) return;
+		if (bibliography || value.startsWith("record:")) {
+			refs.push({ field, target: "paper-records/" + value.replace(/^record:/, ""), kind: "record" });
+		} else refs.push({ field, target: value.replace(/^(file|note|source):/, ""), kind: "vault" });
+	};
+	add("passage.source", session?.passage?.source);
+	for (const [prefix, materials] of [["session", session?.materials], ["evidence", evidence?.materials]] as const) {
+		if (Array.isArray(materials?.papers)) materials.papers.forEach((id, i) => add(prefix + ".materials.papers[" + i + "]", id));
+	}
+	const citations = (field: string, entries?: TopicEvidence["citations"]) => {
+		if (Array.isArray(entries)) entries.forEach((c, i) => add(field + "[" + i + "].source", c?.source, c?.kind === "仅书目"));
+	};
+	citations("evidence.citations", evidence?.citations);
+	if (Array.isArray(evidence?.coverage)) evidence.coverage.forEach((c, i) => citations("evidence.coverage[" + i + "].comparison.local", c?.comparison?.local));
+	return refs;
+}
 export { FileSourceStorage } from "../sources/storage";
 export interface StorageCheck { key: string; kind: string; files: string[]; status: "valid" | "invalid"; normalizedInMemory?: boolean; }
 export interface StorageEdge { from: string; target: string; kind: "record" | "node" | "vault" | "external-code"; nodeId?: string; planned?: boolean; }
 export interface StorageAudit {
-	version: 1; checks: StorageCheck[]; edges: StorageEdge[]; issues: { key: string; code: string }[];
+	version: 1; checks: StorageCheck[]; edges: StorageEdge[]; issues: { key: string; code: string; target?: string; nodeId?: string }[];
 	boundary: "candidate-records-and-answer-excerpts"; migrationExecutable: false;
 	summary: { files: number; records: number; valid: number; invalid: number; edges: number; issues: number };
 }
@@ -69,13 +96,17 @@ export async function validateStorageSnapshot(files: ReadonlyMap<string, Uint8Ar
 		const root = "paper-records/" + paperId;
 		await check(root, "paper-history", names.filter(p => p.startsWith(root + "/")), async () => {
 			const h = await readPaperRecord(io, paperId); if (h.errors.length || h.pending.length || !h.current) throw Error("history");
-			for (const r of h.revisions) if (r.record.primaryNoteId) vault(root, r.record.primaryNoteId);
+			for (const r of h.revisions) {
+				if (r.record.primaryNoteId) vault(root, r.record.primaryNoteId);
+				for (const link of r.record.linkedPdfs || []) vault(root, link.path);
+			}
 		});
 	}
 	for (const topicId of families(new RegExp(`^topic-learning-sessions/t-${id}/`))) {
 		const root = "topic-learning-sessions/" + topicId;
 		await check(root, "topic-history", names.filter(p => p.startsWith(root + "/")), async () => {
 			const h = await new TopicSessionStore(io).read(topicId); if (h.errors.length || h.pending.length || !h.current) throw Error("history"); topics.set(topicId, h);
+			for (const r of h.revisions) for (const ref of topicDependencies(r.session)) edge(root, ref.target, ref.kind);
 		});
 	}
 	for (const root of [...new Set(names.filter(p => new RegExp(`^topic-learning-dialogues/t-${id}/${hash}/`).test(p)).map(p => p.split("/").slice(0, 3).join("/")))].sort()) {
@@ -83,6 +114,9 @@ export async function validateStorageSnapshot(files: ReadonlyMap<string, Uint8Ar
 			const [, topicId, route] = root.split("/"), h = await new TopicStudyStore(io).read(topicId, route);
 			if (h.errors.length || h.pending.length || !h.study) throw Error("history");
 			const s = h.study, saved = topics.get(topicId)?.revisions.find(r => r.digest === s.revision);
+			for (const n of s.nodes) for (const a of n.attempts) {
+				for (const ref of topicDependencies(undefined, a.evidence)) edge(root, ref.target, ref.kind, n.id);
+			}
 			if (!saved || objectDigest(saved.session) !== objectDigest(s.session)) throw Error("topic version missing");
 			owners.set(topicKey(topicId, route), root); nodes.set(topicKey(topicId, route), new Set(s.nodes.map(n => n.id))); edge(root, "topic-learning-sessions/" + topicId);
 		});
@@ -138,8 +172,9 @@ export async function validateStorageSnapshot(files: ReadonlyMap<string, Uint8Ar
 	const byKey = new Map(result.checks.map(c => [c.key, c]));
 	for (const e of result.edges) if (e.kind === "record" || e.kind === "node") {
 		const owner = owners.get(e.target) || e.target, c = byKey.get(owner);
-		if (!c || c.status !== "valid") issue(e.from, "RECORD_DEPENDENCY_UNAVAILABLE");
-		else if (e.kind === "node" && !nodes.get(e.target)?.has(e.nodeId!)) issue(e.from, "ANSWER_NODE_MISSING");
+		const target = { key: e.from, target: e.target, ...(e.nodeId ? { nodeId: e.nodeId } : {}) };
+		if (!c || c.status !== "valid") result.issues.push({ ...target, code: "RECORD_DEPENDENCY_UNAVAILABLE" });
+		else if (e.kind === "node" && !nodes.get(e.target)?.has(e.nodeId!)) result.issues.push({ ...target, code: "ANSWER_NODE_MISSING" });
 	}
 	// Stable, redacted output: no model responses, note bodies or exception messages in audit reports.
 	result.edges = [...new Map(result.edges.map(e => [JSON.stringify(e), e])).values()].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));

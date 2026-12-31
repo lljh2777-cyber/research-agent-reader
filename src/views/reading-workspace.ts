@@ -1,3 +1,5 @@
+import { noteDirectory } from "../runtime/library-directories";
+import { isReadingQaPath } from "../learning/record-source";
 import { renderReadingCitations } from "./reading-citations";
 import { Component, ItemView, MarkdownRenderer, Menu, Modal, Notice, setIcon, type WorkspaceLeaf, type EventRef } from "obsidian";
 import { setTimeout, clearTimeout } from "node:timers";
@@ -83,9 +85,9 @@ export class ReadingWorkspaceView extends ItemView {
 		this.service = this.plugin.getReadingWorkspace(); await this.service.ready();
 		this.evidencePanel = new ReadingEvidencePanel(this.app, this.service, this.plugin);
 		this.outcomeUnsubscribe = this.plugin.getCurationService().subscribe(() => this.scheduleOutcomes());
-		const refreshExports = (file: { path: string }): void => { if (file.path.startsWith("wiki/qa/")) this.scheduleOutcomes(); };
+		const refreshExports = (file: { path: string }): void => { if (isReadingQaPath(file.path, noteDirectory(this.app))) this.scheduleOutcomes(); };
 		this.outcomeEvents.push(this.app.vault.on("create", refreshExports), this.app.vault.on("modify", refreshExports), this.app.vault.on("delete", refreshExports));
-		this.outcomeEvents.push(this.app.vault.on("rename", (file, old) => { if (file.path.startsWith("wiki/qa/") || old.startsWith("wiki/qa/")) this.scheduleOutcomes(); }));
+		this.outcomeEvents.push(this.app.vault.on("rename", (file, old) => { if (isReadingQaPath(file.path, noteDirectory(this.app)) || isReadingQaPath(old, noteDirectory(this.app))) this.scheduleOutcomes(); }));
 		const restored = this.service.repository.sessions.get(this.sessionId);
 		if (restored) this.domain = sourceReadingDomain(restored.source);
 		if (!restored || restored.archived || readingCategory(restored) !== "reading") this.sessionId = latestReading(this.service.repository.sessions.values(), this.domain)?.id || "";

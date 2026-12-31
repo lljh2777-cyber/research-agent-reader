@@ -1,3 +1,4 @@
+import { assertNoteDirectory, noteDirectory } from "../runtime/library-directories";
 import { parseYaml, type App } from "obsidian";
 import { ExcerptLibraryService, type ExcerptRef } from "../annotations/excerpt-library";
 import { excerptMatches, excerptReference, prepareExcerpt, supportsExcerpt, validExcerptRef } from "../annotations/excerpt";
@@ -56,7 +57,7 @@ export function validateExcerptContext(context: CurationContext): void {
 		|| context.ruleVersion !== rule(context) || context.sessionId !== "" || context.nodeIds.length !== 0 || context.learningHash !== input.snapshot.digest
 		|| context.backendId !== "none" || context.model !== "" || context.prompt !== "" || context.evidence.length !== 0 || !context.sourceCompatible
 		|| context.source.path !== r.sourcePath || context.source.kind !== (input.sourceMode === "markdown" ? "article" : input.sourceMode)
-		|| !curationTarget(context.target.path) || contentHash(context.target.text) !== context.target.hash
+		|| !curationTarget(context.target.path, context.target.noteRoot) || contentHash(context.target.text) !== context.target.hash
 		|| !curationParagraphs(context.target.text).some(p => p.id === input.paragraphId)
 		|| objectDigest(context.target.paragraphs) !== objectDigest(curationParagraphs(context.target.text)) || context.key !== key(context)) throw new Error("摘录整理凭据无效，请重新选择摘录和目标");
 }
@@ -90,21 +91,22 @@ async function source(app: App, sourcePath: string, signal?: AbortSignal): Promi
 	return { mode: "markdown", source: { kind: "article", path: sourcePath, fingerprint: contentHash(text), title: sourcePath.split("/").slice(-1)[0].slice(0, -3) }, text };
 }
 function compatible(context: CurationContext, sourceText: string, targetText: string): void {
-	if (!context.target.path.startsWith("wiki/sources/")) return;
+	if (!context.target.path.startsWith((context.target.noteRoot ?? "wiki") + "/sources/")) return;
 	const metadata = meta(targetText);
 	if ([metadata.depth, metadata.reading_depth, metadata.status].includes("metadata-only")) throw new Error("目标仅有元数据，请先准备有依据的来源笔记");
 	if (context.source.kind === "pdf") { pdfExcerptTargetCompatible(context, metadata); return; }
 	if (isTranslationPath(context.source.path) && !context.excerpt?.snapshot.record.bilingual) throw new Error("配对未确认的译文摘录可整理到概念、方法或综合笔记");
 	if (context.source.path.startsWith("Clippings/") || isClipperPath(context.source.path)) throw new Error("剪藏摘录可整理到概念、方法或综合笔记；不能据此补写论文来源笔记");
-	if (context.source.kind === "structured") { if (!structuredTargetCompatible(context.source, context.target.path, metadata)) throw new Error("JATS 原文与目标论文或版本不一致"); return; }
+	if (context.source.kind === "structured") { if (!structuredTargetCompatible(context.source, context.target.path, metadata, context.target.noteRoot)) throw new Error("JATS 原文与目标论文或版本不一致"); return; }
 	const sourceIds = noteIdentifiers(meta(sourceText)), targetIds = noteIdentifiers(metadata);
 	const conflict = (["doi", "pmid", "pmcid"] as const).some(k => sourceIds[k] && targetIds[k] && sourceIds[k] !== targetIds[k]);
 	const samePath = [metadata.source_path, metadata.article_path].includes(context.source.path);
 	const packageKey = /^papers\/([^/]+)\/article\.md$/.exec(context.source.path)?.[1];
-	if (conflict || !(samePath || packageKey && context.target.path === `wiki/sources/${packageKey}.md`)) throw new Error("目标论文与摘录来源无法准确匹配，请选择关联路径明确的笔记");
+	if (conflict || !(samePath || packageKey && context.target.path === `${context.target.noteRoot ?? "wiki"}/sources/${packageKey}.md`)) throw new Error("目标论文与摘录来源无法准确匹配，请选择关联路径明确的笔记");
 }
 export async function prepareExcerptCuration(app: App, ref: ExcerptRef, targetPath: string, paragraphId: string, includeManual: boolean, signal?: AbortSignal): Promise<CurationContext> {
-	const stable = { ...ref }; signal?.throwIfAborted(); if (!curationTarget(targetPath)) throw new Error("请选择已有的来源、概念、方法或综合笔记");
+	const root = noteDirectory(app);
+	const stable = { ...ref }; signal?.throwIfAborted(); if (!curationTarget(targetPath, root)) throw new Error("请选择已有的来源、概念、方法或综合笔记");
 	const snapshot = await new ExcerptLibraryService(app).load(stable, signal);
 	const pdf = snapshot.record.pdfExcerpt ? await readPdfExcerptSource(app, snapshot.record, signal) : undefined;
 	const original = pdf ? { mode: "pdf" as const, source: pdf.source, text: "" } : await source(app, snapshot.record.sourcePath, signal);
@@ -113,12 +115,13 @@ export async function prepareExcerptCuration(app: App, ref: ExcerptRef, targetPa
 	const oldOccurrence = snapshot.record.id.startsWith("ann-excerpt-") && text.includes("/annotations/" + snapshot.record.id + ".md `");
 	if (text.includes(readingPathCode(refText)) || oldOccurrence) throw new Error("目标笔记已有这条摘录的来源记录，请先查看已有内容或修订历史，避免重复补充");
 	const context: CurationContext = { excerpt: { version: 1, snapshot, paragraphId, includeManual, sourceMode: original.mode, ...(pdf ? { pdfSource: pdf.proof } : {}) }, ruleVersion: pdf ? PDF_EXCERPT_RULE : RULE, key: "", sessionId: "", nodeIds: [], learningHash: snapshot.digest,
-		title: "摘录 · " + snapshot.record.selectedText.slice(0, 100), source: original.source, target: { path: targetPath, title: String(meta(text).title || targetPath), text, hash: contentHash(text), paragraphs: curationParagraphs(text) },
+		title: "摘录 · " + snapshot.record.selectedText.slice(0, 100), source: original.source, target: { noteRoot: root, path: targetPath, title: String(meta(text).title || targetPath), text, hash: contentHash(text), paragraphs: curationParagraphs(text) },
 		evidence: [], backendId: "none", backendName: "本地摘录", model: "", prompt: "", estimate: 0, sourceCompatible: true, warnings: ["仅保存原句与用户备注；未核验图像或升级科学阅读深度。"] };
 	context.key = key(context); validateExcerptContext(context); compatible(context, original.text, text);
 	await verifyExcerptCuration(app, context, context.target.hash, signal); return context;
 }
 export async function verifyExcerptCuration(app: App, context: CurationContext, targetHash: string, signal?: AbortSignal): Promise<void> {
+	assertNoteDirectory(app, context.target.noteRoot);
 	validateExcerptContext(context); signal?.throwIfAborted(); const input = context.excerpt!, r = input.snapshot.record;
 	const current = await new ExcerptLibraryService(app).load(r, signal);
 	if (!r.pdfExcerpt) await verifyBilingual(app, r, signal);

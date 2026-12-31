@@ -1,7 +1,15 @@
 import type { App } from "obsidian";
+import { libraryFolder, noteDirectory } from "../runtime/library-directories";
 
 const MAX_FILENAME_LENGTH = 80;
 const DEFAULT_QUERY_NOTES_FOLDER = "wiki/qa";
+
+export function queryNoteFolder(app: App, configured: string): string {
+	const raw = String(configured || "").trim().replace(/\\/g, "/");
+	if (raw.startsWith("/") || raw.split("/").includes("..")) throw new Error("笔记目录不能超出当前 Vault");
+	const value = raw.replace(/\/+$/, "");
+	return !value || value === DEFAULT_QUERY_NOTES_FOLDER ? noteDirectory(app) + "/qa" : libraryFolder(value);
+}
 
 export interface QueryNoteInput {
 	folder: string;
@@ -59,12 +67,7 @@ export async function saveQueryAnswerNote(app: App, input: QueryNoteInput): Prom
 	if (!vault || typeof vault.create !== "function") {
 		throw new Error("当前 Vault 不可写");
 	}
-	const folder = String(input.folder || "").trim()
-		.replace(/\\/g, "/")
-		.replace(/^\/+|\/+$/g, "") || DEFAULT_QUERY_NOTES_FOLDER;
-	if (folder.split("/").includes("..")) {
-		throw new Error("笔记目录不能超出当前 Vault");
-	}
+	const folder = queryNoteFolder(app, input.folder);
 	await ensureFolder(vault, folder);
 	const title = sanitizeQueryNoteFilename(input.question || input.sessionTitle);
 	let filePath = `${folder}/${dateStamp(input.createdAt)} ${title}.md`;

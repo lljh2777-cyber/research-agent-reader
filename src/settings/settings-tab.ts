@@ -5,6 +5,9 @@ import { ROLE_LABELS, type RetrievalMode } from "../retrieval/types";
 import type { KnowledgeRetrievalService } from "../retrieval/service";
 import type { WebSearchBackendResolution } from "../services/web-search";
 import { contactEmail } from "../fulltext/url-policy";
+import { queryNoteFolder } from "../services/query-note";
+import { legacyHistorySummary } from "../views/legacy-query-history";
+import { defaultTopicModel, sameTopicModel, type TopicModelOption } from "../views/topic-study";
 
 import {
 	App,
@@ -96,6 +99,10 @@ interface SettingsPluginHost extends PluginHost {
 	clearCompletedTaskHistory(): Promise<number>;
 	setTaskHistoryLimit(value: number): Promise<void>;
 	resetQueryHistory(): Promise<void>;
+	openLegacyQueryHistory(): void;
+	getTopicModels(): TopicModelOption[];
+	getTopicDefaultProfileId(): string;
+	setTopicDefaultProfileId(id: string): Promise<void>;
 	buildDiagnosticsSummary(): string;
 }
 
@@ -805,20 +812,27 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 				this.plugin.openLibraryManagement();
 			}));
 		const more = this.createSettingsDisclosure(containerEl, "library-notes", "问答笔记、体检与导出", "");
+		const defaultDirectory = queryNoteFolder(this.app, "");
 		let notesDirectory = this.plugin.settings.queryNotesFolder;
-		const notesRow = new Setting(more).setName("问答笔记目录").setDesc("相对于当前库，留空使用 wiki/qa。")
-			.addText(text => text.setPlaceholder("wiki/qa").setValue(notesDirectory).onChange(value => { notesDirectory = value.trim(); }))
+		const notesRow = new Setting(more).setName("旧版问答笔记目录").setDesc("留空或保留 wiki/qa 时，跟随当前知识笔记目录。")
+			.addText(text => text.setPlaceholder(defaultDirectory).setValue(notesDirectory).onChange(value => { notesDirectory = value.trim(); }))
 			.addButton(button => button.setButtonText("保存目录").onClick(async () => {
 				const value = notesDirectory.replace(/\\/g, "/");
-				if (/^(?:\/|[A-Za-z]:)/.test(value) || value.split("/").includes("..")) { notesStatus.setText("请输入库内相对目录"); return; }
+				try { queryNoteFolder(this.app, value); }
+				catch { notesStatus.setText("请输入有效的库内相对目录"); return; }
 				const previous = this.plugin.settings.queryNotesFolder;
 				button.setDisabled(true);
 				this.plugin.settings.queryNotesFolder = value;
-				try { await this.plugin.saveSettings(); notesStatus.setText("已保存问答笔记目录"); }
+				try { await this.plugin.saveSettings(); showDirectory(); }
 				catch { this.plugin.settings.queryNotesFolder = previous; notesStatus.setText("保存失败，请重试"); }
 				finally { button.setDisabled(false); }
 			}));
 		const notesStatus = notesRow.descEl.createDiv({ attr: { role: "status" } });
+		const showDirectory = () => {
+			try { notesStatus.setText("当前导出到 " + queryNoteFolder(this.app, this.plugin.settings.queryNotesFolder)); }
+			catch { notesStatus.setText("请修正旧版问答笔记目录"); }
+		};
+		showDirectory();
 
 		this.createProviderSectionHeader(
 			more,
@@ -1103,11 +1117,11 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 
 		this.createProviderSectionHeader(
 			containerEl,
-			"查询侧边栏",
-			"只影响新建对话；已有对话继续保留自己的检索模式和后端。",
+			"旧版查询侧边栏",
+			"只影响旧版侧边栏新建的问答。当前知识库对话与主题学习共用讲解模型。",
 		);
 		new Setting(containerEl)
-			.setName("新对话默认检索模式")
+			.setName("旧版新对话默认检索模式")
 			.setDesc("联网模式仅适用于 Agent；Direct API 会自动限制为知识库。")
 			.addDropdown((dropdown) => dropdown
 				.addOption("web", "联网检索")
@@ -1118,8 +1132,8 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 		new Setting(containerEl)
-			.setName("新对话默认后端")
-			.setDesc("可选择 Agent 或已通过连接测试的 Direct API。")
+			.setName("旧版新对话默认后端")
+			.setDesc("未指定旧版侧边栏模型且没有默认模型时，使用这里选择的 Agent 或 Direct API。")
 			.addDropdown((dropdown) => {
 				dropdown
 					.addOption("codex-cli", "Agent · Codex CLI")
@@ -1139,7 +1153,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		this.createSettingsPageHeader(
 			containerEl,
 			"数据与诊断",
-			"管理任务与知识库查询的历史保留、导出目录和诊断信息。交互深读会话独立保存。",
+			"管理任务和旧版问答记录。当前知识库对话在主题学习中管理，交互深读会话独立保存。",
 			true,
 		);
 
@@ -1161,8 +1175,8 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 				});
 			});
 		new Setting(containerEl)
-			.setName("知识库查询会话保留数量")
-			.setDesc("范围 1–30；不影响 PDF 交互深读会话。")
+			.setName("旧版问答会话保留数量")
+			.setDesc("范围 1–30，只影响旧版查询侧边栏。")
 			.addText((text) => text
 				.setValue(String(this.plugin.settings.querySessionLimit))
 				.onChange(async (value) => {
@@ -1172,7 +1186,7 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 		new Setting(containerEl)
-			.setName("每个查询会话保留消息数")
+			.setName("每个旧版问答会话保留消息数")
 			.setDesc("范围 10–100；限制本地持久化体积，不改变当前回答上下文裁剪规则。")
 			.addText((text) => text
 				.setValue(String(this.plugin.settings.queryMessageLimit))
@@ -1183,10 +1197,16 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 					await this.plugin.saveSettings();
 				}));
 
+		const records = this.plugin.getQuerySessions();
+		new Setting(containerEl)
+			.setName("旧版问答历史")
+			.setDesc(legacyHistorySummary(records) + "。可只读查看并逐条导出回答为 Markdown。")
+			.addButton(button => button.setButtonText("查看和导出").onClick(() => this.plugin.openLegacyQueryHistory()));
+
 		const cleanupOptions = this.createSettingsDisclosure(containerEl, "data-cleanup", "清理本地历史", "仅在需要重置或释放空间时展开");
 		new Setting(cleanupOptions)
 			.setName("清理本地历史")
-			.setDesc("任务清理只移除已结束记录及其已登记输出；早期版本遗留且未被历史引用的 Toolkit 输出不会自动删除。查询清理会新建一个空白对话。")
+			.setDesc("任务清理只移除已结束记录及其已登记输出；早期版本遗留且未被历史引用的 Toolkit 输出不会自动删除。")
 			.addButton((button) => button.setButtonText("清理已完成任务").onClick(async () => {
 				try {
 					const count = await this.plugin.clearCompletedTaskHistory();
@@ -1194,11 +1214,24 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 				} catch (error) {
 					new Notice(error instanceof Error ? error.message : String(error));
 				}
-			}))
-			.addButton((button) => button.setButtonText("重置查询历史").setWarning().onClick(async () => {
-				if (!window.confirm("重置全部查询历史？此操作不会删除知识库文件。")) return;
-				await this.plugin.resetQueryHistory();
-				new Notice("查询历史已重置。");
+			}));
+		new Setting(cleanupOptions)
+			.setName("清理旧版问答历史")
+			.setDesc("清理旧版侧边栏的会话和完整回答文件。保留主题学习、交互深读和已导出的笔记。")
+			.addButton(button => button.setButtonText("清理旧版问答").setWarning().setDisabled(!records.some(session => session.messages.length)).onClick(async () => {
+				const current = this.plugin.getQuerySessions();
+				if (!current.some(session => session.messages.length)) return;
+				const count = legacyHistorySummary(current);
+				if (!window.confirm(`确定清理旧版问答的 ${count}和对应的完整回答文件？不会影响主题学习中的知识库对话、交互深读和已导出的笔记。`)) return;
+				button.setDisabled(true);
+				try {
+					await this.plugin.resetQueryHistory();
+					new Notice(`已清理旧版问答的 ${count}。`);
+					this.display();
+				} catch (error) {
+					button.setDisabled(false);
+					new Notice(error instanceof Error ? error.message : String(error));
+				}
 			}));
 		new Setting(containerEl)
 			.setName("脱敏诊断")
@@ -1595,6 +1628,31 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 			const entries = [...inputs].map(([color, input]) => [color, input.value]);
 			return persist(normalizeAnnotationColorMeanings(Object.fromEntries(entries)));
 		}));
+	}
+
+	private renderTopicModelChoice(containerEl: HTMLElement): void {
+		const models = this.plugin.getTopicModels().map(model => ({ ...model }));
+		const active = defaultTopicModel(models, this.plugin.getTopicDefaultProfileId());
+		new Setting(containerEl)
+			.setName("主题学习与知识库对话的讲解模型")
+			.setDesc("“打开知识库对话”进入全库主题学习。这里与学习页共用同一个讲解模型。")
+			.addDropdown(drop => {
+				if (!active) drop.addOption("", models.length ? "请重新选择讲解模型" : "请先连接模型");
+				for (const model of models) drop.addOption(model.id, model.name + " · " + model.model);
+				drop.setValue(active?.id ?? "").setDisabled(!models.length).onChange(async id => {
+					const picked = models.find(model => model.id === id);
+					if (!picked || !sameTopicModel(picked, this.plugin.getTopicModels().find(model => model.id === id))) {
+						new Notice("模型或连接配置已变化，请重新选择讲解模型。");
+						this.display();
+						return;
+					}
+					try { await this.plugin.setTopicDefaultProfileId(id); }
+					catch (error) {
+						drop.setValue(active?.id ?? "");
+						new Notice(error instanceof Error ? error.message : String(error));
+					}
+				});
+			});
 	}
 
 	private renderAnnotationModelChoice(containerEl: HTMLElement): ProviderProfile | undefined {
@@ -2045,7 +2103,8 @@ export class AgentDashboardSettingTab extends PluginSettingTab {
 		}
 		this.createProviderSectionHeader(containerEl, "功能使用的模型");
 		this.renderAnnotationModelChoice(containerEl);
-		for (const [scene, label] of [["reading", "全文带读"], ["query", "库内问答"]] as const) {
+		this.renderTopicModelChoice(containerEl);
+		for (const [scene, label] of [["reading", "全文带读"], ["query", "旧版查询侧边栏"]] as const) {
 			new Setting(containerEl).setName(label + "使用的模型").addDropdown(drop => {
 				if (scene === "reading") drop.addOption("", "共用批注 API");
 				else drop.addOption("", "共用默认模型");

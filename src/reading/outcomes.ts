@@ -1,3 +1,5 @@
+import { noteDirectory } from "../runtime/library-directories";
+import { isReadingQaPath } from "../learning/record-source";
 import type { App } from "obsidian";
 import type { CurationService } from "../curation/service";
 import type { CurationReview, CurationRevision } from "../curation/types";
@@ -29,7 +31,7 @@ export function exportedNodes(text: string, session: ReadingSession): { id: stri
 }
 export async function readReadingOutcomes(app: App, session: ReadingSession, service: CurationService): Promise<Map<string, ReadingOutcome[]>> {
 	await service.ready(); const result = new Map(session.nodes.map(node => [node.id, curationNodeOutcomes(session.id, node.id, service.reviews.values(), service.revisions.values())]));
-	for (const file of app.vault.getMarkdownFiles().filter(f => f.path.startsWith("wiki/qa/"))) {
+	for (const file of app.vault.getMarkdownFiles().filter(f => isReadingQaPath(f.path, noteDirectory(app)))) {
 		const metadata = app.metadataCache.getFileCache(file)?.frontmatter;
 		if (metadata?.reading_session && metadata.reading_session !== session.id) continue;
 		for (const ref of exportedNodes(await app.vault.cachedRead(file), session)) result.get(ref.id)!.push({ label: ref.label, path: file.path });

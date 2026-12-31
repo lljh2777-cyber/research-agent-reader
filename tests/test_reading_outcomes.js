@@ -2,7 +2,8 @@ const assert = require("node:assert/strict");
 const { loadReading } = require("./reading-test-helpers");
 const { createReadingSession, addReadingNode } = loadReading("reading/session.ts");
 const { readingExportContent } = loadReading("reading/export.ts");
-const { curationNodeOutcomes, exportedNodes, readReadingOutcomes } = loadReading("reading/outcomes.ts");
+const directories = loadReading("runtime/library-directories.ts");
+const { curationNodeOutcomes, exportedNodes, readReadingOutcomes } = loadReading("reading/outcomes.ts", { "../runtime/library-directories": directories });
 (async () => {
 	const s = createReadingSession({ kind: "pdf", path: "a.pdf", fingerprint: "a".repeat(64), title: "paper" });
 	const n = addReadingNode(s, null); n.status = "done"; n.content = "Answer";
@@ -27,5 +28,11 @@ const { curationNodeOutcomes, exportedNodes, readReadingOutcomes } = loadReading
 	const service = { ready: async () => {}, reviews: new Map([[review.id, review]]), revisions: new Map() };
 	const map = await readReadingOutcomes(app, s, service); assert.equal(reads, 1); assert.deepEqual(map.get(n.id).map(r => r.label), ["需复查", "已导出旧版"]);
 	assert.equal(map.get(n.id)[0].reviewId, review.id); assert.equal(map.get(n.id)[1].path, file.path);
+	directories.setLibraryDirectories(app, { papers: "文献", notes: "科研/笔记" });
+	const current = { path: "科研/笔记/qa/new.md" };
+	app.vault.getMarkdownFiles = () => [current, file, { path: "其他/qa/no.md" }, { path: "科研/笔记/qa/topic-learning/topic.md" }, { path: "wiki/qa/answer-excerpts/item.md" }];
+	const reopened = await readReadingOutcomes(app, s, service);
+	assert.equal(reads, 3);
+	assert.deepEqual(reopened.get(n.id).slice(1).map(r => r.path), [current.path, file.path]);
 	console.log("READING_OUTCOMES_OK");
 })().catch(e => { console.error(e); process.exitCode = 1; });

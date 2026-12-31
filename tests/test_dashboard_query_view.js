@@ -3,7 +3,6 @@
 const assert = require("assert");
 const fs = require("fs");
 const Module = require("module");
-const os = require("os");
 const path = require("path");
 
 const originalLoad = Module._load;
@@ -185,7 +184,7 @@ assert.ok(
 	"settings persistence should define task defaults and bounded history controls",
 );
 const taskHistorySettingStart = settingsSource.indexOf('.setName("任务历史保留数量")');
-const taskHistorySettingEnd = settingsSource.indexOf('.setName("知识库查询会话保留数量")');
+const taskHistorySettingEnd = settingsSource.indexOf('.setName("旧版问答会话保留数量")');
 const taskHistorySettingSource = settingsSource.slice(taskHistorySettingStart, taskHistorySettingEnd);
 assert.ok(
 	taskHistorySettingStart >= 0
@@ -843,14 +842,14 @@ async function testClaudeCliModelDiscovery() {
 }
 
 async function testConfigurableDefaultsAndHistory() {
-	const vaultRoot = fs.mkdtempSync(path.join(os.tmpdir(), "reader-query-view-"));
-	const pluginDir = ".obsidian/plugins/research-agent-reader";
-	fs.mkdirSync(path.join(vaultRoot, pluginDir), { recursive: true });
-	const adapter = new ObsidianFileSystemAdapter();
-	adapter.getBasePath = () => vaultRoot;
 	const defaultsPlugin = new AgentDashboardPlugin();
-	defaultsPlugin.app = { vault: { adapter } };
-	defaultsPlugin.manifest = { dir: pluginDir };
+	defaultsPlugin.app = { vault: { adapter: {} } };
+	let saved;
+	const taskOutputs = [], queryOutputs = [];
+	defaultsPlugin.loadData = async () => null;
+	defaultsPlugin.saveData = async data => { saved = data; };
+	defaultsPlugin.deleteTaskRunOutput = async id => { taskOutputs.push(id); return true; };
+	defaultsPlugin.cleanupQueryAnswerFiles = async (_raw, ids) => { queryOutputs.push(...ids); };
 	await defaultsPlugin.loadSettings();
 	defaultsPlugin.settings.actionExecutionDefaults.synthesis = {
 		backend: "codex-cli",
@@ -896,7 +895,12 @@ async function testConfigurableDefaultsAndHistory() {
 	defaultsPlugin.querySessions = [{ id: "old", messages: [{ id: "message" }] }];
 	assert.strictEqual(await defaultsPlugin.clearCompletedTaskHistory(), 1);
 	assert.deepStrictEqual(defaultsPlugin.taskRuns.map((run) => run.id), ["running"]);
+	assert.deepStrictEqual(taskOutputs, ["done"]);
+	assert.deepStrictEqual(queryOutputs, []);
 	await defaultsPlugin.resetQueryHistory();
+	assert.deepStrictEqual(queryOutputs, ["old"]);
+	assert.deepStrictEqual(saved.taskRuns.map((run) => run.id), ["running"]);
+	assert.deepStrictEqual(saved.querySessions.map((session) => session.messages), [[]]);
 	assert.strictEqual(defaultsPlugin.querySessions.length, 1);
 	assert.deepStrictEqual(defaultsPlugin.querySessions[0].messages, []);
 }

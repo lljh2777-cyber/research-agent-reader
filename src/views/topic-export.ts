@@ -9,7 +9,7 @@ export class TopicExportModal extends Modal {
 	constructor(app: App, private exports: TopicStudyExports, private topicId: string, private route: string, private nodeId: string, private opened: (path: string) => Promise<void>) { super(app); }
 	onOpen(): void {
 		this.renderer.load(); this.titleEl.setText("导出主题学习记录"); this.modalEl.addClass("rar-topic-export");
-		this.contentEl.createEl("p", { text: "保存到 wiki/qa/topic-learning/。含引文的记录标为本地资料，其余标为模型一般知识。理解标记来自用户自评，引用的结论仍需核对原文。" });
+		this.contentEl.createEl("p", { text: "含引文的记录标为本地资料，其余标为模型一般知识。理解标记来自用户自评，引用的结论仍需核对原文。" });
 		const tools = this.contentEl.createDiv("rar-study-tools"), label = tools.createEl("label", { text: "导出范围", cls: "rar-study-field" });
 		this.scopeSelect = label.createEl("select", { attr: { "aria-label": "主题导出范围" } });
 		for (const [value, text] of [["node", "选中节点"], ["branch", "当前主线／支线"], ["session", "完整学习记录"]]) this.scopeSelect.createEl("option", { value, text });
@@ -30,9 +30,9 @@ export class TopicExportModal extends Modal {
 			if (this.closed || serial !== this.serial) return;
 			this.renderer.unload(); this.renderer = new Component(); this.renderer.load(); this.preview.empty();
 			const target = this.preview.createDiv();
-			await MarkdownRenderer.render(this.app, safeLearningMarkdown(review.text.replace(/^---\n[\s\S]*?\n---\n/, "")), target, "", this.renderer);
+			await MarkdownRenderer.render(this.app, safeLearningMarkdown(review.text.replace(/^---\n[\s\S]*?\n---\n/, "")), target, review.path, this.renderer);
 			if (this.closed || serial !== this.serial) return;
-			this.review = review; this.status.setText(`预览 ${review.count} 条讲解，跳过 ${review.omitted} 条未完成节点。` + (review.existing === "same" ? "已保存相同内容，可打开原记录。" : review.existing === "changed" ? "原导出已被编辑或保存不完整；保留原文件，可另存副本。" : "保存将创建新文件。"));
+			this.review = review; this.status.setText(`预览 ${review.count} 条讲解，跳过 ${review.omitted} 条未完成节点。保存位置为 ${review.path} 。` + (review.existing === "same" ? "已保存相同内容，可打开原记录。" : review.existing === "changed" ? "原导出已被编辑或保存不完整；保留原文件，可另存副本。" : "保存将创建新文件。"));
 			this.saveButton.textContent = review.existing === "same" ? "打开已有记录" : "保存学习记录"; this.saveButton.disabled = review.existing === "changed";
 			this.copyButton.hidden = review.existing !== "changed"; this.copyButton.disabled = false;
 		} catch (e) { if (!this.closed && serial === this.serial) this.status.setText(String(e)); }

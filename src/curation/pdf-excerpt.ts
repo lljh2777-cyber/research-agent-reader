@@ -58,7 +58,7 @@ export function validatePdfExcerptContext(context: CurationContext): void {
 }
 /** A matching title or DOI alone cannot choose a PDF version for a paper note. */
 export function pdfExcerptTargetCompatible(context: CurationContext, metadata: Record<string, unknown>): void {
-	if (!context.target.path.startsWith("wiki/sources/")) return;
+	if (!context.target.path.startsWith((context.target.noteRoot ?? "wiki") + "/sources/")) return;
 	const proof = context.excerpt!.pdfSource;
 	if (proof?.kind !== "managed") throw new Error("此 PDF 尚未登记并核验原文包；可补充到概念、方法或综合笔记，暂不能补写论文来源笔记");
 	const m = proof.manifest;

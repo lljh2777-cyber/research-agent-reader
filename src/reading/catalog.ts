@@ -11,6 +11,9 @@ export function readingCategory(session: ReadingSession): ReadingCategory {
 		&& /^(集成验收|长会话验收|界面验收|小窗验收)\s*·/.test(session.title)) return "test";
 	return "demo";
 }
+export function readingResumeNode(session: ReadingSession) {
+	return session.nodes.find(node => node.id === session.ui.selectedId) || session.nodes.find(node => node.id === session.ui.inlineFocusId);
+}
 export function readingTitle(session: ReadingSession): string {
 	if (session.title.trim() && session.title.trim().toLowerCase() !== "source") return session.title;
 	const parts = session.source.path.replace(/\\/g, "/").split("/");

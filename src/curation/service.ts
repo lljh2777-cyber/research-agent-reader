@@ -1,3 +1,4 @@
+import { noteDirectory } from "../runtime/library-directories";
 import type { App } from "obsidian";
 import { randomUUID } from "node:crypto";
 import type { ReadingBackend, ReadingImage, ReadingSession } from "../reading/types";
@@ -17,7 +18,7 @@ import type { AnswerExcerptService } from "../learning/answer-excerpts";
 const id = (): string => "c-" + randomUUID(); const now = (): string => new Date().toISOString();
 export function validatedReview(raw: unknown): CurationReview {
 	if (!raw || typeof raw !== "object") throw new Error("整理记录格式错误"); const record = raw as CurationReview; const context = record.context;
-	if (record.version !== 1 || !/^c-[a-f0-9-]{36}$/.test(record.id) || !context || !context.target || !curationTarget(context.target.path) || typeof context.target.text !== "string" || contentHash(context.target.text) !== context.target.hash || !Array.isArray(context.evidence) || !Array.isArray(context.nodeIds) || !Array.isArray(record.suggestions) || !record.usage || !["generating", "ready", "failed", "interrupted", "stale"].includes(record.state)) throw new Error("整理记录结构或指纹错误");
+	if (record.version !== 1 || !/^c-[a-f0-9-]{36}$/.test(record.id) || !context || !context.target || !curationTarget(context.target.path, context.target.noteRoot) || typeof context.target.text !== "string" || contentHash(context.target.text) !== context.target.hash || !Array.isArray(context.evidence) || !Array.isArray(context.nodeIds) || !Array.isArray(record.suggestions) || !record.usage || !["generating", "ready", "failed", "interrupted", "stale"].includes(record.state)) throw new Error("整理记录结构或指纹错误");
 	const paragraphs = curationParagraphs(context.target.text);
 	if (context.answerExcerpt) { validateAnswerExcerptContext(context); if (record.suggestions.length !== 1 || record.usage.calls !== 0 || record.usage.model !== "") throw new Error("学习摘录整理不能包含模型生成内容"); }
 	if (context.excerpt) { validateExcerptContext(context); if (record.suggestions.length !== 1 || record.usage.calls !== 0 || record.usage.model !== "") throw new Error("摘录整理记录不能包含模型生成内容"); }
@@ -142,11 +143,12 @@ export class CurationService {
 		await this.ready(); await this.serial(async () => {
 			for (const record of [...this.reviews.values()]) {
 				if (record.state !== "ready" || record.suggestions.some(s => s.decision === "applied")) continue;
+				if ((record.context.target.noteRoot ?? "wiki") !== noteDirectory(this.app)) continue;
 				try { await this.verify(record.context); }
 				catch (error) { await this.save({ ...record, state: "stale", error: String(error), updated: now() }); }
 			}
 			for (const revision of [...this.revisions.values()].filter(value => value.state === "applied")) {
-				const review = this.reviews.get(revision.reviewId); if (!review) continue;
+				const review = this.reviews.get(revision.reviewId); if (!review || (review.context.target.noteRoot ?? "wiki") !== noteDirectory(this.app)) continue;
 				const current = [...this.revisions.values()].filter(value => value.state === "applied" && value.writes.some(write => write.role === "target" && write.path === review.context.target.path)).sort((a, b) => b.created.localeCompare(a.created))[0] || revision;
 				try { await this.verify(review.context, current.writes.find(write => write.role === "target")!.afterHash); if (revision.needsReview) await this.saveRevision({ ...revision, needsReview: undefined, updated: now() }); }
 				catch (error) { if (revision.needsReview !== String(error)) await this.saveRevision({ ...revision, needsReview: String(error), updated: now() }); }

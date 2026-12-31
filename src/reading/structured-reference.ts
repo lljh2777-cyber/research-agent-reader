@@ -30,9 +30,9 @@ export function structuredLocationLabel(ref: StructuredReference): string {
 }
 
 /** Exact paper identifiers and source provenance take priority over a matching title. */
-export function structuredTargetCompatible(source: ReadingSource, path: string, metadata: Record<string, unknown>): boolean {
+export function structuredTargetCompatible(source: ReadingSource, path: string, metadata: Record<string, unknown>, root = "wiki"): boolean {
 	const m = validateStructuredSource(source).manifest;
-	if (!path.startsWith("wiki/sources/")) return true;
+	if (!path.startsWith(root + "/sources/")) return true;
 	if (canonicalTitle(String(metadata.title || "")) !== canonicalTitle(m.identity.title)) return false;
 	if (metadata.citekey && metadata.citekey !== m.citekey) return false;
 	const ids = noteIdentifiers(metadata);
@@ -42,5 +42,5 @@ export function structuredTargetCompatible(source: ReadingSource, path: string, 
 	if (jats) return metadata.source_kind === "jats" && metadata.source_path === source.path && metadata.source_manifest_digest === m.digest
 		&& metadata.source_projection_id === m.projectionId && metadata.source_identity_digest === objectDigest(m.identity)
 		&& metadata.source_version === m.sourceVersionId && metadata.source_xml_sha256 === m.files.find(f => f.path === "_source/article.xml")!.sha256;
-	return keys.some(k => ids[k] && ids[k] === m.identity.identifiers[k]) || path === `wiki/sources/${m.citekey}.md`;
+	return keys.some(k => ids[k] && ids[k] === m.identity.identifiers[k]) || path === `${root}/sources/${m.citekey}.md`;
 }

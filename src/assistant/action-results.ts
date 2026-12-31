@@ -1,13 +1,15 @@
+import { isReadingQaPath } from "../learning/record-source";
 import { contentHash } from "../retrieval/chunks";
 import { curationNodeOutcomes } from "../reading/outcomes";
 import type { ReadingSession } from "../reading/types";
 import type { CurationReview, CurationRevision } from "../curation/types";
 import type { AssistantAction, AssistantExecution } from "./types";
 
-export const safeAssistantExportPath = (path: string): boolean => /^wiki\/qa\/[^\\\r\n]+\.md$/.test(path) && !path.split("/").some(p => p === ".." || p === "." || !p);
+export const safeAssistantExportPath = isReadingQaPath;
 
 /** Read exact business receipts. Similar content or temporal proximity never proves a handoff succeeded. */
 export async function resolveAssistantAction(session: ReadingSession, action: AssistantAction, deps: {
+	noteRoot?: string;
 	review(id: string): CurationReview | undefined; revisions(): Iterable<CurationRevision>; readExport(path: string): Promise<string>;
 }): Promise<AssistantExecution | undefined> {
 	const e = action.execution; if (!e) return undefined;
@@ -34,7 +36,7 @@ export async function resolveAssistantAction(session: ReadingSession, action: As
 		return result("waiting", review.suggestions.length ? `建议已生成，${pending} 项待审阅；尚无生效的笔记修订` : "建议已生成，没有可应用的修改；尚未写入笔记", review.context.target.path);
 	}
 	if (action.kind === "export" && e.path && e.hash) {
-		if (!safeAssistantExportPath(e.path)) return result("needs-review", "导出记录路径不在学习笔记目录");
+		if (!safeAssistantExportPath(e.path, deps.noteRoot)) return result("needs-review", "导出记录路径不在学习笔记目录");
 		let raw: string; try { raw = await deps.readExport(e.path); } catch { return result(e.state === "running" || e.state === "interrupted" ? "interrupted" : e.state === "failed" ? "failed" : "needs-review", "未能读取关联的导出文件，请检查是否已保存或被移动"); }
 		const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw)?.[1] || "";
 		let owner: unknown; try { owner = JSON.parse(/^reading_session: (.+)$/m.exec(frontmatter)?.[1] || "null"); } catch { /* An edited header needs review. */ }

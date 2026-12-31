@@ -66,6 +66,41 @@ async function test(name, run) { await run(); count++; console.log("PASS storage
 		await assert.rejects(rehearse({ vault: source, pluginDir, outputDir: out }), { code: "EEXIST" });
 		await assert.rejects(rehearse({ vault: source, pluginDir, outputDir: path.join(source, "bad-output") }), /OUTSIDE_VAULT/);
 	});
+	await test("missing sources preserve readable history and report broken jumps without leaking settings", async () => {
+		const vault = path.join(root, "history-vault"), plugin = path.join(vault, pluginDir), outputDir = path.join(root, "history-copy");
+		const outputPath = "task-output/dashboard-runs/demo.json", answerPath = "task-output/query-answers/query-1/message-1.md";
+		const data = { settings: { libraryDirectories: { notes: "Notes" }, apiKey: "PRIVATE_KEY" },
+			querySessions: [{ id: "query-1", messages: [{ id: "message-1", role: "assistant", content: "PRIVATE_", contentLength: 14, vaultSources: [{ path: "Lost/query.md" }] }] }],
+			taskRuns: [{ id: "demo", outputPath, executionConfig: { token: "PRIVATE_CONFIG" }, artifacts: { filesWritten: ["Lost/output.md"] } }] };
+		await put(path.join(plugin, "manifest.json"), bytes({ id: "research-agent-reader", version: "0.81.1" }));
+		await put(path.join(plugin, "data.json"), bytes(data));
+		await put(path.join(plugin, outputPath), bytes({ schema_version: 2, run_id: "demo", output: "PRIVATE_OUTPUT" }));
+		await put(path.join(plugin, answerPath), "PRIVATE_ANSWER");
+		await put(path.join(plugin, "task-output/dashboard-runs/orphan.json"), bytes({ run_id: "orphan", output: "PRIVATE_ORPHAN" }));
+		for (const [p, b] of f.files) await put(path.join(plugin, p), b);
+		for (const [p, b] of f.inbound) await put(path.join(vault, p.replace(/^wiki\//, "Notes/")), b);
+		await put(path.join(vault, "Notes/annotations/legacy.md"), "---\nannotation_schema: 2\nsource:\n  path: Lost/paper.md\n---\nPRIVATE_ANNOTATION");
+		await put(path.join(vault, "Notes/qa/export.md"), "---\nreading_session: " + f.session.id + "\n---\nPRIVATE_EXPORT");
+		const result = await rehearse({ vault, pluginDir, outputDir, includeHistory: true });
+		assert.equal(result.copied, true); assert.equal(result.migrationExecutable, false); assert.equal(result.freshProcessReadEquivalent, true);
+		assert.equal(result.historyIssues, 0); assert.equal(result.historyOutputFiles, 2); assert.equal(result.documentFiles, 2);
+		assert.equal(result.orphanOutputs, 1);
+		await assert.rejects(fs.stat(path.join(outputDir, "history/task-output/dashboard-runs/orphan.json")), { code: "ENOENT" });
+		assert.equal(result.answerExcerptFiles, f.inbound.size); assert.ok(result.unavailableReferences >= 3);
+		const report = JSON.parse(await fs.readFile(path.join(outputDir, "recovery-report.json"), "utf8"));
+		for (const p of ["Lost/paper.md", "Lost/query.md", "Lost/output.md", f.session.source.path]) {
+			assert.ok(report.unavailable.some(r => r.target === p && r.status === "missing"), p);
+		}
+		const restored = await readBundle(outputDir);
+		assert.equal(restored.supplement.history.messages, 1); assert.equal(restored.supplement.history.taskRuns, 1);
+		assert.equal(restored.supplement.documents.length, 2); assert.equal(restored.audit.summary.invalid, 0);
+		assert.doesNotMatch(JSON.stringify([restored, result, report]), /PRIVATE_/);
+		const projected = await fs.readFile(path.join(outputDir, "history/history.json"), "utf8");
+		assert.doesNotMatch(projected, /PRIVATE_KEY|PRIVATE_CONFIG|settings|executionConfig/);
+		assert.deepEqual(await fs.readFile(path.join(plugin, "data.json")), bytes(data));
+		await fs.appendFile(path.join(outputDir, "history", answerPath), "changed");
+		await assert.rejects(readBundle(outputDir), /BUNDLE_CONTENT_CHANGED|BUNDLE_CONTENT_UNAVAILABLE/);
+	});
 	await test("offline copy verification rejects corrupt bytes, undeclared files and manifest escapes", async () => {
 		const mpath = path.join(out, "manifest.json"), original = await fs.readFile(mpath), manifest = JSON.parse(original);
 		const first = manifest.files[0], p = path.join(out, first.area, first.path), content = await fs.readFile(p); await fs.appendFile(p, "corrupt");

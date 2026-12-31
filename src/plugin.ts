@@ -30,7 +30,7 @@ import { ManualSplitReaderView, MANUAL_SPLIT_VIEW_TYPE } from "./views/manual-sp
 import { SplitOutlineView, SPLIT_OUTLINE_VIEW_TYPE } from "./views/split-outline";
 import { ReadingModePicker, chooseReadingFile, chooseBilingualReadingFile, type ReadingChoice } from "./views/reading-mode-picker";
 import { bilingualFileOrder } from "./reader/reading-file-tree";
-import { normalizeManualSplit, type ManualSplitState } from "./reader/manual-split";
+import { normalizeManualSplit, splitEntryPosition, type ManualSplitState } from "./reader/manual-split";
 import { choosePaperReadingFile, clipperVaultFile, paperReadingFiles, type PaperReadingPlace } from "./reader/paper-files";
 import { documentLearningEntry, type LearningEntry, type TopicLearningEntry, type TopicPassage } from "./learning/entry";
 import { TopicLearningService } from "./topic-learning/service";
@@ -150,7 +150,7 @@ import { inKnowledgeScope, queryDois, contentHash as assistantHash } from "./ret
 import type { PaperIngestFlowOptions } from "./agent/paper-ingest-flow";
 import { VaultLintService } from "./services/vault-lint";
 import { makeVaultSourcePathResolver, readVaultEvidencePackets } from "./services/vault-evidence";
-import { saveQueryAnswerNote } from "./services/query-note";
+import { queryNoteFolder, saveQueryAnswerNote } from "./services/query-note";
 import { chooseAnswerText, type AnswerText } from "./query/answer-text";
 import { searchTavily, type WebSearchHttpDeps } from "./services/web-search";
 import { AgentDashboardSettingTab } from "./settings/settings-tab";
@@ -170,6 +170,7 @@ import { normalizeReadingTime } from "./reader/reading-time";
 import { trackForegroundReading } from "./reader/foreground-reading";
 import { MineruReaderView } from "./views/mineru-reader";
 import { QueryWikiView } from "./views/query-wiki";
+import { LegacyQueryHistoryModal } from "./views/legacy-query-history";
 import { QueryTaskService } from "./query/query-task-service";
 import { ReadingWorkspaceView } from "./views/reading-workspace";
 import { ReadingWorkspaceService } from "./reading/workspace";
@@ -177,7 +178,7 @@ import { ReadingEngine } from "./reading/engine";
 import { readingHash } from "./reading/document";
 import { CODEX_DEFAULT_MODEL_LABEL, DirectReadingBackend, CodexReadingBackend } from "./reading/backend";
 import { READING_VIEW_TYPE, type ReadingBackend, type ReadingSession } from "./reading/types";
-import { latestReading } from "./reading/catalog";
+import { latestReading, readingResumeNode } from "./reading/catalog";
 import { InlinePaperReading } from "./views/inline-paper-reading";
 import type { BilingualReader } from "./views/bilingual-reader";
 import { readingEntryDomain } from "./reading/entry";
@@ -581,7 +582,6 @@ export default class AgentDashboardPlugin extends Plugin {
 		this.registerDomEvent(document, "scroll", event => this.captureNativePaperPosition(event), { capture: true, passive: true });
 		this.registerView(SPLIT_OUTLINE_VIEW_TYPE, leaf => new SplitOutlineView(leaf));
 		this.app.workspace.onLayoutReady(() => {
-			this.consolidateMineruReaderLeaves();
 			void this.reconcileMissingPublishedPackages();
 		});
 		this.registerEvent(this.app.workspace.on("file-open", (file) => {
@@ -643,6 +643,11 @@ export default class AgentDashboardPlugin extends Plugin {
 			callback: () => {
 				this.activateQueryWikiView();
 			},
+		});
+		this.addCommand({
+			id: "open-legacy-query-history",
+			name: "查看和导出旧版问答历史",
+			callback: () => this.openLegacyQueryHistory(),
 		});
 		this.addCommand({
 			id: "open-mineru-reader",
@@ -907,7 +912,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			const view = await this.openManualSplit({ mode: "bilingual", left: files.en, right: files.zh, entry: record.sourcePath, ratio: this.settings.mineruReaderBilingualSplitRatio, linked: false, markdownProgress: 0, pdfPage: 1, pdfProgress: 0 });
 			signal?.throwIfAborted(); await view.revealExcerpt(record); return;
 		}
-		await this.activateMineruReaderView(record.sourcePath); signal?.throwIfAborted(); const view = this.app.workspace.getLeavesOfType(MINERU_READER_VIEW_TYPE).find(l => l.view instanceof MineruReaderView)?.view; if (!(view instanceof MineruReaderView)) throw new Error("双语阅读器未打开"); await view.openBilingualExcerpt(record, signal);
+		await this.activateMineruReaderView(record.sourcePath); signal?.throwIfAborted(); const view = this.mineruReaderLeaf(record.sourcePath)?.view; if (!(view instanceof MineruReaderView)) throw new Error("双语阅读器未打开"); await view.openBilingualExcerpt(record, signal);
 	}
 	openExcerptBrowser(ref?: ExcerptRef): void {
 		if (this.excerptBrowser) { new Notice("摘录窗口已打开，请先完成当前操作"); return; }
@@ -922,7 +927,7 @@ export default class AgentDashboardPlugin extends Plugin {
 	openAnswerExcerptBrowser(path?: string): void {
 		if (this.answerExcerptBrowser) { new Notice("学习回答摘录已打开，请先完成当前操作"); return; }
 		const modal = new AnswerExcerptBrowser(this.app, this.getAnswerExcerpts(), async path => {
-			if (!validAnswerExcerptPath(path)) throw new Error("学习摘录路径无效"); const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) throw new Error("学习摘录文档缺失"); await this.openSourceMarkdownFile(file, true);
+			if (!validAnswerExcerptPath(path, noteDirectory(this.app))) throw new Error("学习摘录路径无效"); const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) throw new Error("学习摘录文档缺失"); await this.openSourceMarkdownFile(file, true);
 		}, (answer, signal) => this.openAnswerExcerptSource(answer, signal), path, () => { if (this.answerExcerptBrowser === modal) this.answerExcerptBrowser = undefined; }, path => this.openAnswerExcerptCuration(path), path => { void this.openDraftFromExcerpt({ kind: "answer", path, roles: ["ai"] }); });
 		this.answerExcerptBrowser = modal; modal.open();
 	}
@@ -1902,12 +1907,29 @@ export default class AgentDashboardPlugin extends Plugin {
 		});
 	}
 
+	openLegacyQueryHistory(): void {
+		new LegacyQueryHistoryModal(this.app, this).open();
+	}
+
 	async resetQueryHistory(): Promise<void> {
+		if (this.querySessions.some(session => this.queryTasks?.forSession(session.id))) {
+			throw new Error("旧版问答正在运行，请等待完成或停止后再清理。");
+		}
+		const previous = this.querySessions;
+		const active = this.activeQuerySessionId;
 		const removedIds = new Set(this.querySessions.map(session => session.id));
 		const session = this.makeQuerySession();
 		this.querySessions = [session];
 		this.activeQuerySessionId = session.id;
-		await this.saveSettings();
+		try { await this.saveSettings(); }
+		catch (error) {
+			this.querySessions = previous;
+			this.activeQuerySessionId = active;
+			throw error;
+		}
+		for (const leaf of this.app?.workspace?.getLeavesOfType?.(QUERY_WIKI_VIEW_TYPE) ?? []) {
+			if (leaf.view instanceof QueryWikiView) void leaf.view.render();
+		}
 		await this.cleanupQueryAnswerFiles([], removedIds);
 	}
 
@@ -3021,6 +3043,11 @@ export default class AgentDashboardPlugin extends Plugin {
 				await clipperDirectory(this.app)?.ensureIndex();
 				saved = latestReading([...ws.repository.sessions.values()].filter(session => hasCurrentReadingFile(this.app, session.source.path)), "paper");
 			}
+			if (saved && !target.source) {
+				const node = readingResumeNode(saved);
+				if (node) return this.openLearningRecord(saved.id, node.id);
+				if (target.sessionId) return this.activateReadingWorkspace(target);
+			}
 			const source = target.source || saved?.source;
 			if (source?.kind === "article" && await this.openPaperBody(source.path)) return;
 			if (!source) {
@@ -3130,8 +3157,13 @@ export default class AgentDashboardPlugin extends Plugin {
 	async setTopicLayout(mode: "side" | "inline") { this.settings.topicAnswerLayout = mode; await this.saveSettings(); }
 	getTopicDefaultProfileId(): string { return this.settings.topicDefaultProfileId ?? ""; }
 	async setTopicDefaultProfileId(id: string): Promise<void> {
+		const previous = this.settings.topicDefaultProfileId;
 		this.settings.topicDefaultProfileId = normalizeTopicDefaultProfileId(id);
-		await this.saveSettings();
+		try { await this.saveSettings(); }
+		catch (error) {
+			if (this.settings.topicDefaultProfileId === id) this.settings.topicDefaultProfileId = previous;
+			throw error;
+		}
 	}
 	getTopicReasoningEffort(): string { return normalizeTopicReasoningEffort(this.settings.topicReasoningEffort); }
 	async setTopicReasoningEffort(effort: string): Promise<void> {
@@ -3235,7 +3267,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				});
 			});
 	}
-	getTopicExports(): TopicStudyExports { return new TopicStudyExports(this.getTopicStudy(), new FileSourceStorage(this.getActiveVaultRoot()), noteDirectory(this.app)); }
+	getTopicExports(): TopicStudyExports { return new TopicStudyExports(this.getTopicStudy(), new FileSourceStorage(this.getActiveVaultRoot()), () => noteDirectory(this.app)); }
 	async openTopicExport(exportPath: string): Promise<void> {
 		const roots = [TOPIC_EXPORT_ROOT, noteDirectory(this.app) + "/qa/topic-learning"];
 		if (!roots.some(root => exportPath.startsWith(root + "/") && /^t-[a-f0-9-]+\/[a-f0-9-]+\.md$/.test(exportPath.slice(root.length+1)))) throw new Error("主题学习导出路径无效");
@@ -3323,7 +3355,7 @@ export default class AgentDashboardPlugin extends Plugin {
 		void this.scheduleSettingsSave().catch(error => console.warn("阅读位置保存失败", error));
 	}
 	rememberPaperSplit(state: ManualSplitState): void {
-		this.rememberPaperPlace(state.entry, { split: state, reference: undefined });
+		this.rememberPaperPlace(state.entry, { ...splitEntryPosition(state), split: state, reference: undefined });
 	}
 	rememberPaperReference(state: import("./mineru/types").MineruReaderViewState): void {
 		if (state.articlePath) this.rememberPaperPlace(state.articlePath, { reference: state, split: undefined });
@@ -3331,15 +3363,32 @@ export default class AgentDashboardPlugin extends Plugin {
 	private captureNativePaperPosition(event: Event): void {
 		const leaf = this.app.workspace.activeLeaf, file = this.app.workspace.getActiveFile();
 		if (!leaf || !file || !this.settings.paperReadingPlaces[file.path] || !(event.target instanceof Node) || !leaf.view.containerEl.contains(event.target)) return;
-		const view = leaf.view;
+		if (leaf.view instanceof ManualSplitReaderView) return;
+		const position = this.paperPosition(file, leaf);
+		const previous = this.settings.paperReadingPlaces[file.path];
+		if (position && (position.line !== previous.line || position.page !== previous.page)) {
+			this.rememberPaperPlace(file.path, { ...position, split: undefined, reference: undefined });
+		}
+	}
+	private paperPosition(file: TFile, leaf?: WorkspaceLeaf | null): { line?: number; page?: number } | undefined {
+		const view = leaf?.view;
+		if (view instanceof ManualSplitReaderView) return view.entryPosition(file.path);
 		if (view instanceof MarkdownView && view.file === file) {
 			const line = view.currentMode.getScroll();
-			if (Number.isFinite(line) && line !== this.settings.paperReadingPlaces[file.path].line) this.rememberPaperPlace(file.path, { line, split: undefined, reference: undefined });
-		} else if (view.getViewType() === "pdf") {
+			if (Number.isFinite(line) && line >= 0) return { line };
+		} else if (view?.getViewType?.() === "pdf") {
 			const pdf = view as unknown as { file?: TFile; viewer?: {child?: {pdfViewer?: {pdfViewer?: {currentPageNumber?: number}}}} };
 			const page = pdf.viewer?.child?.pdfViewer?.pdfViewer?.currentPageNumber;
-			if (pdf.file === file && page && Number.isSafeInteger(page) && page > 0 && page !== this.settings.paperReadingPlaces[file.path].page) this.rememberPaperPlace(file.path, { page, split: undefined, reference: undefined });
+			if (pdf.file === file && page && Number.isSafeInteger(page) && page > 0) return { page };
 		}
+	}
+	private resumePaperPosition(file: TFile, leaf?: WorkspaceLeaf | null): { line?: number; page?: number } {
+		const saved = this.settings.paperReadingPlaces[file.path];
+		const split = saved?.split?.entry === file.path ? splitEntryPosition(saved.split) : undefined;
+		const visible = this.paperPosition(file, leaf);
+		return file.extension.toLowerCase() === "pdf"
+			? { page: visible?.page ?? split?.page ?? saved?.page }
+			: { line: visible?.line ?? split?.line ?? saved?.line };
 	}
 	private async openSinglePaperFile(file: TFile, preferred?: WorkspaceLeaf): Promise<void> {
 		const markdown = file.extension.toLowerCase() === "md";
@@ -3349,13 +3398,13 @@ export default class AgentDashboardPlugin extends Plugin {
 			this.rememberPaperPlace(file.path, { split: undefined, reference: undefined }); return;
 		}
 		const leaf = preferred || this.app.workspace.getLeaf("tab");
-		const saved = this.settings.paperReadingPlaces[file.path];
-		const line = typeof saved?.line === "number" && Number.isFinite(saved.line) && saved.line >= 0 ? saved.line : undefined;
-		const page = typeof saved?.page === "number" && Number.isSafeInteger(saved.page) && saved.page > 0 ? saved.page : undefined;
+		const saved = this.resumePaperPosition(file, preferred);
+		const line = typeof saved.line === "number" && Number.isFinite(saved.line) && saved.line >= 0 ? saved.line : undefined;
+		const page = typeof saved.page === "number" && Number.isSafeInteger(saved.page) && saved.page > 0 ? saved.page : undefined;
 		await leaf.openFile(file, { active: true, ...(markdown ? { state: { mode: "preview" }, eState: { line } } : page ? { eState: { subpath: "#page=" + page } } : {}) });
 		await this.app.workspace.revealLeaf(leaf);
 		if (markdown && line !== undefined && leaf.view instanceof MarkdownView && leaf.view.file === file) leaf.view.currentMode.applyScroll(line);
-		this.rememberPaperPlace(file.path, { split: undefined, reference: undefined });
+		this.rememberPaperPlace(file.path, { ...(markdown ? { line } : { page }), split: undefined, reference: undefined });
 	}
 	async openLibraryPaper(paper: LibraryPaper, signal: AbortSignal, requested?: string): Promise<void> {
 		signal.throwIfAborted();
@@ -3411,7 +3460,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			await this.openManualSplit(split); return;
 		}
 		if (place?.reference?.articlePath === file.path && file.extension === "md") {
-			const existing = this.app.workspace.getLeavesOfType(MINERU_READER_VIEW_TYPE).find(leaf => leaf.getViewState().state?.articlePath === file.path);
+			const existing = this.mineruReaderLeaf(file.path);
 			if (existing) { await existing.loadIfDeferred(); await this.app.workspace.revealLeaf(existing); return; }
 			const leaf = this.app.workspace.getLeaf("tab"); await this.app.workspace.revealLeaf(leaf);
 			await leaf.setViewState({ type: MINERU_READER_VIEW_TYPE, active: true, state: { ...place.reference } }); return;
@@ -3473,8 +3522,8 @@ export default class AgentDashboardPlugin extends Plugin {
 			outcomes: session => readReadingOutcomes(this.app, session, this.getCurationService()),
 			resolveAction: async (sessionId, action) => {
 				const service = this.getCurationService(); await service.ready();
-				return resolveAssistantAction(this.getReadingWorkspace().repository.get(sessionId), action, { review: id => service.reviews.get(id), revisions: () => service.revisions.values(), readExport: async path => {
-					if (!safeAssistantExportPath(path)) throw new Error("导出路径无效"); const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) throw new Error("导出文件缺失"); return this.app.vault.read(file);
+				return resolveAssistantAction(this.getReadingWorkspace().repository.get(sessionId), action, { noteRoot: noteDirectory(this.app), review: id => service.reviews.get(id), revisions: () => service.revisions.values(), readExport: async path => {
+					if (!safeAssistantExportPath(path, noteDirectory(this.app))) throw new Error("导出路径无效"); const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) throw new Error("导出文件缺失"); return this.app.vault.read(file);
 				} });
 			},
 			subscribeActions: changed => { const reading = this.getReadingWorkspace().repository.subscribe(changed), curation = this.getCurationService().subscribe(changed); return () => { reading(); curation(); }; },
@@ -3522,7 +3571,7 @@ export default class AgentDashboardPlugin extends Plugin {
 				failed: async error => { await service.recordExecution(runId, actionId, execution.id, { state: "failed", detail: String(error) }).catch(e => new Notice("助手执行状态保存失败：" + String(e))); },
 			})); return;
 		}
-		if (action.kind === "export" && execution.path && safeAssistantExportPath(execution.path)) { await this.openVaultFile(execution.path); return; }
+		if (action.kind === "export" && execution.path && safeAssistantExportPath(execution.path, noteDirectory(this.app))) { await this.openVaultFile(execution.path); return; }
 		throw new Error("尚未关联执行结果，请在原功能查看");
 	}
 	async openAssistantEvidence(runId: string, sourceId: string): Promise<void> {
@@ -3580,18 +3629,27 @@ export default class AgentDashboardPlugin extends Plugin {
 		await this.annotationService.returnToAnnotation(origin);
 	}
 	async openLearningRecord(sessionId: string, nodeId: string): Promise<void> {
-		const session = this.getReadingWorkspace().repository.get(sessionId);
+		const ws = this.getReadingWorkspace(); await ws.ready();
+		const session = ws.repository.get(sessionId);
 		const branch = session.branches.find(b=>b.nodeIds.includes(nodeId));
 		if ((branch || session.mainIds.includes(nodeId)) && session.source.kind === "article") {
 			const reveal = async () => {
 				for (const [pane,ready] of this.inlineReaders) {
 					if (pane.reader.options.outlineLeaf !== this.app.workspace.activeLeaf) continue;
 					await ready;
-					if(pane.reveal(sessionId,nodeId))return true;
+					if (pane.reader.stale) continue;
+					if (pane.reveal(sessionId, nodeId)) return true;
+					if (pane.doc.files.en.path === session.source.path) return false;
 				}
-				return false;
+				return undefined;
 			};
-			if (await reveal() || await this.openPaperBody(session.source.path) && await reveal()) return;
+			try {
+				const current = await reveal();
+				if (current) return;
+				if (current === undefined && await this.openPaperBody(session.source.path) && await reveal()) return;
+			} catch {
+				// The original revision may no longer be available. The stored session still owns its history.
+			}
 		}
 		await this.activateReadingWorkspace({ sessionId }); const view = this.app.workspace.getLeavesOfType(READING_VIEW_TYPE).map(leaf => leaf.view).find(v => v instanceof ReadingWorkspaceView && v.getState().sessionId === sessionId);
 		if (view instanceof ReadingWorkspaceView) view.revealLearningNode(nodeId);
@@ -3648,10 +3706,12 @@ export default class AgentDashboardPlugin extends Plugin {
 		return saved.path;
 	}
 
-	async saveQueryAnswerNoteWithStatus(sessionId: string, messageId: string) {
+	getQueryNoteFolder(): string { return queryNoteFolder(this.app, this.settings.queryNotesFolder); }
+
+	async saveQueryAnswerNoteWithStatus(sessionId: string, messageId: string, expectedFolder = this.getQueryNoteFolder()) {
 		const session = this.querySessions.find((item) => item.id === sessionId);
 		const messageIndex = session?.messages.findIndex((item) => item.id === messageId) ?? -1;
-		if (!session || messageIndex < 1) throw new Error("找不到要落笔记的回答");
+		if (!session || messageIndex < 0) throw new Error("找不到要落笔记的回答");
 		const message = session.messages[messageIndex];
 		if (message.role !== "assistant" || !String(message.content || "").trim()) {
 			throw new Error("该消息没有可保存的回答内容");
@@ -3665,7 +3725,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			}
 		}
 		const note = {
-			folder: this.settings.queryNotesFolder,
+			folder: expectedFolder,
 			question: question || session.title || "知识库问答",
 			sources: (message.vaultSources || []).map((source) => source.path),
 			sessionTitle: session.title,
@@ -3673,6 +3733,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			outputLimitReached: message.outputLimitReached,
 		};
 		const answer = await this.selectQueryMessageText(sessionId, message);
+		if (this.getQueryNoteFolder() !== expectedFolder) throw new Error("旧版问答笔记目录已变化，请重新打开历史后再导出。");
 		const savedPath = await saveQueryAnswerNote(this.app, {
 			...note,
 			answer: answer.text,
@@ -4545,7 +4606,7 @@ export default class AgentDashboardPlugin extends Plugin {
 	private async startSplitReading(file: TFile, choice: ReadingChoice, leaf?: WorkspaceLeaf): Promise<void> {
 		if (choice === "figures") {
 			await this.activateMineruReaderView(file.path, leaf);
-			const reader = leaf?.view instanceof MineruReaderView ? leaf.view : this.app.workspace.getLeavesOfType(MINERU_READER_VIEW_TYPE)[0]?.view;
+			const reader = this.mineruReaderLeaf(file.path)?.view;
 			if (reader instanceof MineruReaderView) {
 				await reader.setState({ ...reader.getState(), bilingual: false, mode: "visuals" }, { history: false });
 				reader.rememberLayout();
@@ -4557,7 +4618,12 @@ export default class AgentDashboardPlugin extends Plugin {
 		const second = choice === "bilingual" ? bilingual?.file : await chooseReadingFile(this.app, extension, file.path, "选择 " + extension.toUpperCase()); if (!second) return;
 		if (this.app.vault.getAbstractFileByPath(file.path) !== file || this.app.vault.getAbstractFileByPath(second.path) !== second) throw new Error("文件在选择期间已移动或缺失，请重新选择");
 		const { left, right } = bilingual ? bilingualFileOrder(file.path, second.path, bilingual.currentLanguage) : file.extension.toLowerCase() === "pdf" ? { left: second.path, right: file.path } : { left: file.path, right: second.path };
-		await this.openManualSplit({ mode: choice === "md-pdf" ? "md-pdf" : "bilingual", left, right, entry: file.path, linked: this.settings.mineruReaderBilingualLinked, ratio: this.settings.mineruReaderBilingualSplitRatio, markdownProgress: 0, pdfPage: 1, pdfProgress: 0, pdfZoom: this.settings.mineruReaderPdfZoom }, leaf);
+		const position = this.resumePaperPosition(file, leaf || this.app.workspace.activeLeaf);
+		await this.openManualSplit({
+			mode: choice === "md-pdf" ? "md-pdf" : "bilingual", left, right, entry: file.path,
+			linked: this.settings.mineruReaderBilingualLinked, ratio: this.settings.mineruReaderBilingualSplitRatio,
+			markdownProgress: 0, markdownLine: position.line, pdfPage: position.page ?? 1, pdfProgress: 0, pdfZoom: this.settings.mineruReaderPdfZoom,
+		}, leaf);
 	}
 	async openManualSplit(state: ManualSplitState, preferredLeaf?: WorkspaceLeaf): Promise<ManualSplitReaderView> {
 		const normalized = normalizeManualSplit(state);
@@ -4594,7 +4660,7 @@ export default class AgentDashboardPlugin extends Plugin {
 			return;
 		}
 		await this.activateMineruReaderView(articlePath);
-		const view = this.app.workspace.getLeavesOfType(MINERU_READER_VIEW_TYPE)[0]?.view;
+		const view = this.mineruReaderLeaf(articlePath)?.view;
 		if (view instanceof MineruReaderView && page) {
 			view.revealReadingPage(page);
 		}
@@ -4621,39 +4687,18 @@ export default class AgentDashboardPlugin extends Plugin {
 			new Notice("请先选择已配置目录中的 Markdown 文档");
 			return;
 		}
-		if (preferredLeaf) {
-			this.app.workspace.getLeavesOfType(MINERU_READER_VIEW_TYPE).forEach((leaf) => {
-				if (leaf !== preferredLeaf) leaf.detach();
-			});
-			await this.app.workspace.revealLeaf(preferredLeaf);
-			await preferredLeaf.setViewState({
-				type: MINERU_READER_VIEW_TYPE,
-				active: true,
-				state: { articlePath: file.path },
-			});
-			await this.app.workspace.revealLeaf(preferredLeaf);
+		const existing = this.mineruReaderLeaf(file.path);
+		if (existing) {
+			await existing.loadIfDeferred();
+			await this.app.workspace.revealLeaf(existing);
 			return;
 		}
-		const existing = this.consolidateMineruReaderLeaves();
-		if (existing) await existing.loadIfDeferred();
-		const leaf = existing || this.app.workspace.getLeaf("tab");
+		const state = preferredLeaf?.getViewState().state;
+		const preferredPath = state?.articlePath || state?.file || state?.entry;
+		const leaf = preferredLeaf && (!preferredPath || preferredPath === file.path) ? preferredLeaf : this.app.workspace.getLeaf("tab");
 		// Markdown rendering can wait for visibility, including in a newly created tab.
 		await this.app.workspace.revealLeaf(leaf);
-		if (!existing) {
-			await leaf.setViewState({
-				type: MINERU_READER_VIEW_TYPE,
-				active: true,
-				state: { articlePath: file.path },
-			});
-		} else if (leaf.view instanceof MineruReaderView) {
-			await leaf.view.setArticlePath(file.path);
-		} else {
-			await leaf.setViewState({
-				type: MINERU_READER_VIEW_TYPE,
-				active: true,
-				state: { articlePath: file.path },
-			});
-		}
+		await leaf.setViewState({ type: MINERU_READER_VIEW_TYPE, active: true, state: { articlePath: file.path } });
 		await this.app.workspace.revealLeaf(leaf);
 	}
 
@@ -4676,14 +4721,11 @@ export default class AgentDashboardPlugin extends Plugin {
 		}
 	}
 
-	private consolidateMineruReaderLeaves(): WorkspaceLeaf | undefined {
+	private mineruReaderLeaf(path: string): WorkspaceLeaf | undefined {
 		const leaves = this.app.workspace.getLeavesOfType(MINERU_READER_VIEW_TYPE);
-		const activeLeaf = this.app.workspace.getActiveViewOfType(MineruReaderView)?.leaf;
-		const primary = activeLeaf && leaves.includes(activeLeaf) ? activeLeaf : leaves[0];
-		leaves.forEach((leaf) => {
-			if (leaf !== primary) leaf.detach();
-		});
-		return primary;
+		const matches = (leaf: WorkspaceLeaf) => leaf.getViewState().state?.articlePath === path;
+		const active = this.app.workspace.activeLeaf;
+		return active && leaves.includes(active) && matches(active) ? active : leaves.find(matches);
 	}
 
 	getMineruArticlePath(run: TaskRun): string {

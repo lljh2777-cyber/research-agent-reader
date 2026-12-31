@@ -1,5 +1,10 @@
 import { isTopicExportPath } from "../topic-learning/export-path";
 import { isAnswerExcerptPath } from "./answer-excerpt-path";
+import { isQaNote } from "../runtime/library-directories";
+
+export function isReadingQaPath(path: string, root = "wiki"): boolean {
+	return isQaNote(path, root) && !isTopicExportPath(path) && !isAnswerExcerptPath(path);
+}
 
 /** Exported answers can be moved or read before Obsidian has indexed their frontmatter. */
 export function isLearningRecord(path: string, cachedType?: unknown, raw?: string): boolean {

@@ -1,7 +1,7 @@
 import { TFile, FileSystemAdapter, type App } from "obsidian";
 import { FileSourceStorage } from "../sources/storage";
 import { pageFolders, type PageFiles, type PageWrite } from "./page";
-import { noteDirectory } from "../runtime/library-directories";
+import { assertNoteDirectory, noteDirectory } from "../runtime/library-directories";
 
 /** Fresh bounded disk reads plus Obsidian's create/process API for visible Markdown updates. */
 export class VaultPageFiles implements PageFiles {
@@ -29,15 +29,15 @@ export class VaultPageFiles implements PageFiles {
 		try { await this.app.vault.createFolder(path); } catch (error) { if (!await this.directory(path)) throw error; }
 		if (!await this.directory(path)) throw new Error("目录创建失败：" + path);
 	}
-	async write(w: PageWrite, signal?: AbortSignal): Promise<void> {
-		signal?.throwIfAborted(); const current = await this.read(w.path); signal?.throwIfAborted();
+	async write(w: PageWrite, signal?: AbortSignal, root = this.noteRoot()): Promise<void> {
+		signal?.throwIfAborted(); const current = await this.read(w.path); signal?.throwIfAborted(); assertNoteDirectory(this.app, root);
 		if (current === w.after) return;
 		if (current !== w.before) throw new Error("写入前文件已变化：" + w.path);
 		if (w.before === null) {
 			try { await this.app.vault.create(w.path, w.after); } catch (error) { if (await this.read(w.path) !== w.after) throw error; }
 		} else {
 			const file = this.app.vault.getAbstractFileByPath(w.path); if (!(file instanceof TFile)) throw new Error("待更新文件缺失：" + w.path);
-			await this.app.vault.process(file, text => { signal?.throwIfAborted(); if (file.path !== w.path || this.app.vault.getAbstractFileByPath(w.path) !== file || text !== w.before && text !== w.after) throw new Error("写入期间文件变化：" + w.path); return w.after; });
+			await this.app.vault.process(file, text => { signal?.throwIfAborted(); assertNoteDirectory(this.app, root); if (file.path !== w.path || this.app.vault.getAbstractFileByPath(w.path) !== file || text !== w.before && text !== w.after) throw new Error("写入期间文件变化：" + w.path); return w.after; });
 		}
 		if (await this.read(w.path) !== w.after) throw new Error("写入后文件无法核对：" + w.path);
 	}

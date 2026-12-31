@@ -16,7 +16,7 @@ export interface CurationContext {
 	ruleVersion?: string;
 	selection?: { mode: string; candidates: number; selected: number };
 	key: string; sessionId: string; nodeIds: string[]; learningHash: string; title: string; source: ReadingSource;
-	target: { path: string; title: string; text: string; hash: string; paragraphs: CurationParagraph[] };
+	target: { noteRoot?: string; path: string; title: string; text: string; hash: string; paragraphs: CurationParagraph[] };
 	evidence: CurationEvidence[]; backendId: string; backendName: string; model: string; prompt: string; estimate: number; sourceCompatible: boolean; warnings: string[];
 }
 export interface CurationReview {

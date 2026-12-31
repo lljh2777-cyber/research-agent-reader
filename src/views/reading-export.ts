@@ -19,7 +19,7 @@ export class ReadingExportModal extends Modal {
 	constructor(app: App, private getSession: () => ReadingSession, private nodeId: string, private search: AssociationSearch, private openFile: (path: string) => void, private curate?: () => void, initialScope: ReadingExportScope = "node", private hooks?: ReadingExportHooks) { super(app); this.exportScope = initialScope; }
 	onOpen(): void {
 		this.renderer.load(); this.titleEl.setText("整理为学习笔记"); this.modalEl.classList.add("reading-modal", "reading-export-modal");
-		this.contentEl.createEl("p", { cls: "reading-export-intro", text: "检查内容，选择关联，然后保存。每次修订保留前一版，学习记录保存到 wiki/qa/。" });
+		this.contentEl.createEl("p", { cls: "reading-export-intro", text: "检查内容，选择关联，然后保存。每次修订保留前一版。" });
 		const grid = this.contentEl.createDiv("reading-export-grid"); const side = grid.createDiv("reading-export-sidebar");
 		const label = side.createEl("label", { cls: "reading-field", text: "导出范围" }); this.scopeSelect = label.createEl("select"); this.scopeSelect.setAttribute("aria-label", "导出范围");
 		for (const [value, title] of [["node", "选中节点"], ["branch", "选中支线"], ["session", "完整会话"]]) this.scopeSelect.createEl("option", { value, text: title });
@@ -42,6 +42,7 @@ export class ReadingExportModal extends Modal {
 			const session = structuredClone(this.getSession()); const review = await reviewReadingExport(this.app, session, this.exportScope, this.nodeId, { related: [...this.selected] });
 			if (this.closed || token !== this.generation) return; this.review = review;
 			this.status.textContent = review.duplicate ? "此范围和内容已导出。可打开原笔记，保留其中的手工编辑。" : review.revisionOf ? "检测到上一版。本次将新增修订，保留上一版及其手工编辑。" : "首次导出此范围，将创建独立学习笔记。";
+			this.status.textContent += " 保存位置为 " + (review.duplicate?.path ?? review.noteRoot + "/qa/");
 			this.submit.textContent = review.duplicate ? "打开已有笔记" : review.revisionOf ? "保存新修订" : "保存学习笔记";
 			this.history.empty();
 			if (review.history.length) {
@@ -54,7 +55,7 @@ export class ReadingExportModal extends Modal {
 				const versions = this.history.createEl("details"); versions.createEl("summary", { text: "修订记录（" + review.history.length + "）" });
 				for (const record of review.history) { const item = versions.createEl("button", { text: record.created + " · " + record.path }); item.onclick = () => this.openFile(record.path); }
 			}
-			this.preview.empty(); const target = this.preview.createDiv(); await MarkdownRenderer.render(this.app, safeReadingMarkdown(exportBodyText(review.text)), target, "wiki/qa/", this.renderer);
+			this.preview.empty(); const target = this.preview.createDiv(); await MarkdownRenderer.render(this.app, safeReadingMarkdown(exportBodyText(review.text)), target, review.noteRoot + "/qa/", this.renderer);
 			if (!this.closed && token === this.generation && !this.sending) this.submit.disabled = false;
 		} catch (error) { if (!this.closed && token === this.generation) this.status.textContent = error instanceof Error ? error.message : "预览失败，请重试"; }
 	}
@@ -88,7 +89,7 @@ export class ReadingExportModal extends Modal {
 		try {
 			const session = this.getSession(); const related = [...this.selected];
 			if (readingExportHash(session, this.exportScope, this.nodeId, { related, noteRoot: noteDirectory(this.app) }) !== this.review.hash) throw new Error("阅读内容已变化，请刷新预览后保存");
-			const result = await exportReading(this.app, session, this.exportScope, this.nodeId, { related, expectedHash: this.review.hash, relatedHashes: Object.fromEntries(this.candidates.map(candidate => [candidate.path, candidate.hash])) }, receipt => this.hooks?.prepared(receipt) || Promise.resolve());
+			const result = await exportReading(this.app, session, this.exportScope, this.nodeId, { related, noteRoot: this.review.noteRoot, expectedHash: this.review.hash, relatedHashes: Object.fromEntries(this.candidates.map(candidate => [candidate.path, candidate.hash])) }, receipt => this.hooks?.prepared(receipt) || Promise.resolve());
 			await this.hooks?.finished(result);
 			this.close(); new Notice(result.warning || (result.reused ? "已打开已有学习笔记" : "已保存学习笔记")); this.openFile(result.path);
 		} catch (error) { await this.hooks?.failed(error); if (!this.closed) this.status.textContent = error instanceof Error ? error.message : "导出失败，请重试"; }

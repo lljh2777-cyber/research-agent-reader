@@ -87,6 +87,11 @@ let count = 0; async function test(name, run) { await run(); count++; console.lo
       const f = await fixture(), p = await f.preview(); f.api.before = async w => { if (w.role === role) throw Error('disk failure'); };
       await assert.rejects(f.service.apply(p), /disk failure/); assert.equal((await f.service.record(f.d.id)).complete, false);
       f.api.before = undefined; const restarted = new KnowledgePages(new KnowledgeDraftStore(f.io), f.io, f.api), record = await restarted.record(f.d.id);
+      const writes = f.writes.length;
+      f.api.noteRoot = () => '科研/笔记';
+      await assert.rejects(restarted.apply(record.plan), /目录已变化/);
+      assert.equal(f.writes.length, writes);
+      f.api.noteRoot = () => 'wiki';
       await restarted.apply(record.plan); assert.equal(f.writes.length, 3); assert.equal(f.files.size, 3); assert.equal((await restarted.record(f.d.id)).complete, true);
     }
   });

@@ -67,9 +67,9 @@ export class KnowledgeCurationModal extends Modal {
 		side.createEl("small", { cls: "curation-eyebrow", text: "02 / 目标笔记" });
 		const filter = side.createEl("input", { attr: { placeholder: "筛选已有笔记…", "aria-label": "筛选目标笔记" } });
 		this.target = side.createEl("select", { attr: { "aria-label": "整理目标笔记" } });
-		const allFiles = this.app.vault.getMarkdownFiles().filter(file => curationTarget(file.path)).sort((a, b) => a.path.localeCompare(b.path));
+		const allFiles = this.app.vault.getMarkdownFiles().filter(file => curationTarget(file.path, noteDirectory(this.app))).sort((a, b) => a.path.localeCompare(b.path));
 		const renderTargets = () => { const previous = this.target.value; this.target.empty(); this.target.createEl("option", { value: "", text: "选择已有正式笔记" });
-			for (const file of allFiles.filter(file => file.path.toLowerCase().includes(filter.value.toLowerCase()) || file.path === previous)) this.target.createEl("option", { value: file.path, text: file.path.replace("wiki/", "") }); this.target.value = previous; };
+			for (const file of allFiles.filter(file => file.path.toLowerCase().includes(filter.value.toLowerCase()) || file.path === previous)) this.target.createEl("option", { value: file.path, text: file.path }); this.target.value = previous; };
 		renderTargets(); filter.oninput = renderTargets;
 		this.target.value = this.initialReview?.context.target.path || this.initialSelection?.target || ""; this.target.onchange = () => this.reset();
 		const tools = side.createDiv("curation-actions"); action(tools, "查找关联", () => this.find(false)); action(tools, "相似学习记录", () => this.find(true));
@@ -146,12 +146,12 @@ export class KnowledgeCurationModal extends Modal {
 		} else {
 			const query = readingTitle(this.session).slice(0, 300) + " " + this.session.nodes.filter(n => this.nodeIds.has(n.id)).map(n => n.title).join("；").slice(0, 500);
 			const result = await this.plugin.searchKnowledge(query, { identityQuery: "整理关联候选", limit: 5, signal: controller.signal }); if (this.closed || token !== this.sequence || controller.signal.aborted) return; this.choices.empty();
-			for (const hit of result.hits.filter((h, i, list) => curationTarget(h.path) && list.findIndex(other => other.path === h.path) === i)) { const box = detail(this.choices, hit.title, hit.text); action(box, "选择此笔记", () => { filterTarget(this.target, hit.path); this.reset(); return this.prepare(); }); }
+			for (const hit of result.hits.filter((h, i, list) => curationTarget(h.path, noteDirectory(this.app)) && list.findIndex(other => other.path === h.path) === i)) { const box = detail(this.choices, hit.title, hit.text); action(box, "选择此笔记", () => { filterTarget(this.target, hit.path); this.reset(); return this.prepare(); }); }
 			for (const warning of result.warnings) this.choices.createEl("small", { text: warning }); if (!result.hits.length) this.choices.createEl("p", { text: "未找到关联，可手动选择目标。" });
 		}
 	}
 }
-function filterTarget(select: HTMLSelectElement, path: string): void { if (![...select.options].some(option => option.value === path)) select.createEl("option", { value: path, text: path.replace("wiki/", "") }); select.value = path; }
+function filterTarget(select: HTMLSelectElement, path: string): void { if (![...select.options].some(option => option.value === path)) select.createEl("option", { value: path, text: path }); select.value = path; }
 
 export class KnowledgeMaintenanceModal extends Modal {
 	private tab = "pending"; private body!: HTMLElement; private counts!: HTMLElement; private closed = false; private unsubscribes: Array<() => void> = [];

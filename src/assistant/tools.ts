@@ -97,7 +97,7 @@ export class AssistantTools {
 			const ids = [...new Set(args.nodeIds as string[])]; if (!ids.length || ids.length > 3) throw new Error("请选择一至三个节点"); ids.forEach(id => this.node(id));
 			if (!["curation", "advance"].includes(String(args.kind)) || args.scope !== "node") throw new Error("操作类别或范围无效");
 			const candidate = this.candidates.get(String(args.target)); const target = candidate && "path" in candidate ? candidate.path : String(args.target);
-			if (args.kind === "curation" && (!this.paths.has(target) || !curationTarget(target))) throw new ToolFeedbackError("unknown_target", "整理目标必须使用本轮正式知识检索返回的候选编号或完整路径", { availablePaths: [...this.paths].filter(curationTarget).slice(0, 3), next: "先 search_knowledge，再从结果复制 target；search_learning 不提供正式整理目标。" });
+			if (args.kind === "curation" && (!this.paths.has(target) || !curationTarget(target, this.deps.noteRoot?.()))) throw new ToolFeedbackError("unknown_target", "整理目标必须使用本轮正式知识检索返回的候选编号或完整路径", { availablePaths: [...this.paths].filter(path => curationTarget(path, this.deps.noteRoot?.())).slice(0, 3), next: "先 search_knowledge，再从结果复制 target；search_learning 不提供正式整理目标。" });
 			if (args.kind !== "curation" && args.target !== "") throw new Error("此操作不接受目标路径");
 			if (args.kind === "advance" && (this.session.completed || ids.length !== 1 || ids[0] !== this.session.mainIds[this.session.mainIds.length - 1])) throw new ToolFeedbackError("invalid_advance", "只能从未完成主线的最新单元继续", { latestMainNodeId: this.session.mainIds[this.session.mainIds.length - 1], completed: this.session.completed });
 			if (args.kind === "curation" && ids.some(id => this.node(id).branchId !== this.node(ids[0]).branchId)) throw new Error("一次整理请选择同一主线或支线中的节点");

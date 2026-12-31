@@ -30,7 +30,7 @@ export async function readDashboardCuration(io: Pick<SourceStorage, "read" | "li
 					const record = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(raw));
 					if (record?.version !== 1 || record.id !== id || typeof record.updated !== "string" || !Number.isFinite(Date.parse(record.updated))) throw new Error("记录身份或时间无效");
 					if (kind === "reviews") {
-						if (!curationTarget(record.context?.target?.path || "") || !Array.isArray(record.suggestions) || !record.suggestions.every((s: { decision?: string } | null) => s && ["pending", "ignored", "applied"].includes(s.decision || ""))) throw new Error("整理摘要字段无效");
+						if (!curationTarget(record.context?.target?.path || "", record.context?.target?.noteRoot) || !Array.isArray(record.suggestions) || !record.suggestions.every((s: { decision?: string } | null) => s && ["pending", "ignored", "applied"].includes(s.decision || ""))) throw new Error("整理摘要字段无效");
 						if (record.state === "ready") { if (record.suggestions.some((s: { decision: string }) => s.decision === "pending")) result.pending++; }
 						else if (["failed", "interrupted", "stale"].includes(record.state)) result.revisit++;
 						else if (record.state === "generating") result.generating++;
@@ -39,7 +39,8 @@ export async function readDashboardCuration(io: Pick<SourceStorage, "read" | "li
 					} else {
 						if (!["prepared", "applying", "applied", "recovery"].includes(record.state) || !Array.isArray(record.writes)) throw new Error("修订摘要字段无效");
 						const target = record.writes.filter((w: { role?: string } | null) => w?.role === "target");
-						if (target.length !== 1 || !curationTarget(target[0].path)) throw new Error("修订目标无效");
+						const log = record.writes.find((w: { role?: string } | null) => w?.role === "log")?.path;
+						if (target.length !== 1 || !curationTarget(target[0].path, typeof log === "string" && log.endsWith("/log.md") ? log.slice(0, -7) : "wiki")) throw new Error("修订目标无效");
 						if (record.state !== "applied" || record.needsReview) result.unfinished++;
 						if (record.state !== "applied" || record.needsReview) pending?.({ kind, id, path: target[0].path, state: record.needsReview ? "stale" : record.state, updated: record.updated, digest: bytesDigest(raw) });
 						result.recent.push({ id, path: target[0].path, updated: record.updated, label: record.state !== "applied" ? "等待核对／恢复" : record.needsReview ? "记录标记需复查" : record.undoOf ? "撤销修订已保存" : "记录标记已应用" });

@@ -9,7 +9,7 @@ import { ingestTaskResult } from "../agent/ingest-task-result";
 import { serializeActionRequest } from "../runtime/action-request";
 import type { DashboardProcessEvent, DashboardProcessResult, ExecutionConfig, PluginHost, TaskRun } from "../types/contracts";
 import type { ReadingEntry } from "../reading/entry";
-import { recentReading, readingTitle } from "../reading/catalog";
+import { recentReading, readingResumeNode, readingTitle } from "../reading/catalog";
 import { clipperDirectory, hasCurrentReadingFile } from "../library/clipper";
 import type { ReadingWorkspaceService } from "../reading/workspace";
 import { dashboardTaskTitle } from "../services/dashboard-presentation";
@@ -24,6 +24,7 @@ interface DashboardHost extends PluginHost {
 	activateQueryWikiView(initialInput?: string): Promise<void>;
 	openFulltextAcquisition(mode?: "production" | "demo", jobId?: string): void;
 	activateReadingWorkspace(entry?: ReadingEntry): Promise<void>;
+	openLearningRecord(sessionId: string, nodeId: string): Promise<void>;
 	activatePaperLibrary(): Promise<void>;
 	openSavedPaperFile(filename: string): Promise<void>;
 	openClippedPaper(key: string): Promise<unknown>;
@@ -208,10 +209,11 @@ export class DashboardView extends ItemView {
 			for (const session of recentReading(this.reading.repository.sessions.values(), "reading", false, "paper")) {
 				if (!hasCurrentReadingFile(this.app, session.source.path)) continue;
 				const time = Date.parse(session.lastOpenedAt || session.updatedAt);
+				const node = readingResumeNode(session);
 				if (time > (latest?.time || 0)) latest = {
 					title: readingTitle(session), time,
-					position: ["论文带读", session.nodes.find(node => node.id === session.ui.selectedId)?.title].filter(Boolean).join(" · "),
-					open: () => this.plugin.activateLearningSpace({ kind: "document", reading: { sessionId: session.id } }),
+					position: ["论文带读", node?.title].filter(Boolean).join(" · "),
+					open: () => node ? this.plugin.openLearningRecord(session.id, node.id) : this.plugin.activateReadingWorkspace({ sessionId: session.id }),
 				};
 			}
 		}

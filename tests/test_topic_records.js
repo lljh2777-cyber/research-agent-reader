@@ -21,6 +21,13 @@ async function fixture(){const storage=io(),topics=new TopicLearningService(new 
  const controller=new TopicStudyController(f.service,()=>{});await controller.open(f.id,f.route);controller.select(nested.id);await controller.mark('question');assert.equal(controller.selected.understanding.state,'question');assert.equal(controller.ui.mainFocusId,'main-unit-evaluation');
  const writes=f.storage.files.size;let review=await f.exports.review(f.id,f.route,(await f.get()).head,'session',main);assert.equal(f.storage.files.size,writes);assert.match(review.text,/knowledge_source: "model-knowledge"/);assert.match(review.text,/用户自评/);assert.match(review.text,/仍有疑问/);assert.match(review.text,/未报告/);assert(!review.text.includes('[['));assert(!review.text.includes('```'));assert(!review.text.includes('!['));assert(!inKnowledgeScope(review.path));
  const saved=await f.exports.save(review);assert.equal(saved.path,review.path);assert.equal((await f.exports.save(review)).reused,true);
+ let notes='科研/笔记';
+ const custom=new TopicStudyExports(f.service,f.storage,()=>notes);
+ const scoped=await custom.review(f.id,f.route,(await f.get()).head,'session',main);
+ assert.ok(scoped.path.startsWith('科研/笔记/qa/topic-learning/'));
+ notes='其他笔记';await assert.rejects(custom.save(scoped),/预览已变化/);assert(!f.storage.files.has(scoped.path));
+ notes='科研/笔记';assert.equal((await custom.save(scoped)).path,scoped.path);assert.equal((await custom.save(scoped)).reused,true);
+ assert(f.storage.dirs.has('科研'));assert(f.storage.files.has(saved.path));
  await assert.rejects(f.exports.save({...review,text:review.text+'tampered'}),/预览已变化/);await assert.rejects(f.exports.save({...review,path:'wiki/sources/invalid.md'}),/预览已变化/);
  f.storage.files.set(review.path,Buffer.from('用户手动修改'));await assert.rejects(f.exports.save(review),/被编辑/);const copy=await f.exports.save(review,true);assert.notEqual(copy.path,review.path);assert.equal(f.storage.files.get(review.path).toString(),'用户手动修改');assert.equal(f.storage.files.get(copy.path).toString(),review.text);
  await mark('question');await assert.rejects(f.exports.save(review,true),/已变化/);

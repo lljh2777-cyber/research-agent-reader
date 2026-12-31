@@ -2,7 +2,8 @@ import { TFile, type App } from "obsidian";
 import { objectDigest } from "../papers/identity";
 import { excerptRevision } from "../annotations/excerpt";
 import { readingPathCode } from "../reading/export";
-import { ANSWER_EXCERPT_ROOT, validAnswerExcerptPath } from "./answer-excerpt-path";
+import { assertNoteDirectory, folderChain, noteDirectory } from "../runtime/library-directories";
+import { answerExcerptRoot, validAnswerExcerptPath } from "./answer-excerpt-path";
 import { validateAnswerSnapshot, type AnswerSnapshot, type AnswerRef } from "./answer-snapshot";
 
 export interface AnswerHumanVersion { kind: "baseline" | "edit" | "restore"; text: string; updated: string; restoredFrom?: number; }
@@ -19,7 +20,7 @@ export type AnswerReader = (ref: AnswerRef, signal?: AbortSignal) => Promise<Ans
 export interface AnswerExcerptSourceStatus { state: "matched" | "changed" | "unavailable"; message: string; digest?: string; }
 const MAX_FILE = 2 * 1024 * 1024, MARKER = /<!-- rar-answer-excerpt (\{[^\r\n]*\}) -->/g;
 const fileHash = (text: string): string => excerptRevision(text).digest;
-const pathFor = (id: string): string => `${ANSWER_EXCERPT_ROOT}/${id}.md`;
+const pathFor = (id: string, root: string): string => `${answerExcerptRoot(root)}/${id}.md`;
 const identity = (answer: AnswerSnapshot, start: number, end: number): string => "answer-" + objectDigest({ answer: answer.digest, start, end }).slice(0, 48);
 const fence = (text: string): string => { let width = 3; for (const match of text.matchAll(/`+/g)) width = Math.max(width, match[0].length + 1); const ticks = "`".repeat(width); return ticks + "text\n" + text + "\n" + ticks; };
 export const answerExcerptText = (record: AnswerExcerpt): string => record.answer.content.slice(record.start, record.end);
@@ -53,10 +54,11 @@ export function renderAnswerExcerpt(record: AnswerExcerpt): string {
 		"<!-- rar-answer-excerpt " + JSON.stringify(record).replace(/</g, "\\u003c").replace(/>/g, "\\u003e") + " -->", ""].join("\n");
 }
 export function readAnswerExcerpt(text: string, path: string): AnswerExcerptFile {
-	if (!validAnswerExcerptPath(path) || Buffer.byteLength(text) > MAX_FILE) throw new Error("学习摘录路径无效或超过读取上限");
+	const root = path.slice(0, path.lastIndexOf("/qa/answer-excerpts/"));
+	if (!root || !validAnswerExcerptPath(path, root) || Buffer.byteLength(text) > MAX_FILE) throw new Error("学习摘录路径无效或超过读取上限");
 	const matches = [...text.matchAll(MARKER)]; if (matches.length !== 1) throw new Error("学习摘录凭据缺失或重复，请直接打开文档检查");
 	const r: AnswerExcerpt = JSON.parse(matches[0][1]), expected = prepareAnswerExcerpt(r.answer, r.start, r.end, r.note, r.created);
-	if (![1, 2, 3].includes(r.version) || r.id !== expected.id || path !== pathFor(r.id) || !validDate(r.updated) || r.updated < r.created) throw new Error("学习摘录内容或凭据被修改，请直接打开文档核对；未覆盖用户内容");
+	if (![1, 2, 3].includes(r.version) || r.id !== expected.id || path !== pathFor(r.id, root) || !validDate(r.updated) || r.updated < r.created) throw new Error("学习摘录内容或凭据被修改，请直接打开文档核对；未覆盖用户内容");
 	if (r.version === 1 ? r.humanRevision !== undefined || r.organization !== undefined
 		: !r.organization || !["pending", "completed"].includes(r.organization.state) || !validDate(r.organization.updated) || r.organization.updated < r.created || r.organization.updated > r.updated
 			|| r.humanRevision !== null && (!r.humanRevision || typeof r.humanRevision.text !== "string" || !r.humanRevision.text.trim() || r.humanRevision.text.length > 20000 || !validDate(r.humanRevision.updated) || r.humanRevision.updated < r.created || r.humanRevision.updated > r.updated)) throw new Error("人工修订或整理状态凭据无效，未修改文件");
@@ -88,7 +90,7 @@ export class AnswerExcerptService {
 	private queue: Promise<unknown> = Promise.resolve();
 	constructor(private readonly app: App, private readonly answer: AnswerReader) {}
 	async load(path: string, signal?: AbortSignal): Promise<AnswerExcerptFile> {
-		signal?.throwIfAborted(); if (!validAnswerExcerptPath(path)) throw new Error("学习摘录路径无效");
+		signal?.throwIfAborted(); if (!validAnswerExcerptPath(path, noteDirectory(this.app))) throw new Error("学习摘录路径无效");
 		const file = this.app.vault.getAbstractFileByPath(path);
 		if (!(file instanceof TFile) || file.stat.size > MAX_FILE) throw new Error("学习摘录缺失或超过读取上限");
 		const text = await this.app.vault.read(file); signal?.throwIfAborted();
@@ -96,7 +98,8 @@ export class AnswerExcerptService {
 		return readAnswerExcerpt(text, path);
 	}
 	async list(signal?: AbortSignal): Promise<AnswerExcerptList> {
-		const result: AnswerExcerptList = { entries: [], issues: [] }, files = this.app.vault.getMarkdownFiles().filter(f => f.path.startsWith(ANSWER_EXCERPT_ROOT + "/")).sort((a, b) => a.path.localeCompare(b.path));
+		const roots = [answerExcerptRoot(noteDirectory(this.app)), answerExcerptRoot()];
+		const result: AnswerExcerptList = { entries: [], issues: [] }, files = this.app.vault.getMarkdownFiles().filter(f => roots.some(root => f.path.startsWith(root + "/"))).sort((a, b) => a.path.localeCompare(b.path));
 		if (files.length > 500) result.issues.push("学习摘录超过 500 份，本次仅读取前 500 份。"); let bytes = 0;
 		for (const file of files.slice(0, 500)) {
 			signal?.throwIfAborted(); bytes += file.stat.size; if (bytes > 32 * 1024 * 1024) { result.issues.push("学习摘录达到 32 MiB 读取上限，保留未显示文档。"); break; }
@@ -117,16 +120,16 @@ export class AnswerExcerptService {
 		} catch (error) { signal?.throwIfAborted(); return { state: "unavailable", message: "回答暂时无法核对：" + String(error) }; }
 	}
 	save(input: AnswerExcerpt, signal?: AbortSignal): Promise<{ file: AnswerExcerptFile; reused: boolean; warning?: string }> {
-		const record = structuredClone(input), path = pathFor(record.id), text = renderAnswerExcerpt(record); readAnswerExcerpt(text, path);
+		const root = noteDirectory(this.app), record = structuredClone(input), path = pathFor(record.id, root), text = renderAnswerExcerpt(record); readAnswerExcerpt(text, path);
 		return this.serial(async () => {
-			signal?.throwIfAborted(); await this.verify(record.answer, signal);
+			signal?.throwIfAborted(); await this.verify(record.answer, signal); assertNoteDirectory(this.app, root);
 			const existing = this.app.vault.getAbstractFileByPath(path);
 			if (existing) { const file = await this.load(path, signal); return { file, reused: true }; }
-			for (const directory of ["wiki", "wiki/qa", ANSWER_EXCERPT_ROOT]) {
-				signal?.throwIfAborted(); if (this.app.vault.getAbstractFileByPath(directory)) continue;
+			for (const directory of folderChain(answerExcerptRoot(root))) {
+				signal?.throwIfAborted(); assertNoteDirectory(this.app, root); if (this.app.vault.getAbstractFileByPath(directory)) continue;
 				try { await this.app.vault.createFolder(directory); } catch (error) { if (!this.app.vault.getAbstractFileByPath(directory)) throw error; }
 			}
-			await this.verify(record.answer, signal); signal?.throwIfAborted();
+			await this.verify(record.answer, signal); signal?.throwIfAborted(); assertNoteDirectory(this.app, root);
 			let reused = false;
 			try { await this.app.vault.create(path, text); }
 			catch (error) {
@@ -170,10 +173,13 @@ export class AnswerExcerptService {
 	}
 	private mutate(input: AnswerExcerptFile, edit: (record: AnswerExcerpt, now: string) => AnswerExcerpt, signal?: AbortSignal): Promise<AnswerExcerptFile> {
 		const expected = structuredClone(input);
+		const root = noteDirectory(this.app);
+		if (!expected.path.startsWith(answerExcerptRoot(root) + "/")) return Promise.reject(new Error("旧目录中的学习摘录仅可查看，请切换回原目录后编辑"));
 		return this.serial(async () => {
 			await this.load(expected.path, signal); const file = this.app.vault.getAbstractFileByPath(expected.path); if (!(file instanceof TFile)) throw new Error("学习摘录缺失");
 			let intended: string | undefined;
 			try { await this.app.vault.process(file, text => {
+				assertNoteDirectory(this.app, root);
 				signal?.throwIfAborted(); if (file.path !== expected.path || this.app.vault.getAbstractFileByPath(expected.path) !== file || fileHash(text) !== expected.digest) throw new Error("学习摘录已被其他窗口修改，请重新读取；草稿仍保留");
 				const latest = readAnswerExcerpt(text, expected.path), next = edit(latest.record, new Date(Math.max(Date.now(), Date.parse(latest.record.updated))).toISOString());
 				const candidate = renderAnswerExcerpt(next); readAnswerExcerpt(candidate, expected.path); intended = candidate; return intended;

@@ -1,11 +1,15 @@
-import { contentHash } from "../retrieval/chunks";
+import { contentHash, knowledgeCategory } from "../retrieval/chunks";
 import { validateModelNoteBodyMarkdown } from "../security/safe-markdown";
 import type { CurationContext, CurationParagraph, CurationSuggestion, SuggestionKind } from "./types";
 import { validateExcerptSuggestion } from "./excerpt";
 import { validateAnswerExcerptSuggestion } from "./answer-excerpt";
 
-export const CURATION_TARGETS = ["sources", "concepts", "methods", "synthesis"].map(folder => "wiki/" + folder + "/");
-export const curationTarget = (file: string): boolean => CURATION_TARGETS.some(prefix => file.startsWith(prefix)) && file.endsWith(".md") && !/[\\[\]|#%<>:\r\n]/.test(file) && !file.split("/").some(part => !part || part.startsWith("."));
+const CURATION_TARGETS = ["sources", "concepts", "methods", "synthesis"];
+export function curationTarget(file: string, root = "wiki"): boolean {
+	if (typeof file !== "string" || typeof root !== "string" || !file.startsWith(root + "/") || /[\\[\]|#%<>:\r\n]/.test(file)) return false;
+	const category = knowledgeCategory(file, root);
+	return !!category && CURATION_TARGETS.includes(category);
+}
 export const estimatedTokens = (text: string): number => Math.ceil(Buffer.byteLength(text, "utf8") / 3);
 export function protectedPrefix(text: string): string { const front = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(text)?.[0] || ""; return front; }
 /** Stable paragraph offsets into the exact file; metadata/headings/fenced blocks cannot be edited. */

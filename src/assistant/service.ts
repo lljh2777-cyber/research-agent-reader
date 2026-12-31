@@ -76,7 +76,7 @@ export class ReadingAssistantService {
 			if (action.execution && (action.execution.state === "running" || action.execution.nodeId || action.execution.reviewId || action.execution.path)) throw new Error("此操作已关联执行记录，请查看结果或从原功能重试");
 			const session = this.deps.workspace.repository.get(run.sessionId);
 			if (session.demo || action.nodeIds.some(id => !session.nodes.some(n => n.id === id && n.status === "done")) || assistantContextHash(session, action.nodeIds, action.scope) !== action.contextHash) throw new Error("阅读内容已变化，请重新准备操作");
-			if (action.kind === "curation" && (!curationTarget(action.target) || action.scope !== "node" || action.nodeIds.some(id => session.nodes.find(n => n.id === id)?.branchId !== session.nodes.find(n => n.id === action.nodeIds[0])?.branchId))) throw new Error("整理目标或范围无效");
+			if (action.kind === "curation" && (!curationTarget(action.target, this.deps.noteRoot?.()) || action.scope !== "node" || action.nodeIds.some(id => session.nodes.find(n => n.id === id)?.branchId !== session.nodes.find(n => n.id === action.nodeIds[0])?.branchId))) throw new Error("整理目标或范围无效");
 			if (action.kind !== "curation" && action.target) throw new Error("操作范围无效");
 			if (action.kind === "advance" && (action.state === "opened" || action.scope !== "node" || session.completed || action.nodeIds.length !== 1 || action.nodeIds[0] !== session.mainIds[session.mainIds.length - 1])) throw new Error("此主线操作已交接或已经过期，请前往阅读界面查看或重试");
 			await new AssistantTools(this.deps, session, run, new AbortController().signal).verify();

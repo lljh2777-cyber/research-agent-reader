@@ -174,7 +174,7 @@ export class QueryWikiView extends ItemView {
 	}
 
 	getDisplayText(): string {
-		return "知识库对话";
+		return "旧版查询侧边栏";
 	}
 
 	getIcon(): string {
@@ -387,11 +387,11 @@ export class QueryWikiView extends ItemView {
 		const header = parent.createEl("header", { cls: "query-wiki-header" });
 		const title = header.createDiv({ cls: "query-wiki-title" });
 		title.createEl("p", { cls: "query-wiki-kicker", text: "VAULT EVIDENCE" });
-		title.createEl("h1", { text: "知识库对话" });
+		title.createEl("h1", { text: "旧版知识库问答" });
 		const tools = header.createDiv({ cls: "query-wiki-header-tools" });
 		const sessions = tools.createEl("select", {
 			cls: "query-wiki-session-select",
-			attr: { "aria-label": "选择查询会话", title: "查询历史" },
+			attr: { "aria-label": "选择旧版问答会话", title: "旧版问答历史" },
 		});
 		this.plugin.getQuerySessions().forEach((item) => {
 			sessions.createEl("option", {
@@ -415,14 +415,13 @@ export class QueryWikiView extends ItemView {
 		const clear = this.createIconButton(
 			tools,
 			"trash-2",
-			canDeleteSession ? "删除当前对话" : "清空当前对话",
+			canDeleteSession ? "删除当前旧版问答会话" : "清空当前旧版问答会话",
 		);
 		clear.disabled = Boolean(this.activeRunId)
 			|| (!canDeleteSession && session.messages.length === 0);
 		clear.addEventListener("click", () => {
-			const confirmation = canDeleteSession
-				? "删除当前查询会话？此操作不会删除任何知识库笔记。"
-				: "清空当前查询会话？此操作不会删除任何知识库笔记。";
+			if (this.session.id !== session.id) { void this.render(); return; }
+			const confirmation = `${canDeleteSession ? "删除" : "清空"}旧版问答会话“${session.title}”（${session.messages.length} 条消息）及对应的完整回答文件？不影响主题学习和已导出的笔记。`;
 			if (!window.confirm(confirmation)) return;
 			this.pendingImages = [];
 			this.queryDrafts.delete(session.id);

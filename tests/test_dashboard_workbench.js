@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { loadReading } = require("./reading-test-helpers");
-const { DashboardDataService } = loadReading("services/dashboard-data.ts", { obsidian: { normalizePath: p => p.replace(/\\/g, "/") } });
+const directories = loadReading("runtime/library-directories.ts");
+const { DashboardDataService } = loadReading("services/dashboard-data.ts", { "../runtime/library-directories": directories, obsidian: { normalizePath: p => p.replace(/\\/g, "/") } });
 const { dashboardPaperDepth, dashboardTaskTitle } = loadReading("services/dashboard-presentation.ts");
 const { DashboardView } = loadReading("views/dashboard.ts", {
 	obsidian: { ItemView: class {}, Modal: class {} },
@@ -31,7 +32,7 @@ const record = (frontmatter = {}, extra = {}) => ({ frontmatter, tags: [], path:
 	assert.equal(readingDuration(310_000), "5 分钟"); assert.equal(readingDuration(10_000), "不足 1 分钟");
 	const settings = { clipperProgress: {}, paperReadingPlaces: {} };
 	const opened = [];
-	const view = new DashboardView({}, { settings, openClippedPaper: async key => opened.push(key), openSavedPaperFile: async path => opened.push(path) });
+	const view = new DashboardView({}, { settings, openClippedPaper: async key => opened.push(key), openSavedPaperFile: async path => opened.push(path), openLearningRecord: async (id, node) => opened.push([id, node]) });
 	view.app = { vault: { getFileByPath: path => path === "Article.pdf" ? { basename: "Article" } : null }, metadataCache: { getFileCache: () => ({}) } };
 	view.resume = {};
 	view.resumeTitle = { setText(title) { this.title = title; } };
@@ -48,6 +49,16 @@ const record = (frontmatter = {}, extra = {}) => ({ frontmatter, tags: [], path:
 	view.refreshResume(); assert.equal(view.resumeTitle.title, "Article"); view.resume.onclick();
 	assert.equal(view.resumePosition.text, "PDF · 第 7 页");
 	assert.deepEqual(opened, ["key", "Article.pdf"]);
+	const session = {
+		id: "older-session", title: "Paper", lastOpenedAt: "2026-11-24T12:00:00Z", source: { kind: "article", path: "@paper-clipper/key/paper.md" },
+		nodes: [{ id: "shown", title: "Methods" }, { id: "different", title: "Conclusion" }], ui: { selectedId: "shown" },
+	};
+	view.reading = { repository: { sessions: new Map([[session.id, session], ["other", { ...session, id: "other", lastOpenedAt: "2026-11-23T12:00:00Z" }]]) } };
+	view.refreshResume();
+	assert.equal(view.resumePosition.text, "论文带读 · Methods");
+	session.ui.selectedId = "different";
+	await Promise.resolve(); view.resume.onclick();
+	assert.deepEqual(opened.at(-1), ["older-session", "shown"], "the visible card owns the exact session and turn");
 	assert.equal(ACTIONS.find(a => a.id === "pdf-xray").label, "文献深读");
 	assert.deepEqual(ACTIONS.map(a => a.id), ["fulltext-acquisition", "paper-ingest", "pdf-xray", "code-analysis", "vault-retrieval", "annotation-explain", "vault-lint", "vault-lint-fix", "okf-export"]);
 	const service = new DashboardDataService({}, { getTaskRuns: () => [] });
@@ -78,5 +89,16 @@ const record = (frontmatter = {}, extra = {}) => ({ frontmatter, tags: [], path:
 	assert.equal(runs.length, 10); assert.equal(runs[0].runId, "active"); assert.equal(runs[1].runId, "old-failed"); assert.equal(runs[0].agent, "Direct API");
 	assert.equal(runs[0].task, "Original Title"); assert.match(runs[0].detail, /E:\\papers/);
 	assert.deepEqual(await service.computeAgentRuns(new Map()), []);
+	const app = {};
+	directories.setLibraryDirectories(app, { papers: "文献", notes: "笔记" });
+	const custom = new DashboardDataService(app, { getTaskRuns: () => [], getOkfExportStatus: () => ({}) });
+	const oldLog = record({}, { path: "wiki/log.md", text: "## [2026-09-01] maintenance | 旧日志" });
+	const newLog = record({}, { path: "笔记/log.md", text: "## [2026-09-02] maintenance | 当前日志" });
+	const logTitles = async entries => (await custom.computeAgentRuns(new Map(entries.map(entry => [entry.path, entry])))).map(run => run.task);
+	assert.deepEqual(await logTitles([oldLog, newLog]), ["当前日志"]);
+	assert.deepEqual(await logTitles([oldLog]), ["旧日志"]);
+	const readiness = entries => custom.computeOkfReadiness(entries, { broken: [] }, 0, {}).readiness[1].label;
+	assert.match(readiness([newLog, record({}, { path: "笔记/index.md" })]), /就绪/);
+	assert.match(readiness([oldLog, record({}, { path: "wiki/index.md" })]), /就绪/);
 	console.log("DASHBOARD_WORKBENCH_OK: resume latest available paper, depth compatibility, rolling calendar, task titles and complete history");
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -112,6 +112,15 @@ export async function openTopicSource(host: TopicStudyHost, { origin, passage }:
 	else if (path) host.openVaultFile(path);
 }
 
+export function defaultTopicModel(models: TopicModelOption[], saved?: string): TopicModelOption | undefined {
+	return saved ? models.find(m => m.id === saved) : models[0];
+}
+
+export function sameTopicModel(expected: TopicModelOption, actual?: TopicModelOption): boolean {
+	return !!actual && expected.id === actual.id && expected.model === actual.model && expected.targetKey === actual.targetKey
+		&& expected.webMode === actual.webMode && expected.webSearch === actual.webSearch;
+}
+
 /** One in-memory selection per tab. Never substitute a different recipient during a redraw or a send. */
 class TopicModelSelection {
 	private selected?: TopicModelOption;
@@ -122,17 +131,12 @@ class TopicModelSelection {
 	get current(): TopicModelOption | undefined { return this.selected; }
 	get needsChoice(): boolean { return this.hasOptions && this.invalidated; }
 	private active(models: TopicModelOption[]) {
-		const saved = this.host.getTopicDefaultProfileId?.();
-		return saved ? models.find(m => m.id === saved) : models[0];
-	}
-	private matches(expected: TopicModelOption, actual?: TopicModelOption): boolean {
-		return !!actual && expected.id === actual.id && expected.model === actual.model && expected.targetKey === actual.targetKey
-			&& expected.webMode === actual.webMode && expected.webSearch === actual.webSearch;
+		return defaultTopicModel(models, this.host.getTopicDefaultProfileId?.());
 	}
 	show(models: TopicModelOption[]): void {
 		const active = this.active(models);
 		this.hasOptions = models.length > 0;
-		if ((this.hasOptions && !active) || (this.selected && !this.matches(this.selected, active))) this.invalidated = true;
+		if ((this.hasOptions && !active) || (this.selected && !sameTopicModel(this.selected, active))) this.invalidated = true;
 		this.selected = this.invalidated ? undefined : active;
 	}
 	choose(model: TopicModelOption): void {
@@ -142,7 +146,7 @@ class TopicModelSelection {
 	check(expected?: TopicModelOption): void {
 		const models = this.host.getTopicModels?.() ?? [];
 		if (!expected && !models.length) return; // Offline creation only.
-		if (expected && !this.invalidated && this.matches(expected, this.active(models))) return;
+		if (expected && !this.invalidated && sameTopicModel(expected, this.active(models))) return;
 		this.invalidated = true;
 		throw new Error("讲解模型或连接配置已变化，请重新选择讲解模型后再发送。");
 	}

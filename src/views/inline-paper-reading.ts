@@ -186,10 +186,11 @@ export class InlinePaperReading {
 		this.opened = branchId;
 		this.selected = focusId;
 		const s = this.session;
-		if (!s || (s.ui.inlineBranchId === branchId && s.ui.inlineFocusId === focusId)) return;
+		if (!s || (s.ui.inlineBranchId === branchId && s.ui.inlineFocusId === focusId && s.ui.selectedId === focusId)) return;
 		void this.workspace.repository.transact(s.id, draft => {
 			draft.ui.inlineBranchId = branchId;
 			draft.ui.inlineFocusId = focusId;
+			if (draft.nodes.some(node => node.id === focusId)) draft.ui.selectedId = focusId;
 			draft.lastOpenedAt = new Date().toISOString();
 		}).catch(e => new Notice(String(e)));
 	}
@@ -252,6 +253,7 @@ export class InlinePaperReading {
 		else this.reader.focusDiscussion("en",target);
 	}
 	reveal(sessionId:string,nodeId:string):boolean {
+		if (this.signal.aborted || this.reader.stale) return false;
 		const s=this.session;if (!s || s.id!==sessionId) return false;
 		const b = s.branches.find(b=>b.nodeIds.includes(nodeId));
 		const origin = readingAnnotationOrigin(s,nodeId);
@@ -262,6 +264,7 @@ export class InlinePaperReading {
 		this.composer = undefined;
 		this.remember(b?.id || "", nodeId);
 		this.render(true);
+		if (!this.turns.has(nodeId)) return false;
 		const focusTurn = () => {
 			const turn = this.turns.get(nodeId);
 			if (this.inspecting || this.selected !== nodeId || this.reader.stale || !turn?.isConnected) return;

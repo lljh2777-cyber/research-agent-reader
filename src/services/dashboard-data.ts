@@ -3,7 +3,7 @@ import { normalizePath, type App, type TFile } from "obsidian";
 import { ACTIONS } from "../actions";
 import type { PluginHost, VaultRecord } from "../types/contracts";
 import { isExcludedVaultHealthPath, isVaultHealthScopePath } from "./vault-lint";
-import { isArticleAnnotationPath } from "../runtime/library-directories";
+import { isArticleAnnotationPath, noteDirectory } from "../runtime/library-directories";
 import { dashboardPaperDepth, dashboardRunPriority, dashboardTaskTitle } from "./dashboard-presentation";
 
 export interface DashboardVaultChange {
@@ -392,7 +392,7 @@ export class DashboardDataService {
 	}
 
 	async computeAgentRuns(recordByPath: Map<string, VaultRecord>): Promise<AgentRun[]> {
-		const logRecord = recordByPath.get("wiki/log.md");
+		const logRecord = recordByPath.get(noteDirectory(this.app) + "/log.md") ?? recordByPath.get("wiki/log.md");
 		const persistedRuns = this.plugin.getTaskRuns().map((run) => ({
 			agent: run.executionConfig?.backend === "direct-api" ? "Direct API" : run.agent,
 			label: ACTIONS.find(action => action.id === run.actionId)?.label || run.label,
@@ -658,8 +658,9 @@ export class DashboardDataService {
 		const wikiRecords = records.filter((record) => record.path.startsWith("wiki/") && !record.path.endsWith("index.md") && !record.path.endsWith("log.md"));
 		const typedRecords = wikiRecords.filter((record) => Boolean(record.frontmatter.type));
 		const typePercent = wikiRecords.length === 0 ? 100 : Math.round((typedRecords.length / wikiRecords.length) * 100);
-		const hasWikiIndex = records.some((record) => record.path === "wiki/index.md");
-		const hasWikiLog = records.some((record) => record.path === "wiki/log.md");
+		const root = noteDirectory(this.app);
+		const hasWikiIndex = records.some((record) => record.path === root + "/index.md" || record.path === "wiki/index.md");
+		const hasWikiLog = records.some((record) => record.path === root + "/log.md" || record.path === "wiki/log.md");
 		const hasWikilinks = linkReport.total > 0;
 		const exportStatus = this.plugin.getOkfExportStatus();
 		const latest = exportStatus.latest;

@@ -1,3 +1,4 @@
+import { noteDirectory } from "../runtime/library-directories";
 import { App, Modal } from "obsidian";
 import type AgentDashboardPlugin from "../plugin";
 import { ExcerptLibraryService, type ExcerptRef, type ExcerptSnapshot } from "../annotations/excerpt-library";
@@ -67,7 +68,7 @@ export class ExcerptCurationModal extends Modal {
 			const filter = this.choices.createEl("input", { type: "search", attr: { "aria-label": "搜索目标笔记", placeholder: "按完整路径搜索笔记" } });
 			this.target = this.choices.createEl("select", { attr: { "aria-label": "摘录目标笔记" } });
 			const targets = () => { const selected = this.target.value; this.target.empty(); this.target.createEl("option", { value: "", text: "选择已有笔记" });
-				for (const file of this.app.vault.getMarkdownFiles().filter(f => curationTarget(f.path) && (f.path === selected || f.path.toLowerCase().includes(filter.value.toLowerCase()))).sort((a, b) => a.path.localeCompare(b.path))) this.target.createEl("option", { value: file.path, text: file.path }); this.target.value = selected; };
+				for (const file of this.app.vault.getMarkdownFiles().filter(f => curationTarget(f.path, noteDirectory(this.app)) && (f.path === selected || f.path.toLowerCase().includes(filter.value.toLowerCase()))).sort((a, b) => a.path.localeCompare(b.path))) this.target.createEl("option", { value: file.path, text: file.path }); this.target.value = selected; };
 			targets(); filter.oninput = targets;
 			this.paragraph = this.choices.createEl("select", { attr: { "aria-label": "摘录插入位置" } }); this.paragraph.createEl("option", { value: "", text: "先选择目标笔记" });
 			this.paragraphText = this.choices.createEl("pre", { cls: "curation-text" });

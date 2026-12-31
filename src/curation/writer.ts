@@ -1,3 +1,4 @@
+import { assertNoteDirectory } from "../runtime/library-directories";
 import { randomUUID } from "node:crypto";
 import { contentHash } from "../retrieval/chunks";
 import { readingPathCode } from "../reading/export";
@@ -40,7 +41,7 @@ export function curationNoteText(review: CurationReview, selectedIds: string[]):
 		const render = (suggestion: CurationSuggestion): string => {
 			const citations = suggestion.citations.map(citation => {
 				const evidence = context.evidence.find(e => e.id === citation.id)!;
-				const location = evidence.kind === "vault" && curationTarget(evidence.path) ? link(evidence.path) : readingPathCode(evidence.path);
+				const location = evidence.kind === "vault" && (curationTarget(evidence.path, context.target.noteRoot) || curationTarget(evidence.path)) ? link(evidence.path) : readingPathCode(evidence.path);
 				const structured = evidence.structured ? "，" + readingPathCode(`JATS ${context.source.structured!.manifest.sourceVersionId}；块 ${evidence.structured.blockId}；XML ${evidence.structured.xmlPath}`) : "";
 				return location + structured + (evidence.page ? "，第 " + evidence.page + " 页" : "") + (evidence.start !== undefined ? "，字符 " + evidence.start + "–" + evidence.end : "") + "：“" + citation.quote.replace(/[\r\n]+/g, " ").replace(/[<>\[\]`]/g, "") + "”";
 			});
@@ -56,10 +57,10 @@ export function curationNoteText(review: CurationReview, selectedIds: string[]):
 export function validateCurationRevision(revision: CurationRevision, reviews: ReadonlyMap<string, CurationReview>, revisions: ReadonlyMap<string, CurationRevision>): CurationReview {
 	if (revision.version !== 1 || !/^c-[a-f0-9-]{36}$/.test(revision.id) || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(revision.created) || !Array.isArray(revision.suggestionIds)) throw new Error("修订标识无效");
 	const review = reviews.get(revision.reviewId); if (!review || !Array.isArray(revision.writes) || revision.writes.length < 2 || revision.writes.length > 3) throw new Error("修订记录无法校验");
-	const targetPath = review.context.target.path; const indexPath = indices[targetPath.split("/")[1] as keyof typeof indices];
-	if (!curationTarget(targetPath) || revision.writes.filter(w => w.role === "target").length !== 1 || revision.writes.filter(w => w.role === "log").length !== 1 || new Set(revision.writes.map(w => w.path)).size !== revision.writes.length) throw new Error("修订目标无效");
+	const root = review.context.target.noteRoot ?? "wiki", targetPath = review.context.target.path; const indexPath = indices[targetPath.slice(root.length + 1).split("/")[0] as keyof typeof indices];
+	if (!curationTarget(targetPath, root) || revision.writes.filter(w => w.role === "target").length !== 1 || revision.writes.filter(w => w.role === "log").length !== 1 || new Set(revision.writes.map(w => w.path)).size !== revision.writes.length) throw new Error("修订目标无效");
 	for (const write of revision.writes) {
-		if (write.role === "target" ? write.path !== targetPath : write.role === "index" ? write.path !== indexPath : write.role === "log" ? write.path !== "wiki/log.md" : true) throw new Error("修订路径越界");
+		if (write.role === "target" ? write.path !== targetPath : write.role === "index" ? write.path !== indexPath : write.role === "log" ? write.path !== root + "/log.md" : true) throw new Error("修订路径越界");
 		if (typeof write.after !== "string" || write.after.length > 1000000 || contentHash(write.after) !== write.afterHash || (write.before === null ? write.beforeHash !== null : typeof write.before !== "string" || contentHash(write.before) !== write.beforeHash)) throw new Error("修订内容指纹错误");
 		if (write.role !== "log" && write.before === null) throw new Error("本版仅修改已有正式笔记和索引");
 	}
@@ -86,11 +87,12 @@ export class CurationWriter {
 		if ([...this.service.revisions.values()].some(r => r.reviewId === reviewId && r.suggestionIds.some(id => selectedIds.includes(id)))) throw new Error("这些建议已有修订记录，请从记录查看或恢复，避免重复应用");
 		await this.service.verify(review.context, review.context.target.hash, signal);
 		const target = review.context.target; const after = curationNoteText(review, selectedIds); const writes = [this.write(target.path, target.text, after, "target")];
-		const indexPath = indices[target.path.split("/")[1] as keyof typeof indices]; const indexText = await this.read(indexPath);
+		const root = target.noteRoot ?? "wiki"; assertNoteDirectory(this.service.app, root);
+		const indexPath = indices[target.path.slice(root.length + 1).split("/")[0] as keyof typeof indices]; const indexText = await this.read(indexPath);
 		const stem = target.path.slice(0, -3); const basename = stem.split("/").slice(-1)[0];
 		if (indexText !== null && !["[[" + stem + "]]", "[[" + stem + "|", "[[" + stem + "#", "[[" + basename + "]]", "[[" + basename + "|"] .some(value => indexText.includes(value))) writes.push(this.write(indexPath, indexText, indexText.trimEnd() + "\n\n- " + link(target.path) + "\n", "index"));
-		const log = await this.read("wiki/log.md"); const line = revisionLog({ id: revisionId, created, suggestionIds: selectedIds }, review, writes.some(w => w.role === "index"));
-		writes.push(this.write("wiki/log.md", log, (log || "# 知识库维护日志\n") + line, "log"));
+		const log = await this.read(root + "/log.md"); const line = revisionLog({ id: revisionId, created, suggestionIds: selectedIds }, review, writes.some(w => w.role === "index"));
+		writes.push(this.write(root + "/log.md", log, (log || "# 知识库维护日志\n") + line, "log"));
 		signal?.throwIfAborted(); return { version: 1, id: revisionId, reviewId, suggestionIds: [...selectedIds], created, updated: created, state: "prepared", writes, error: "" };
 	}
 	apply(preview: CurationRevision, signal?: AbortSignal): Promise<CurationRevision> {
@@ -103,7 +105,11 @@ export class CurationWriter {
 		});
 	}
 	resume(id: string): Promise<CurationRevision> { return this.service.serial(async () => { await this.service.ready(); const revision = this.service.revisions.get(id); if (!revision) throw new Error("修订记录不存在"); return revision.state === "applied" ? this.finish(revision) : this.execute(revision); }); }
-	private validate(revision: CurationRevision): CurationReview { return validateCurationRevision(revision, this.service.reviews, this.service.revisions); }
+	private validate(revision: CurationRevision): CurationReview {
+		const review = validateCurationRevision(revision, this.service.reviews, this.service.revisions);
+		assertNoteDirectory(this.service.app, review.context.target.noteRoot);
+		return review;
+	}
 	private async finish(revision: CurationRevision): Promise<CurationRevision> {
 		const review = this.validate(revision);
 		if (!revision.undoOf && revision.suggestionIds.some(id => review.suggestions.find(s => s.id === id)?.decision !== "applied")) {
@@ -134,9 +140,16 @@ export class CurationWriter {
 					if (!currentHash || ![target.beforeHash, target.afterHash].includes(currentHash)) throw new Error("目标笔记已有后续编辑，停止剩余写入");
 					await this.service.verify(review.context, currentHash);
 				}
+				assertNoteDirectory(this.service.app, review.context.target.noteRoot);
 				const file = this.service.app.vault.getFileByPath(write.path);
 				if (!file) { if (write.before !== null) throw new Error("待更新文件缺失"); await this.service.app.vault.create(write.path, write.after); }
-				else await this.service.app.vault.process(file, text => { signal?.throwIfAborted(); if ((review.context.excerpt || review.context.answerExcerpt) && (file.path !== write.path || this.service.app.vault.getFileByPath(write.path) !== file)) throw new Error("写入前文件移动或替换：" + write.path); const hash = contentHash(text); if (hash === write.afterHash) return text; if (hash !== write.beforeHash) throw new Error("写入前文件已变化：" + write.path); return write.after; });
+				else await this.service.app.vault.process(file, text => {
+					signal?.throwIfAborted(); assertNoteDirectory(this.service.app, review.context.target.noteRoot);
+					if (file.path !== write.path || ((review.context.excerpt || review.context.answerExcerpt) && this.service.app.vault.getFileByPath(write.path) !== file)) throw new Error("写入前文件移动或替换：" + write.path);
+					const hash = contentHash(text); if (hash === write.afterHash) return text;
+					if (hash !== write.beforeHash) throw new Error("写入前文件已变化：" + write.path);
+					return write.after;
+				});
 			}
 			if (!revision.undoOf && review.context.source.kind === "structured") await this.service.verify(review.context, target.afterHash);
 			if (!revision.undoOf && (review.context.excerpt || review.context.answerExcerpt)) await this.service.verify(review.context, target.afterHash, signal);
@@ -151,9 +164,10 @@ export class CurationWriter {
 		await this.service.ready(); const original = this.service.revisions.get(id); if (!original || original.state !== "applied" || original.undoOf) throw new Error("请选择已完成的原修订");
 		if ([...this.service.revisions.values()].some(r => r.undoOf === id)) throw new Error("已有撤销记录，请查看或恢复该记录");
 		const target = original.writes.find(w => w.role === "target")!; if (await this.read(target.path) !== target.after) throw new Error("笔记已有后续编辑，请先在差异中核对，不能直接覆盖");
-		const revisionId = "c-" + randomUUID(); const created = new Date().toISOString(); const log = await this.read("wiki/log.md");
+		const root = this.validate(original).context.target.noteRoot ?? "wiki";
+		const revisionId = "c-" + randomUUID(); const created = new Date().toISOString(); const log = await this.read(root + "/log.md");
 		return { version: 1, id: revisionId, reviewId: original.reviewId, suggestionIds: [], created, updated: created, state: "prepared", error: "", undoOf: id,
-			writes: [this.write(target.path, target.after, target.before!, "target"), this.write("wiki/log.md", log, (log || "# 知识库维护日志\n") + revisionLog({ id: revisionId, created, undoOf: id, suggestionIds: [] }, this.service.reviews.get(original.reviewId)!, false), "log")] };
+			writes: [this.write(target.path, target.after, target.before!, "target"), this.write(root + "/log.md", log, (log || "# 知识库维护日志\n") + revisionLog({ id: revisionId, created, undoOf: id, suggestionIds: [] }, this.service.reviews.get(original.reviewId)!, false), "log")] };
 	}
 	applyUndo(preview: CurationRevision): Promise<CurationRevision> {
 		return this.service.serial(async () => {

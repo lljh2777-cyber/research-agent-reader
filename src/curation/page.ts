@@ -19,7 +19,7 @@ export interface PageFiles {
 	list(): Promise<string[]>;
 	directory(path: string): Promise<boolean>;
 	mkdir(path: string): Promise<void>;
-	write(write: PageWrite, signal?: AbortSignal): Promise<void>;
+	write(write: PageWrite, signal?: AbortSignal, root?: string): Promise<void>;
 }
 const sameTitle = (s: string): string => s.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
 const link = (path: string): string => "[[" + path.slice(0, -3) + "]]";
@@ -103,7 +103,7 @@ export class KnowledgePages {
 	private async preflight(p: PagePlan, recovery: boolean, signal?: AbortSignal, checkDuplicates = false): Promise<void> {
 		await this.verifyDraft(p.draft, !recovery, signal); if (checkDuplicates) await this.duplicates(p.draft.draft, p.path, recovery, signal);
 		const root = pageRoot(p.path);
-		if (root !== this.noteRoot && !(recovery && root === "wiki")) throw new Error("笔记目录已变化，请核对建页预览与当前配置");
+		if (root !== this.noteRoot) throw new Error("笔记目录已变化，请核对建页预览与当前配置");
 		for (const dir of [root, pageFolders(root)[p.draft.draft.kind]]) if (!await this.files.directory(dir) && !p.directories.includes(dir)) throw new Error("预览后的目录已缺失：" + dir);
 		for (const w of p.writes) { signal?.throwIfAborted(); const text = await this.files.read(w.path); if (text !== w.before && !(recovery && text === w.after)) throw new Error("预览后文件已变化，停止写入：" + w.path); }
 	}
@@ -117,10 +117,11 @@ export class KnowledgePages {
 			await this.preflight(p, !!prior, signal, true); signal?.throwIfAborted();
 			if (!prior) { await this.io.mkdir(ROOT); signal?.throwIfAborted(); await this.exactCreate(`${ROOT}/${p.draft.draft.id}.json`, Buffer.from(JSON.stringify(p))); }
 			await this.preflight(p, true, signal);
-			for (const dir of p.directories) { signal?.throwIfAborted(); await this.files.mkdir(dir); }
+			const root = pageRoot(p.path);
+			for (const dir of p.directories) { signal?.throwIfAborted(); if (root !== this.noteRoot) throw new Error("笔记目录已变化，请核对建页预览与当前配置"); await this.files.mkdir(dir); }
 			for (const w of p.writes) {
 				// Check all approved files between writes, protecting later edits during partial recovery.
-				await this.preflight(p, true, signal, w.role === "page"); signal?.throwIfAborted(); await this.files.write(w, signal);
+				await this.preflight(p, true, signal, w.role === "page"); signal?.throwIfAborted(); await this.files.write(w, signal, root);
 			}
 			for (const w of p.writes) if (await this.files.read(w.path) !== w.after) throw new Error("保存后文件已变化，原文件保留：" + w.path);
 			signal?.throwIfAborted(); await this.exactCreate(`${ROOT}/${p.draft.draft.id}.complete`, Buffer.from(objectDigest(p)));

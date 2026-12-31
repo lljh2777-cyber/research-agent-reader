@@ -6,7 +6,8 @@ import type { ReadingSession } from "./types";
 import { codeFence } from "../code-reading/quote";
 import { readingCitations } from "./presentation";
 import { validReadingQuote } from "./session";
-import { noteDirectory } from "../runtime/library-directories";
+import { assertNoteDirectory, folderChain, noteDirectory } from "../runtime/library-directories";
+import { isReadingQaPath } from "../learning/record-source";
 
 export function safeReadingMarkdown(text: string, evidenceIds: string[] = []): string {
 	// Adjacent evidence markers otherwise look like Markdown reference links.
@@ -26,7 +27,7 @@ export function readingPathCode(value: string): string {
 export type ReadingExportScope = "node" | "branch" | "session";
 export interface ReadingExportOptions { related?: string[]; noteRoot?: string; revisionOf?: string; created?: string; }
 export interface ReadingExportRecord { path: string; hash: string; text: string; created: string; }
-export interface ReadingExportReview { key: string; hash: string; text: string; history: ReadingExportRecord[]; duplicate?: ReadingExportRecord; revisionOf?: string; }
+export interface ReadingExportReview { noteRoot: string; key: string; hash: string; text: string; history: ReadingExportRecord[]; duplicate?: ReadingExportRecord; revisionOf?: string; }
 export const safeRelatedPath = (path: string, noteRoot?: string): boolean => inKnowledgeScope(path, noteRoot) && !/[\\[\]|#%<>:\r\n]/.test(path) && !path.split("/").some(part => !part);
 export function readingNodeContentHash(node: ReadingSession["nodes"][number]): string { return contentHash(JSON.stringify([node.title, node.question, node.content, validReadingQuote(node), node.evidence, ...(node.acceptedCorrectionId || node.correction ? [node.acceptedCorrectionId, node.correction] : []), ...(node.web ? [node.web] : []), ...(node.codeQuote ? [node.codeQuote] : [])])); }
 const relatedPaths = (options: ReadingExportOptions): string[] => [...new Set((options.related || []).filter(file => safeRelatedPath(file, options.noteRoot)))].sort();
@@ -92,7 +93,7 @@ export function readingExportHash(session: ReadingSession, scope: ReadingExportS
 	return contentHash(session.source.fingerprint + "\n" + exportBody(session, scope, nodeId, options));
 }
 export function readingExportContent(session: ReadingSession, scope: ReadingExportScope, nodeId: string, options: ReadingExportOptions = {}): string {
-	const revision = options.revisionOf && /^wiki\/qa\/[^\r\n\[\]|#<>]+\.md$/.test(options.revisionOf) && !options.revisionOf.includes("..") ? options.revisionOf : "";
+	const revision = options.revisionOf && !options.revisionOf.includes("..") && isReadingQaPath(options.revisionOf, options.noteRoot) ? options.revisionOf : "";
 	return ["---", "title: " + JSON.stringify(session.title + " · 学习记录"), "type: qa", "tags: [qa, reading]", "created: " + (options.created || new Date().toISOString()), "reading_session: " + JSON.stringify(session.id),
 		"reading_export_key: " + readingExportKey(session, scope, nodeId), "reading_content_hash: " + readingExportHash(session, scope, nodeId, options), "reading_source_fingerprint: " + JSON.stringify(session.source.fingerprint),
 		"reading_nodes: " + JSON.stringify(readingExportNodes(session, scope, nodeId).map(node => ({ id: node.id, parent: node.parentId, branch: node.branchId, hash: readingNodeContentHash(node) }))),
@@ -103,7 +104,7 @@ export function readingExportContent(session: ReadingSession, scope: ReadingExpo
 /** Read generated QA metadata directly: the metadata cache can lag a just-created export. */
 export async function readingExportHistory(app: App, key: string): Promise<ReadingExportRecord[]> {
 	const records: ReadingExportRecord[] = [];
-	for (const file of app.vault.getMarkdownFiles().filter(file => file.path.startsWith("wiki/qa/") && file instanceof TFile)) {
+	for (const file of app.vault.getMarkdownFiles().filter(file => isReadingQaPath(file.path, noteDirectory(app)) && file instanceof TFile)) {
 		const text = await app.vault.cachedRead(file); const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] || "";
 		if (/^reading_export_key: ([a-f0-9]{64})\r?$/m.exec(fm)?.[1] !== key) continue;
 		const hash = /^reading_content_hash: ([a-f0-9]{64})\r?$/m.exec(fm)?.[1]; if (!hash) continue;
@@ -113,37 +114,46 @@ export async function readingExportHistory(app: App, key: string): Promise<Readi
 }
 export async function reviewReadingExport(app: App, session: ReadingSession, scope: ReadingExportScope, nodeId: string, options: ReadingExportOptions = {}): Promise<ReadingExportReview> {
 	const scoped = { ...options, noteRoot: noteDirectory(app) };
+	if (options.noteRoot !== undefined) assertNoteDirectory(app, options.noteRoot);
 	const key = readingExportKey(session, scope, nodeId); const hash = readingExportHash(session, scope, nodeId, scoped);
-	const history = await readingExportHistory(app, key); const duplicate = history.find(record => record.hash === hash); const revisionOf = history[0]?.path;
-	return { key, hash, history, duplicate, revisionOf, text: readingExportContent(session, scope, nodeId, { ...scoped, revisionOf }) };
+	const history = await readingExportHistory(app, key); const duplicate = history.find(record => record.hash === hash && record.path.startsWith(scoped.noteRoot + "/qa/")); const revisionOf = history[0]?.path;
+	assertNoteDirectory(app, scoped.noteRoot);
+	return { noteRoot: scoped.noteRoot, key, hash, history, duplicate, revisionOf, text: readingExportContent(session, scope, nodeId, { ...scoped, revisionOf }) };
 }
 let exportQueue: Promise<unknown> = Promise.resolve();
 export function exportReading(app: App, session: ReadingSession, scope: ReadingExportScope, nodeId: string, options: ReadingExportOptions & { expectedHash?: string; relatedHashes?: Record<string, string> } = {}, prepared?: (receipt: { path: string; hash: string; reused: boolean }) => Promise<void>): Promise<{ path: string; warning?: string; reused?: boolean }> {
 	if (session.source.kind !== "code") return Promise.reject(new Error("单篇论文学习记录导出已移除"));
 	const snapshot = structuredClone(session);
-	const chosen = structuredClone(options);
+	const chosen = structuredClone(options); const root = chosen.noteRoot ?? noteDirectory(app);
 	const operation = exportQueue.then(async () => {
+		assertNoteDirectory(app, root);
 		const review = await reviewReadingExport(app, snapshot, scope, nodeId, chosen);
 		if (chosen.expectedHash && review.hash !== chosen.expectedHash) throw new Error("导出内容已变化，请重新查看预览");
-		for (const path of relatedPaths({ ...chosen, noteRoot: noteDirectory(app) })) {
+		for (const path of relatedPaths({ ...chosen, noteRoot: root })) {
 			const file = app.vault.getAbstractFileByPath(path);
 			if (!(file instanceof TFile)) throw new Error("关联笔记已移动或缺失，请刷新候选：" + path);
 			if (chosen.relatedHashes?.[path] && contentHash(await app.vault.cachedRead(file)) !== chosen.relatedHashes[path]) throw new Error("关联笔记已变化，请重新查找关联：" + path);
 		}
+		assertNoteDirectory(app, root);
 		if (review.duplicate) { await prepared?.({ path: review.duplicate.path, hash: contentHash(review.duplicate.text), reused: true }); return { path: review.duplicate.path, reused: true }; }
 		const text = review.text;
-		for (const folder of ["wiki", "wiki/qa"]) if (!app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
-		const basename = "wiki/qa/" + new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-") + " " + sanitizeQueryNoteFilename(snapshot.title);
+		for (const folder of folderChain(root + "/qa")) {
+			assertNoteDirectory(app, root);
+			if (!app.vault.getAbstractFileByPath(folder)) await app.vault.createFolder(folder);
+		}
+		const basename = root + "/qa/" + new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-") + " " + sanitizeQueryNoteFilename(snapshot.title);
 		let filename = basename + ".md"; let number = 2;
 		while (app.vault.getAbstractFileByPath(filename)) filename = basename + " " + number++ + ".md";
 		await prepared?.({ path: filename, hash: contentHash(text), reused: false });
+		assertNoteDirectory(app, root);
 		await app.vault.create(filename, text);
 		const line = "\n- " + new Date().toISOString() + " 导出交互学习记录：[[" + filename.slice(0, -3) + "]]；会话 " + readingPathCode(snapshot.id) + "；内容指纹 " + readingPathCode(review.hash)
 			+ (review.revisionOf ? "；上一版 " + readingPathCode(review.revisionOf) : "") + "。\n";
 		try {
-			const log = app.vault.getAbstractFileByPath("wiki/log.md");
-			if (log instanceof TFile) await app.vault.process(log, (current) => current + line);
-			else await app.vault.create("wiki/log.md", "# 知识库维护日志\n" + line);
+			assertNoteDirectory(app, root);
+			const log = app.vault.getAbstractFileByPath(root + "/log.md");
+			if (log instanceof TFile) await app.vault.process(log, current => { assertNoteDirectory(app, root); return current + line; });
+			else await app.vault.create(root + "/log.md", "# 知识库维护日志\n" + line);
 			return { path: filename };
 		} catch (error) { return { path: filename, warning: "笔记已导出，但日志追加失败：" + String(error) }; }
 	}); exportQueue = operation.catch(() => undefined); return operation;

@@ -5,6 +5,9 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { classify, describe, JOURNALS } = require("./storage-inventory-rules.cjs");
+const { scanDocuments } = require("./storage-documents.cjs");
+const { isOutput } = require("./storage-history.cjs");
+const load = require("./load-storage-validator.cjs");
 const DEFAULT_LIMITS = { entries: 20000, depth: 16, fileBytes: 64 * 1024 * 1024, totalBytes: 128 * 1024 * 1024, references: 20000 };
 const within = (root, file) => { const r = path.relative(root, file); return r === "" || r !== ".." && !r.startsWith(".." + path.sep) && !path.isAbsolute(r); };
 const sameStat = (a, b) => ["dev", "ino", "size", "mtimeMs", "ctimeMs"].every(k => a[k] === b[k]);
@@ -37,14 +40,15 @@ async function inventory(options) {
 	const limits = { ...DEFAULT_LIMITS, ...options.limits };
 	for (const n of Object.values(limits)) if (!Number.isSafeInteger(n) || n <= 0) fail("INVALID_LIMITS");
 	const report = { format: "rar-storage-inventory-v1", mode: "read-only-design-preview", vault: vaultRoot, pluginDir, proposedRoot: target,
-		startedAt: new Date().toISOString(), fingerprint, limits, scope: "plugin-tree-and-explicit-references", contentValidation: "not-performed", referenceClosure: "partial", migrationExecutable: false,
+		startedAt: new Date().toISOString(), fingerprint, limits, scope: "plugin-tree-managed-vault-documents-and-references", contentValidation: "not-performed", referenceClosure: "partial", migrationExecutable: false,
 		entries: [], directories: [], references: [], issues: [], summary: {} };
 	const issue = (code, relative = "", scope = "plugin") => report.issues.push({ code, scope, path: relative });
 	const seen = new Map(), directories = [], fileStats = [], queue = [], entriesByPath = new Map();
 	let visited = 0, bytesRead = 0;
-	async function readStable(relative, before) {
+	const enqueue = (from, ref) => { if (queue.length >= limits.references) fail("REFERENCE_LIMIT"); queue.push({ from, ...ref }); };
+	async function readStable(relative, before, root = pluginRoot) {
 		if (before.size > limits.fileBytes || bytesRead + before.size > limits.totalBytes) fail("READ_BUDGET_EXCEEDED");
-		const absolute = path.join(pluginRoot, relative);
+		const absolute = path.join(root, relative);
 		if (!sameStat(before, await inspectAbsolute(absolute))) fail("SOURCE_CHANGED");
 		const handle = await fs.open(absolute, "r");
 		try {
@@ -90,13 +94,18 @@ async function inventory(options) {
 						try { value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); } catch { fail("INVALID_JSON_OR_UTF8"); }
 						const description = describe(entry.group, value, rel); entry.facts = description.facts;
 						if (description.invalid) issue("INVALID_RECORD_SHAPE", rel);
-						for (const ref of description.refs) { if (queue.length >= limits.references) fail("REFERENCE_LIMIT"); queue.push({ from: rel, ...ref }); }
+						for (const ref of description.refs) enqueue(rel, ref);
 					}
 				}
 			} catch (e) { issue(errorCode(e), rel); }
 		}
 	}
 	try { await walk(); } catch (e) { issue(errorCode(e)); }
+	report.noteRoot = "wiki";
+	try { report.noteRoot = load().libraryFolder(entriesByPath.get("data.json")?.facts.noteRoot ?? "wiki"); }
+	catch { issue("INVALID_NOTE_DIRECTORY", "data.json"); }
+	report.vaultDocuments = await scanDocuments({ root: vaultRoot, pluginDir, noteRoot: report.noteRoot, limits, portable, inspectAbsolute, readStable, issue, enqueue,
+		watch: (relative, before) => fileStats.push({ relative, before, root: vaultRoot }) });
 	if (!entriesByPath.has("manifest.json")) issue("PLUGIN_MANIFEST_MISSING", "manifest.json");
 	const sessionLocations = new Map();
 	for (const entry of report.entries) if (["reading-sessions", "code-reading-sessions", "reading-test-sessions"].includes(entry.group) && entry.facts.id) {
@@ -118,6 +127,8 @@ async function inventory(options) {
 	}
 	// Check explicit paths and IDs only; never follow arbitrary URLs, machine paths or document prose.
 	const referenceCache = new Map();
+	const referencedOutputs = new Set(queue.filter(r => r.from === "data.json" && r.scope === "plugin").map(r => r.target));
+	for (const entry of report.entries) if (isOutput(entry.path) && !referencedOutputs.has(entry.path)) issue("OUTPUT_WITHOUT_HISTORY", entry.path);
 	async function existence(scope, relative) {
 		const key = scope + ":" + relative;
 		if (referenceCache.has(key)) return referenceCache.get(key);
@@ -129,6 +140,8 @@ async function inventory(options) {
 	for (const ref of queue) {
 		const result = { ...ref, status: "unresolved" };
 		if (ref.scope === "embedded-demo") result.status = "embedded-source";
+		else if (ref.scope === "external-code" || ref.scope === "external-toolkit") result.status = "external-not-inspected";
+		else if (ref.scope === "invalid") result.status = "invalid-path";
 		else if (ref.scope === "session") {
 			if (!/^r-[a-f0-9-]{36}$/.test(ref.target)) result.status = "invalid-id";
 			else {
@@ -146,12 +159,12 @@ async function inventory(options) {
 		if (ref.planned && result.status === "missing") result.status = "planned-not-created";
 		if (result.status === "directory" && ref.scope !== "plugin-directory") result.status = "unexpected-directory";
 		if (result.status === "file" && ref.scope === "plugin-directory") result.status = "unexpected-file";
-		if (!["file", "directory", "planned-not-created", "embedded-source"].includes(result.status)) issue("REFERENCE_" + result.status.toUpperCase().replaceAll("-", "_"), ref.from);
+		if (!["file", "directory", "planned-not-created", "embedded-source"].includes(result.status)) issue("REFERENCE_" + result.status.toUpperCase().replaceAll("-", "_"), ref.from, ref.from.startsWith("vault:") ? "vault" : "plugin");
 		report.references.push(result);
 	}
 	// Detect a changing directory/file listing without reading/hash-scanning the whole Vault again.
-	for (const { relative, before } of [...directories, ...fileStats]) {
-		try { if (!sameStat(before, await inspectAbsolute(path.join(pluginRoot, relative)))) issue(before.isDirectory() ? "DIRECTORY_CHANGED" : "SOURCE_CHANGED", relative); }
+	for (const { relative, before, root = pluginRoot } of [...directories, ...fileStats]) {
+		try { if (!sameStat(before, await inspectAbsolute(path.join(root, relative)))) issue(before.isDirectory() ? "DIRECTORY_CHANGED" : "SOURCE_CHANGED", relative, root === vaultRoot ? "vault" : "plugin"); }
 		catch (e) { issue(errorCode(e), relative); }
 	}
 	// Target is inspected only; it is never created, copied into, switched to or cleaned up.
@@ -168,7 +181,8 @@ async function inventory(options) {
 		const c = categories[e.category] ||= { files: 0, bytes: 0 }; c.files++; c.bytes += e.size;
 		e.issueCodes = [...(issuesByPath.get(e.path) || [])];
 	}
-	report.summary = { files: report.entries.length, visitedEntries: visited, bytesRead, categories, references: report.references.length,
+	report.unavailable = report.references.filter(r => !["file", "directory", "planned-not-created", "embedded-source"].includes(r.status));
+	report.summary = { files: report.entries.length, vaultDocuments: report.vaultDocuments.length, unavailableReferences: report.unavailable.length, visitedEntries: visited, bytesRead, categories, references: report.references.length,
 		issues: report.issues.length, targetStatus, candidateFiles: report.entries.filter(e => e.category === "durable").length,
 		candidateBytes: categories.durable?.bytes || 0, hashedFiles: report.entries.filter(e => e.sha256).length };
 	report.finishedAt = new Date().toISOString();
