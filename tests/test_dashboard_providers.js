@@ -117,12 +117,13 @@ function makePlugin(profile) {
 }
 
 async function main() {
-	const providerSelectIndex = pluginSource.indexOf('.setName("LLM Provider")');
+	const providerSelectIndex = pluginSource.indexOf('.setName("供应商类型")');
 	const secretIndex = pluginSource.indexOf('.setName("API Key / 凭据")');
 	const endpointIndex = pluginSource.indexOf('.setName("API Base URL")');
 	const fetchModelsIndex = pluginSource.indexOf('.setName("获取可用模型")');
 	const selectModelIndex = pluginSource.indexOf('.setName("选择模型")');
 	const testConnectionIndex = pluginSource.indexOf('.setName("测试连接")');
+	assert.ok(providerSelectIndex >= 0, "provider type selector must be present");
 	assert.ok(providerSelectIndex < secretIndex);
 	assert.ok(secretIndex < endpointIndex);
 	assert.ok(endpointIndex < fetchModelsIndex);

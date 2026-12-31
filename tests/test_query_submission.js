@@ -117,6 +117,7 @@ test("Send is disabled synchronously while resolving attachments and starts one 
 		}
 		createDiv(options) { return this.createEl("div", options); }
 		createSpan(options) { return this.createEl("span", options); }
+		appendChild(child) { return child; }
 		removeAttribute() {}
 		addClass() {}
 	}
@@ -340,15 +341,17 @@ test("answer buttons: longer partial file supplies note text and exact UTF-16 co
 	assert.match(f.notices()[0], /部分原文/);
 });
 
-test("answer buttons: direct note callers still get a path and the first message cannot be saved", async t => {
+test("answer buttons: direct callers get a path and a leading answer uses its session title", async t => {
 	const f = await answerButtons(t);
 	const saved = await f.host.saveQueryAnswerNote(f.session.id, actionReply.id);
 	assert.ok(f.notes.has(saved));
 	assert.deepEqual(f.notices(), []);
 	f.session.messages.shift();
 	await f.note();
-	assert.equal(f.notes.size, 1);
-	assert.deepEqual(f.notices(), ["落笔记失败：找不到要落笔记的回答"]);
+	assert.equal(f.notes.size, 2);
+	const [fallback] = [...f.notes.keys()].filter(path => path !== saved);
+	assert.match(f.notes.get(fallback), /\n# 原会话\n\n原会话回答\n/);
+	assert.deepEqual(f.notices(), ["已保存笔记：" + fallback]);
 });
 
 test("answer buttons: clipboard error shows a Chinese reason without stack frames", async t => {
